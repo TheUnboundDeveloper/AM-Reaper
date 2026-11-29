@@ -116,10 +116,10 @@ check("alert-wash defined (the wash behind an error box)", "--cb-alert-wash:" in
 sysp = rd("www", "Reaper_System.asp")
 check("an invalid field is marked with the alert colour", ".frow.bad input,.frow.bad select,.frow.bad textarea{border-color:var(--cb-alert,var(--crimson))!important" in sysp)
 tr = rd("www", "Reaper_Traffic.asp")
-check("Traffic: download = data (Sky Ice), upload = alert (orange) in the tiles, the legend and the chart",
+check("Traffic: download = data (Sky Ice), upload = alert (orange) in the tiles, the legend and the chart (mode off: blue / green in all three)",
       ".tile .v.up{color:var(--cb-alert,var(--jade))} .tile .v.dn{color:var(--cb-data,var(--s1))}" in tr
-      and "new LiveChart('wanchart',[],['var(--cb-data,var(--jade))','var(--cb-alert,var(--crimson))'," in tr
-      and "{data:rxbps,color:'var(--cb-data,var(--jade))'},{data:txbps,color:'var(--cb-alert,var(--crimson))'}" in tr)
+      and "new LiveChart('wanchart',[],['var(--cb-data,var(--s1))','var(--cb-alert,var(--jade))'," in tr
+      and "{data:rxbps,color:'var(--cb-data,var(--s1))'},{data:txbps,color:'var(--cb-alert,var(--jade))'}" in tr)
 wl = rd("www", "Reaper_Wireless.asp")
 check("Wireless: channel quality resolved for the report window too", wl.count("function wqc(") == 1 and 'wqc("alert-deep","#c1121f")' in wl)
 qd = rd("www", "Reaper_QoSDiag.asp")

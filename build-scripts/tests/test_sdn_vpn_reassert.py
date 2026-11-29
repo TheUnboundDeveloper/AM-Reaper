@@ -109,6 +109,10 @@ check("_handle_sdn_wan keeps its stock adds (both IPv6 adds, both reaper_vpnc_pr
 # ---- call sites: after every add_multi_routes(), reaper_pbr_reassert, then the helper, then the kill switch
 CALL = "#ifdef RTCONFIG_MULTILAN_CFG\n{t}reaper_sdn_vpn_rules();"
 KS = "#if defined(RTCONFIG_WIREGUARD) || defined(RTCONFIG_OPENVPN)\n{t}amvpn_set_kilswitch_rules_all();\n#endif\n"
+# REAPER-MERLIN-B1-VPNDIR (2026-11-28, upstream 3b6e83e0e3): the load-balance wan_down() site re-applies every VPN
+# Director rule under the routing lock; amvpn_set_all_routing_rules() applies the kill switch first (checked below)
+KS2 = ("#if defined(RTCONFIG_WIREGUARD) || defined(RTCONFIG_OPENVPN)\n{t}/* REAPER-MERLIN-B1-VPNDIR")
+KS2_BODY = "{t}{{\n{t}\tint vpnr_lock = file_lock(VPNROUTING_LOCK);\n{t}\tamvpn_set_all_routing_rules();\n{t}\tfile_unlock(vpnr_lock);\n{t}}}\n#endif\n"
 def sites(txt):
     out = []
     for m in re.finditer(r"\n(\t+)(?:amr_rc = \(argc == 2\) \? )?add_multi_routes\([^;]*;", txt):
@@ -122,9 +126,17 @@ for key, fname, want in (("wan", "rc/wan.c", 2), ("duck", "rc/wanduck.c", 1), ("
         a = seg.find(tabs + "reaper_pbr_reassert();")
         b = seg.find(CALL.format(t=tabs))
         c = seg.find(KS.format(t=tabs))
+        if c < 0 and key == "wan":
+            c = seg.find(KS2.format(t=tabs))
+            if c >= 0 and seg.find(KS2_BODY.format(t=tabs), c) < 0:
+                c = -2
         ln = txt.count("\n", 0, pos) + 2
         check("%s:%d: reaper_pbr_reassert -> reaper_sdn_vpn_rules (guarded) -> kill switch, in that order" % (fname, ln),
               0 < a < b < c and "\n#endif\n" in seg[b:c] and seg[b:c].count(";") == 1, (a, b, c))
+amr = open(os.path.join(SRC, "libovpn", "amvpn_routing.c"), encoding="utf-8", errors="surrogateescape").read()
+r0 = amr.find("void amvpn_set_all_routing_rules() {\n")
+check("libovpn: amvpn_set_all_routing_rules() applies the kill switch before anything else (the load-balance site relies on it)",
+      r0 > 0 and amr[r0:r0 + 120].split("\n")[3].strip() == "amvpn_set_kilswitch_rules_all();", amr[r0:r0 + 120])
 check("the four sites carry their tags once each",
       all(S[k].count(t) == 1 for k, t in (("wan", "REAPER-SDNVPN-WANUP"), ("wan", "REAPER-SDNVPN-WANLB"),
                                           ("duck", "REAPER-SDNVPN-WANDUCK"), ("rc", "REAPER-SDNVPN-APPLET"))))

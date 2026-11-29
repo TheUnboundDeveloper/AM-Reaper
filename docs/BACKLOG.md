@@ -1,6 +1,6 @@
 # RT-BE Series "Reaper" — Backlog
 
-> **Doc status:** current as of **v3.8.6** · 2026-11-28 <!--@stamp-->
+> **Doc status:** current as of **v3.8.7** · 2026-11-29 <!--@stamp-->
 
 What is left to do, one line per item, grouped by area. Status where known: **[owed]** (must be done), **[blocked]** (external cause), **[shelved]** / **[deferred]** (deliberately set aside),
 **[watch]** (not a defect today; a guard to keep), **[needs data]** (waiting on a capture or report).
@@ -54,6 +54,7 @@ internal quality, or deferred by decision.
 - **[P3] Update-manifest signature stays inert (R09)** **[accepted]** ↳ notes: `manifest-signature-inert-r09.md`
 - **[P3] DDNS: intermittent updates (v3.7.9)** **[reporter still checking]** ↳ notes: `ddns-flaky-v379.md`
 - **[P2] BQ16: the Devices page reportedly does not show MLO devices properly** **[details needed]** ↳ notes: `bq16-devices-mlo-display.md`
+- **[P2] Dashboard: clients shown on bands that do not match the Wireless Log (System Log)** **[reported; not started]** ↳ notes: `dashboard-band-vs-wireless-log.md`
 - **[P2] Aqara G410 doorbell: control works but no video in the Aqara app or Apple Home (Bastion off)** **[reported; data asked]** ↳ notes: `aqara-g410-doorbell-no-video.md`
 - **[P2] Alpha line: check the rest of the closed-object swap list for pairs that must cross together (the conn_diag case)** **[parked]** ↳ notes: `conn-diag-crash-bq16-alpha.md`
 
@@ -76,8 +77,6 @@ private review report and the finding ID in it; review reports are never publish
 ## UI / UX polish
 
 - **[P3] Reaper pages: the polishing redesign and formatting pass** **[not started]** ↳ notes: `loading-overlay-redesign.md`
-- **[P3] Option 162 log line says the offer changed when only a DNS Director rule did** **[not started]** ↳ notes: `review-2026-11-24-cut-readiness.md`
-- **[P3] Traffic Analyzer: download and upload use different colours in the tiles and the chart** **[reported; not started]** ↳ notes: `traffic-download-upload-colours.md`
 
 ---
 
@@ -111,6 +110,8 @@ private review report and the finding ID in it; review reports are never publish
 - **[P3] Kit and httpd duplicates to fold into one copy (incl. the helpers left by review 2026-11-17 phase 4)** **[not started]** ↳ notes: `kit-dedupe.md`, `review-2026-11-17-remediation.md`
 - **[P3] Rules engine and Policy Routing: one shared arm / confirm / revert (review C-D2)** **[loads and deadline watcher shared in v3.8.2]** ↳ report: `review-2026-11-17` · notes: `review-2026-11-17-remediation.md`
 - **[P3] Test suites that need the firmware source: keep them with the maintainer's tooling, the self-contained ones here** **[not started]** ↳ notes: `public-tests-split.md`
+- **[P3] Page render rig: restore its kit folder so a restyled page can be checked by screenshot before a build** **[not started]** ↳ notes: `render-rig-kit-folder.md`
+- **[P3] OpenVPN sample-plugins Makefile: put upstream's copy back (v3.8.7 carried a locally generated one)** **[next cut]** ↳ notes: `openvpn-sample-makefile-v387.md`
 - **[P3] Policy Routing: recapture of flows that leaked while the rules were absent** **[deferred]** ↳ notes: `pbr-conntrack-recapture.md`
 - **[P3] GitHub release retention: betas 5+ versions behind are pruned** **[recurring, owner call]** ↳ notes: `release-retention-prune.md`
 - **[P3] `poll_fcache` O(n²) pairing · `do_reaper_dev_cgi` snapshot arrays** **[shelved]** ↳ notes: `shelved-perf-items.md`

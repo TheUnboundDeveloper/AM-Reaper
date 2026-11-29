@@ -731,6 +731,7 @@ static int nvram_unset(const char *k) { printf("UNSET %s\n", k); return 0; }
 #define sys_reboot() printf("REBOOT\n")
 static void httpd_nvram_commit(void) { printf("COMMIT\n"); }
 static void logmessage(const char *who, const char *fmt, ...) { (void)who; (void)fmt; }
+__attribute__((unused)) static void restore_protected_nvram(const char *f) { printf("PROTECTED %s\n", f); }
 '''
     work = tempfile.mkdtemp(prefix="edns_rst_")
     try:
@@ -739,8 +740,10 @@ static void logmessage(const char *who, const char *fmt, ...) { (void)who; (void
         check("restore harness builds from libwebapi/webapi.c", r.returncode == 0, r.stderr[-800:])
         if r.returncode == 0:
             got = subprocess.run([os.path.join(work, "u")], capture_output=True, text=True).stdout
-            check("restore run: the key is dropped, then the file is applied, then nvram is committed, then the reboot is asked for",
-                  got == "UNSET reaper_dot_block\nRESTORE /tmp/settings_u.prf\nCOMMIT\nREBOOT\n", got)
+            # REAPER-MERLIN-B1-SSHDRESTORE (2026-11-28): the sshd_* keys the nvram tool skips are re-applied right after it
+            prot = "PROTECTED /tmp/settings_u.prf\n" if '\trestore_protected_nvram("/tmp/settings_u.prf");' in body_uc else ""
+            check("restore run: the key is dropped, then the file is applied (and the protected keys after it), then nvram is committed, then the reboot is asked for",
+                  got == "UNSET reaper_dot_block\nRESTORE /tmp/settings_u.prf\n" + prot + "COMMIT\nREBOOT\n", got)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 else:

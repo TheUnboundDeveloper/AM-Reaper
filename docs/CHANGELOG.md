@@ -1,6 +1,6 @@
 # RT-BE Series "Reaper" — Changelog
 
-> **Doc status:** current as of **v3.8.6** · 2026-11-28 <!--@stamp-->
+> **Doc status:** current as of **v3.8.7** · 2026-11-29 <!--@stamp-->
 
 High-level history of the Reaper build. One entry per version, big changes only —
 the exhaustive security detail is in [`REAPER-FIXES.md`](REAPER-FIXES.md) and the
@@ -48,6 +48,40 @@ node, not only on the primary router.
 > design; compare `--exported` instead.
 
 ---
+
+## v3.8.7 — Security fixes from Asuswrt-Merlin 3006.102.10 beta1; DDNS waits for the clock; add-on DHCP pages work
+
+Everything in v3.8.6 is included. Both lines carry the same changes: RT-BE96U, RT-BE86U, RT-BE88U and GT-BE98 Pro on
+3006.102.10; GT-BE98, GT-BE19000, BQ16 and BQ16 Pro on 3006.102.8.
+
+- **Security fixes from Asuswrt-Merlin 3006.102.10 beta1** (Eric "Merlin" Sauvageau). Kernel CVE-2026-99288;
+  Tor 0.4.9.17; OpenVPN 2.7.9 (on the 3006.102.8 line, the OpenVPN fixes of 2.7.9 on its 2.7.7); an updated CA
+  certificate bundle. On the UPnP page every field of an IPv6 pinhole is now escaped before it is shown (Reaper had
+  escaped the description only; Andrew Fader).
+- **Router services no longer crash when two IPv6 DNS servers are set by hand** (RT-BE96U, RT-BE86U, RT-BE88U,
+  GT-BE98 Pro; the other four models do not have that code).
+- **Web interface no longer stalls in Chrome** on the router's self-signed certificate: an idle secure connection no
+  longer holds the web server.
+- **Dual WAN load balance:** when one WAN goes down, the VPN Director rules are put back as well, not only the kill
+  switch.
+- **Settings restore** brings back the SSH settings. The web server no longer crashes on an AiMesh data file that is
+  not valid (chrisfu).
+- **DDNS waits for the clock.** At boot the update could start before the first time sync, while the router's clock
+  still read its factory date; the provider's certificate then looked "not yet valid" and the update went ahead
+  anyway. It now starts once the clock is set, and the log says once that it is waiting. Namecheap: correct address
+  and full host name (Alex Iordanescu); no endless retry when the host name is empty.
+- **Add-ons that replace the DHCP page (YazDHCP).** Such an add-on puts its page in place of the stock DHCP page,
+  which Reaper no longer shipped, so the add-on had nothing to replace: no page and no Add-ons entry. The address now
+  keeps a one-line stand-in for that purpose; without an add-on it still opens LAN > DHCP Server. The add-on's page
+  is listed under **Add-ons** as *DHCP Server*, and LAN > DHCP Server says above *Manually Assigned IP* that an
+  add-on's page is in place, with a link to it: the add-on may keep the assignments in its own files.
+- **Option 162 log line** says why the offer stays when only a DNS Director rule changed, instead of reporting the
+  offer as changed.
+- **Traffic Analyzer:** the chart, legend, history and arrows use the same download and upload colours as the tiles,
+  also in the colour-blind mode.
+- **AiMesh and Network pages:** section headings are larger than the text under them, with a red accent bar.
+- **Memory leaks** fixed across the router services (upstream sweep; Prashant and others).
+- **Guide:** section 9.6 (add-on pages) is updated.
 
 ## v3.8.6 — Guest portal look restored; add-on pages in the Reaper frame; device pictures back; dialogs fit the screen; ASUS Router app opt-in
 

@@ -20,6 +20,11 @@ host against stub headers and serves pages through reaper_output():
     mounted over the address of a stock page that no longer ships (a shipped = 0 row whose file is present, e.g.
     YazDHCP over Advanced_DHCP_Content.asp) - gets the link floor, reaper/reaper_addon.css and the shell bounce, then
     the token and colour-blind pieces; kept stock pages (QIS_wizard.htm, the AiMesh node pages) stay token-only.
+  - REAPER-ADDON-MOUNT (2026-11-29, field v3.8.6: YazDHCP had nothing to mount over, the stock DHCP page no longer
+    ships): the image leaves a one-line stand-in at that address. "Present" is therefore no longer the overlay test:
+    the image's own file answers with the stub like an absent one (router and node), a file from ANOTHER filesystem
+    is the add-on's page. The test makes "another filesystem" with a symlink into a second mount (stat follows it).
+    reaper_overlay_names() (hook reaper_overlays) lists exactly those pages, nothing on a node.
 Exit 0 pass, 1 fail, 77 skipped.
 """
 import os, re, shutil, subprocess, sys, tempfile
@@ -55,6 +60,9 @@ check("REAPER-ADDON-SKIN: one add-on sheet link (reaper/reaper_addon.css) and th
 check("REAPER-ADDON-SKIN: mode 7 = the user<N>.asp slots (reaper_should_inject) + the overlay case (reaper_output)",
       "if (reaper_addon_name(name))\n\t\treturn 7;" in code and "if (overlay && mode == 6)\n\t\tmode = 7;" in code
       and "case 7:" in code)
+check("REAPER-ADDON-MOUNT: the overlay test is the filesystem (st_dev of the file against its folder), not presence",
+      "static int reaper_from_outside(const char *file)" in code and "sf.st_dev != sd.st_dev" in code
+      and "if (!reaper_from_outside(file))\n\t\t\t\t\tto = gone;" in code and "int reaper_overlay_names(FILE *fp)" in code)
 check("the nvram switch back to the stock UI is gone (no read of reaper_inject)", '"reaper_inject"' not in code)
 check("the node guard is still there (re_mode / disable_ui)", 'nvram_match("re_mode", "1")' in code and 'nvram_match("disable_ui", "1")' in code)
 check("stage 5 rows: index.asp -> dashboard, AiMesh / Network / Game* / Feedback addresses -> their Reaper pages",
@@ -103,6 +111,7 @@ static void out(char *file, FILE *f) { (void)file; fputs(BODY, f); }
 int main(int argc, char **argv)
 {
 	struct mime_handler h = { "*.asp", "text/html", NULL, NULL, out, NULL };
+	if (argc == 2 && !strcmp(argv[1], "--overlays")) { reaper_overlay_names(stdout); return 0; }
 	if (argc < 3) return 2;
 	BODY = argv[2];
 	reaper_req_authed = env1("AUTH");
@@ -125,9 +134,29 @@ int main(int argc, char **argv)
     HEAD0 = "<html><head><title>x</title>"
     present = ["Advanced_Stock_Page.asp", "QIS_wizard.htm", "Reaper_LAN.asp", "Main_ReaperDash.asp", "reaper_shell.asp",
                "Main_Login.asp", "Main_Password.asp", "Reaper_WiFiSetup.asp", "PrinterServer.asp", "Advanced_TimeMachine.asp",
-               "index.asp", "user3.asp", "Advanced_DHCP_Content.asp", "AiMesh_Node_FirmwareUpgrade.asp"]
+               "user3.asp", "AiMesh_Node_FirmwareUpgrade.asp"]
     for n in present:
         open(n, "w").write("x")
+    # REAPER-ADDON-MOUNT: an add-on's page is a file from another filesystem - here a symlink into a second mount
+    outside = None
+    for cand in ("/dev/shm", "/run/user/%d" % os.getuid(), "/tmp", "/var/tmp"):
+        if os.path.isdir(cand) and os.access(cand, os.W_OK) and os.stat(cand).st_dev != os.stat(work).st_dev:
+            outside = tempfile.mkdtemp(prefix="inj_out_", dir=cand); break
+    if not outside:
+        print("SKIP: no second writable filesystem to play the add-on's mount"); raise SystemExit
+    def mount_over(n):
+        open(os.path.join(outside, n), "w").write("x")
+        if os.path.lexists(n): os.remove(n)
+        os.symlink(os.path.join(outside, n), n)
+    for n in ("index.asp", "Advanced_DHCP_Content.asp"):
+        mount_over(n)
+    def overlays(**env):
+        e = dict(os.environ); e.update({k: str(v) for k, v in env.items()})
+        return subprocess.run([exe, "--overlays"], capture_output=True, text=True, env=e).stdout
+    ov = overlays()
+    check("reaper_overlay_names: exactly the two mounted-over pages, as quoted names",
+          sorted(ov.split(",")) == ['"Advanced_DHCP_Content.asp"', '"index.asp"'], ov)
+    check("reaper_overlay_names: nothing on an AiMesh node", overlays(NODE=1) == "")
     def pieces(s):
         return s[len(HEAD0):s.index("</head>")] if s.startswith(HEAD0) and "</head>" in s else None
 
@@ -168,7 +197,7 @@ int main(int argc, char **argv)
     st = serve("index.asp.missing", PAGE)
     check("a name not in the table is not a gone page", "reaper_shell.asp#" not in st)
     st = serve("index.asp", PAGE)
-    check("a shipped = 0 row whose file is still present (an add-on, a port) is served, not stubbed",
+    check("a shipped = 0 row whose file comes from another filesystem (an add-on mounted its page) is served, not stubbed",
           "reaper_shell.asp#Main_ReaperDash" not in st and st.endswith("</head><body>B</body></html>"), st[:200])
 
     # REAPER-ADDON-SKIN (mode 7): add-on pages get the sheet + the shell bounce; kept stock pages do not
@@ -194,8 +223,15 @@ int main(int argc, char **argv)
     check("an add-on's page over a stock address (YazDHCP over Advanced_DHCP_Content.asp): the add-on treatment + token",
           addon_ok(pieces(s)) and s.count("var t='Tok3n'") == 1, s[:300])
     os.remove("Advanced_DHCP_Content.asp")
+    open("Advanced_DHCP_Content.asp", "w").write("x")       # the stand-in the image ships: same filesystem as its folder
+    for env in ({}, {"AUTH": 1}, {"NODE": 1}):
+        st = serve("Advanced_DHCP_Content.asp", PAGE, **env)
+        check("REAPER-ADDON-MOUNT: the image's own stand-in answers with the stub to the Reaper page %s" % (env or "",),
+              "/reaper_shell.asp#Reaper_LAN.asp?tab=dhcp" in st and ADDON not in st and "B</body>" not in st, st[:200])
+    check("REAPER-ADDON-MOUNT: the stand-in is not listed as an add-on page", overlays() == '"index.asp"', overlays())
+    os.remove("Advanced_DHCP_Content.asp")
     st = serve("Advanced_DHCP_Content.asp", PAGE)
-    check("...and with no add-on file there, the address answers with the stub to the Reaper page",
+    check("...and with no file there at all, the address answers with the stub to the Reaper page",
           "/reaper_shell.asp#Reaper_LAN.asp?tab=dhcp" in st and ADDON not in st and "B</body>" not in st, st[:200])
     for n in ("user.asp", "user3x.asp", "myuser3.asp", "user3.htm"):
         open(n, "w").write("x")
@@ -240,6 +276,8 @@ except SystemExit:
 finally:
     os.chdir("/")
     shutil.rmtree(work, ignore_errors=True)
+    try: shutil.rmtree(outside, ignore_errors=True)
+    except NameError: pass
 
 if fails:
     print("\n%d FAILED:" % len(fails)); [print("  - " + f) for f in fails]; sys.exit(1)

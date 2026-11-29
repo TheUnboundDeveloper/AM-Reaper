@@ -1,0 +1,264 @@
+From 45b84d15d0685054eceb0befe1139c79b85c33a7 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sun, 29 Nov 2026 16:31:54 -0500
+Subject: [PATCH] Reaper UI: add-on DHCP page under Add-ons with a LAN notice;
+ Traffic colours follow the tiles; section headings
+
+- Add-on DHCP page (REAPER-ADDON-MOUNT): www/Makefile writes a one-line stand-in at Advanced_DHCP_Content.asp after
+  the removal, so an add-on (YazDHCP) has a file to mount its page over; without one the address still opens LAN >
+  DHCP Server. The shell and the dashboard list a mounted page under Add-ons (ReaperAddons.setOverlays, the DHCP
+  page as "DHCP Server"). LAN > DHCP Server says above Manually Assigned IP that an add-on's page is in place and
+  links to it.
+- Traffic Analyzer (REAPER-TRAF-DIR): the chart, legend, history and arrows use the tiles' colours (download blue,
+  upload green), also in the colour-blind mode; the System page colour preview matches.
+- AiMesh and Network (REAPER-HEAD-SCALE): section headings 16 px bold with a 3 px red accent bar, larger than the
+  text under them; the Network card name 14.5 px.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/www/Main_ReaperDash.asp |  1 +
+ release/src/router/www/Makefile            |  5 +++++
+ release/src/router/www/Reaper_AiMesh.asp   |  8 ++++++--
+ release/src/router/www/Reaper_LAN.asp      |  5 +++++
+ release/src/router/www/Reaper_Network.asp  |  6 +++++-
+ release/src/router/www/Reaper_System.asp   |  4 ++--
+ release/src/router/www/Reaper_Traffic.asp  | 16 ++++++++--------
+ release/src/router/www/reaper_shell.asp    |  1 +
+ release/src/router/www/reaper_util.js      | 19 ++++++++++++++++++-
+ 9 files changed, 51 insertions(+), 14 deletions(-)
+
+diff --git a/release/src/router/www/Main_ReaperDash.asp b/release/src/router/www/Main_ReaperDash.asp
+index 613ef1bee2..49ed46c0f7 100644
+--- a/release/src/router/www/Main_ReaperDash.asp
++++ b/release/src/router/www/Main_ReaperDash.asp
+@@ -2309,6 +2309,7 @@ window.addEventListener('resize', function(){ reaperTips(); });
+       if(window.reaperTips) reaperTips(NAV);
+     }
+ 
++    try{ ReaperAddons.setOverlays([<% reaper_overlays(); %>], {'advanced_dhcp_content.asp': `<#menu5_2_2#>`}); }catch(e){}   /* REAPER-ADDON-MOUNT: add-on pages mounted over a stock address */
+     var x = new XMLHttpRequest();
+     x.open('GET', '/require/modules/menuTree.js?_=' + (new Date()).getTime(), true);
+     x.timeout = 6000;
+diff --git a/release/src/router/www/Makefile b/release/src/router/www/Makefile
+index 18bd3b0766..69887c8562 100644
+--- a/release/src/router/www/Makefile
++++ b/release/src/router/www/Makefile
+@@ -1289,6 +1289,11 @@ endif
+ 	rm -f $(INSTALLDIR)/www/Main_TrafficMonitor_realtime.asp
+ 	rm -f $(INSTALLDIR)/www/Advanced_LAN_Content.asp
+ 	rm -f $(INSTALLDIR)/www/Advanced_DHCP_Content.asp
++# REAPER-ADDON-MOUNT (2026-11-29, field v3.8.6: YazDHCP): the stock page stays out of the image, but its address
++# keeps a one-line stand-in, because an add-on that brings its own DHCP page mounts it over this file and /www is
++# read-only. httpd answers the stand-in with the bounce to Reaper_LAN.asp, as it did the absent file
++# (reaper_inject.c reaper_from_outside).
++	printf '%s\n' '<!DOCTYPE html><title>DHCP</title>' > $(INSTALLDIR)/www/Advanced_DHCP_Content.asp
+ 	rm -f $(INSTALLDIR)/www/DNSDirector.asp
+ 	rm -f $(INSTALLDIR)/www/Advanced_GWStaticRoute_Content.asp
+ 	rm -f $(INSTALLDIR)/www/Advanced_IPTV_Content.asp
+diff --git a/release/src/router/www/Reaper_AiMesh.asp b/release/src/router/www/Reaper_AiMesh.asp
+index e81291eaa0..78068e697d 100644
+--- a/release/src/router/www/Reaper_AiMesh.asp
++++ b/release/src/router/www/Reaper_AiMesh.asp
+@@ -113,7 +113,7 @@
+ .notice a{color:var(--bone)}
+ /* clients: the device's icon (a click opens it on the Devices page), name, link, address, actions */
+ .clhead{display:flex;align-items:baseline;gap:10px;margin-bottom:8px}
+-.cltitle{font-family:var(--hdr);font-weight:600;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--bone)}
++.cltitle{font-family:var(--hdr);font-weight:700;font-size:16px;line-height:1;letter-spacing:.06em;text-transform:uppercase;color:var(--bone);border-left:3px solid var(--crimson);padding-left:9px}
+ .clnum{font-size:12px;color:var(--steel)}
+ .cllist{display:flex;flex-direction:column;border:1px solid var(--line-soft);border-radius:12px;overflow:hidden;background:rgba(0,0,0,.22)}
+ .cllist > .empty{padding:18px}
+@@ -131,7 +131,11 @@
+ .clnote{font-size:11.5px;color:var(--amber);max-width:260px}
+ /* network cards */
+ .nsec{margin-bottom:16px}
+-.nsec h3{font-family:var(--hdr);font-weight:600;font-size:12.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--bone-dim);margin:0 0 9px;display:flex;gap:12px;align-items:center}
++/* REAPER-HEAD-SCALE (2026-11-28, tester report): a section heading is larger and brighter than the text under it
++   (16px / 700 over 14.5px names and 13px text) and starts with a short accent bar; not a filled band, which is the
++   look of the selected tab */
++.nsec h3{font-family:var(--hdr);font-weight:700;font-size:16px;letter-spacing:.06em;text-transform:uppercase;color:var(--bone);margin:0 0 10px;display:flex;gap:10px;align-items:center}
++.nsec h3::before{content:"";flex:0 0 3px;height:15px;border-radius:2px;background:var(--crimson)}
+ .nsec h3::after{content:"";flex:1 1 auto;height:1px;background:linear-gradient(90deg,var(--line2),transparent)}
+ .nsec h3.fold{cursor:pointer} .nsec h3.fold:hover{color:var(--bone)}
+ .ngrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:10px}
+diff --git a/release/src/router/www/Reaper_LAN.asp b/release/src/router/www/Reaper_LAN.asp
+index 7099b79db3..1a0bd83e8a 100644
+--- a/release/src/router/www/Reaper_LAN.asp
++++ b/release/src/router/www/Reaper_LAN.asp
+@@ -115,6 +115,7 @@ table.classes td.mono{font-family:var(--mono)}
+     <h2><#LANHostConfig_ManualDHCPEnable_title#></h2>
+     <div class="sub"><#RLAN_16#></div>
+     <div class="secerr"><#RADM_78#></div>
++    <div class="hint warn" id="resaddon" style="display:none"><#RLAN_59#> <a href="/reaper_shell.asp#Advanced_DHCP_Content.asp" target="_top"><#RLAN_60#></a></div>
+     <div class="frow" id="r_static"><div class="fl"><#LANHostConfig_ManualDHCPEnable_itemname#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_static"><span class="track"></span></label></div></div>
+     <table class="classes"><thead><tr><th><#RLOG_49#></th><th><#MAC_Address#></th><th><#IPConnection_ExternalIPAddress_itemname#></th><th><#RLAN_17#></th><th><#RLAN_58#></th><th></th></tr></thead><tbody id="restbody"></tbody></table>
+     <div class="bwl-add" id="resadd">
+@@ -187,6 +188,9 @@ var ROUTING = !is('rp', 'ap', 'mb');
+ var REBOOT_WAIT = parseInt('<% get_default_reboot_time(); %>', 10) || 90;
+ var IPTV = {}; try { IPTV = [<% get_iptvSettings(); %>][0] || {}; } catch (e) {}
+ var STBMAP = []; try { STBMAP = [<% get_stbPortMappings(); %>][0] || []; } catch (e) {}
++/* REAPER-ADDON-MOUNT (2026-11-29, field: YazDHCP): an add-on's DHCP page is mounted over the stock address - it may keep
++   the manual assignments in its own files, so the list here may not be the one in use: say so, link its page */
++var DHCP_ADDON = false; try { DHCP_ADDON = [<% reaper_overlays(); %>].some(function(n){ return String(n).toLowerCase() === 'advanced_dhcp_content.asp'; }); } catch (e) {}
+ 
+ /* what the box holds now: the page posts only what differs from this */
+ var NV = {
+@@ -337,6 +341,7 @@ section('p_dhcp', 'dhcp', function(){
+ section('p_res', 'dhcp', function(){
+   q('t_static').checked = NV.dhcp_static_x === '1';
+   RES = parseRes(NV.dhcp_staticlist);
++  q('resaddon').style.display = DHCP_ADDON ? '' : 'none';
+   /* VPN Fusion policies bound to a reserved address (vpnc_dev_policy_list: activate>ip>dest>vpnc_idx>brif) */
+   F.vpnc_dev_policy_list.split('<').forEach(function(r){ var f = r.split('>'); if (f.length >= 4 && f[1]) POLICY_IPS[f[1]] = 1; });
+   resDraw();
+diff --git a/release/src/router/www/Reaper_Network.asp b/release/src/router/www/Reaper_Network.asp
+index 64bca60bba..cf34977786 100644
+--- a/release/src/router/www/Reaper_Network.asp
++++ b/release/src/router/www/Reaper_Network.asp
+@@ -45,6 +45,10 @@
+ @media (max-width:900px){.nwrap.open{grid-template-columns:minmax(0,1fr)} .nwrap.open #listpane{display:none}}
+ .nsec{display:flex;align-items:center;gap:10px;font-family:var(--hdr);font-weight:700;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--steel);margin:6px 0 10px}
+ .nsec::after{content:"";flex:1 1 auto;height:1px;background:var(--line-soft)}
++/* REAPER-HEAD-SCALE (2026-11-28, tester report): the list's section headings are larger and brighter than the card
++   names under them and start with a short accent bar; the same class inside a dialog or the wizard stays small */
++#list .nsec{font-size:16px;letter-spacing:.06em;color:var(--bone)}
++#list .nsec::before{content:"";flex:0 0 3px;height:15px;border-radius:2px;background:var(--crimson)}
+ .nline{border-top:1px solid var(--line-soft);margin:14px 0}
+ /* a network card */
+ .ncard{position:relative;border:1px solid var(--line-soft);border-radius:12px;background:linear-gradient(180deg,var(--panel-2),var(--raised));padding:12px 13px 11px 15px;margin-bottom:10px;cursor:pointer;transition:border-color .15s,box-shadow .15s,background .15s}
+@@ -64,7 +68,7 @@
+ .nglyph.big{flex-basis:46px;width:46px;height:46px;border-radius:12px;color:var(--bone);border-color:rgba(var(--cb-acc-rgb,225,6,0),.4);background:rgba(var(--cb-acc-rgb,225,6,0),.08)}
+ .nglyph.big .ico{width:24px;height:24px}
+ .nwho{flex:1 1 auto;min-width:0}
+-.ncard .nname{font-family:var(--hdr);font-weight:700;font-size:15.5px;letter-spacing:.02em;line-height:1.2;color:var(--bone);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
++.ncard .nname{font-family:var(--hdr);font-weight:700;font-size:14.5px;letter-spacing:.02em;line-height:1.2;color:var(--bone);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .nkind{font-family:var(--hdr);font-weight:600;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--steel);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .ncard.on .nkind{color:var(--bone-dim)}
+ .ncard .nicons{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+diff --git a/release/src/router/www/Reaper_System.asp b/release/src/router/www/Reaper_System.asp
+index 10e798671b..780c3e5837 100644
+--- a/release/src/router/www/Reaper_System.asp
++++ b/release/src/router/www/Reaper_System.asp
+@@ -59,10 +59,10 @@ table.classes{max-width:760px}
+ .cbd .g.wn{color:var(--cb-warn,#E0A93B);border-color:rgba(var(--cb-warn-rgb,224,169,59),.45)}
+ .cbd .g.al{color:var(--cb-alert,#FF3B30);border-color:rgba(var(--cb-alert-rgb,255,59,48),.45)}
+ .cbd svg{display:block;width:100%;height:46px;margin:2px 0 6px}
+-.cbd polyline.dn{stroke:var(--cb-data,#4FB286)} .cbd polyline.up{stroke:var(--cb-alert,#E10600)}
++.cbd polyline.dn{stroke:var(--cb-data,#3987e5)} .cbd polyline.up{stroke:var(--cb-alert,#4FB286)}
+ .cbd .lg{display:flex;gap:12px;font-size:11.5px;color:var(--bone-dim)}
+ .cbd .lg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+-.cbd i.dn{background:var(--cb-data,#4FB286)} .cbd i.up{background:var(--cb-alert,#E10600)}
++.cbd i.dn{background:var(--cb-data,#3987e5)} .cbd i.up{background:var(--cb-alert,#4FB286)}
+ .cbd.before{--cb-acc:initial;--cb-acc-rgb:initial;--cb-acc-deep:initial;--cb-acc-deep-rgb:initial;--cb-acc-dim:initial;--cb-acc-dim-rgb:initial;--cb-acc-hi:initial;--cb-acc-hi-rgb:initial;--cb-tint:initial;--cb-tint-rgb:initial;--cb-tint-deep:initial;--cb-tint-deep-rgb:initial;--cb-ok:initial;--cb-ok-rgb:initial;--cb-ok-deep:initial;--cb-ok-deep-rgb:initial;--cb-ok-pale:initial;--cb-ok-pale-rgb:initial;--cb-data:initial;--cb-data-rgb:initial;--cb-warn:initial;--cb-warn-rgb:initial;--cb-warn-deep:initial;--cb-warn-deep-rgb:initial;--cb-warn-hi:initial;--cb-warn-hi-rgb:initial;--cb-warn-tint:initial;--cb-warn-tint-rgb:initial;--cb-alert:initial;--cb-alert-rgb:initial;--cb-alert-deep:initial;--cb-alert-deep-rgb:initial;--cb-alert-dim:initial;--cb-alert-dim-rgb:initial;--cb-alert-pale:initial;--cb-alert-pale-rgb:initial;--cb-alert-tint:initial;--cb-alert-tint-rgb:initial;--cb-s1:initial;--cb-s1-rgb:initial;--cb-s2:initial;--cb-s2-rgb:initial;--cb-s3:initial;--cb-s3-rgb:initial;--cb-s4:initial;--cb-s4-rgb:initial;--cb-s5:initial;--cb-s5-rgb:initial;--cb-s6:initial;--cb-s6-rgb:initial;--cb-s7:initial;--cb-s7-rgb:initial;--cb-alert-wash:initial}
+ .cbd.after{--cb-acc:#3B82F6;--cb-acc-rgb:59,130,246;--cb-acc-deep:#2563EB;--cb-acc-deep-rgb:37,99,235;--cb-acc-dim:#1E3A8A;--cb-acc-dim-rgb:30,58,138;--cb-acc-hi:#60A5FA;--cb-acc-hi-rgb:96,165,250;--cb-tint:#1E293B;--cb-tint-rgb:30,41,59;--cb-tint-deep:#0F172A;--cb-tint-deep-rgb:15,23,42;--cb-ok:#38BDF8;--cb-ok-rgb:56,189,248;--cb-ok-deep:#0284C7;--cb-ok-deep-rgb:2,132,199;--cb-ok-pale:#BAE6FD;--cb-ok-pale-rgb:186,230,253;--cb-data:#7DD3FC;--cb-data-rgb:125,211,252;--cb-warn:#FACC15;--cb-warn-rgb:250,204,21;--cb-warn-deep:#CA8A04;--cb-warn-deep-rgb:202,138,4;--cb-warn-hi:#FDE047;--cb-warn-hi-rgb:253,224,71;--cb-warn-tint:#17150A;--cb-warn-tint-rgb:23,21,10;--cb-alert:#FB923C;--cb-alert-rgb:251,146,60;--cb-alert-deep:#EA580C;--cb-alert-deep-rgb:234,88,12;--cb-alert-dim:#9A3412;--cb-alert-dim-rgb:154,52,18;--cb-alert-pale:#FED7AA;--cb-alert-pale-rgb:254,215,170;--cb-alert-tint:#1C1208;--cb-alert-tint-rgb:28,18,8;--cb-s1:#3B82F6;--cb-s1-rgb:59,130,246;--cb-s2:#E69F00;--cb-s2-rgb:230,159,0;--cb-s3:#F0E442;--cb-s3-rgb:240,228,66;--cb-s4:#CC79A7;--cb-s4-rgb:204,121,167;--cb-s5:#D55E00;--cb-s5-rgb:213,94,0;--cb-s6:#56B4E9;--cb-s6-rgb:86,180,233;--cb-s7:#009E73;--cb-s7-rgb:0,158,115;--cb-alert-wash:rgba(251,146,60,.16)}
+ /* REAPER-PHONEFIT-BEGIN (2026-11-19, iPhone: the Administration tabs shrank a second after this page opened).
+diff --git a/release/src/router/www/Reaper_Traffic.asp b/release/src/router/www/Reaper_Traffic.asp
+index 168222eb2f..fb537c1de2 100644
+--- a/release/src/router/www/Reaper_Traffic.asp
++++ b/release/src/router/www/Reaper_Traffic.asp
+@@ -245,10 +245,10 @@ table.ta.tfix .c-src{width:40%}
+   <h2><#RTRF_12#></h2>
+   <div class="sub"><#RTRF_13#> <span id="probe_note"></span></div>
+   <div class="legend">
+-    <span><i style="background:var(--cb-data,var(--jade))"></i><#RTRF_78#></span>
+-    <span><i style="background:var(--cb-alert,var(--crimson))"></i><#RTRF_79#></span>
+-    <span id="portleg_dn" style="display:none"><i style="background:none;height:0;border-top:2px dashed var(--cb-data,var(--jade));vertical-align:middle"></i><#RTRF_104#></span>
+-    <span id="portleg_up" style="display:none"><i style="background:none;height:0;border-top:2px dashed var(--cb-alert,var(--crimson));vertical-align:middle"></i><#RTRF_105#></span>
++    <span><i style="background:var(--cb-data,var(--s1))"></i><#RTRF_78#></span>
++    <span><i style="background:var(--cb-alert,var(--jade))"></i><#RTRF_79#></span>
++    <span id="portleg_dn" style="display:none"><i style="background:none;height:0;border-top:2px dashed var(--cb-data,var(--s1));vertical-align:middle"></i><#RTRF_104#></span>
++    <span id="portleg_up" style="display:none"><i style="background:none;height:0;border-top:2px dashed var(--cb-alert,var(--jade));vertical-align:middle"></i><#RTRF_105#></span>
+   </div>
+   <div class="chart-wrap"><svg id="wanchart" width="100%" height="230" viewBox="0 0 1000 230" preserveAspectRatio="none"></svg></div>
+ </div>
+@@ -781,7 +781,7 @@ function xAt(t, t1, span, xr){ xr=xr||W; return 44+(xr-44)*(1-(t1-t)/span); }
+ function yAt(v, mx, H){ return Math.max(10,Math.min(H-14, 10+(H-24)*(1-v/mx))).toFixed(1); }
+ 
+ function drawWan(t1, span, dt){
+-  if(!wanC) wanC=new LiveChart('wanchart',[],['var(--cb-data,var(--jade))','var(--cb-alert,var(--crimson))','var(--cb-data,var(--jade))','var(--cb-alert,var(--crimson))']);
++  if(!wanC) wanC=new LiveChart('wanchart',[],['var(--cb-data,var(--s1))','var(--cb-alert,var(--jade))','var(--cb-data,var(--s1))','var(--cb-alert,var(--jade))']);
+   wanC.ensure();
+   /* 2026-11-13: lines 3 + 4 are the Guest Portal's share, dashed; set again after any rebuild */
+   for(var di=2;di<4;di++) if(wanC.lp[di].getAttribute('stroke-dasharray')!=='6 4'){
+@@ -933,7 +933,7 @@ function renderLive(d){
+      2026-08-28 (owner ask): each network row shows its DL/UL split - the collector
+      always published both directions (net[nm]=[rx,tx]) but this view summed them
+      into one figure. The bar still ranks by the combined rate; the arrows reuse
+-     the WAN-chart color semantics (jade down / crimson up). */
++     the WAN-chart color semantics (blue down / jade up, the colours of the tiles: REAPER-TRAF-DIR 2026-11-28). */
+   if(drawTbl){
+   document.getElementById('netchart').innerHTML='';
+   var nets=d.net||{}, nrows=[], ntot=0;
+@@ -941,7 +941,7 @@ function renderLive(d){
+   nrows.sort(function(a,b){return b[1]-a[1];});
+   var nh='';
+   for(var n2=0;n2<nrows.length;n2++){ var col=NETCOLOR[n2%NETCOLOR.length];
+-    nh+='<div style="display:flex;width:100%;align-items:center;gap:10px;margin:7px 0"><span style="color:var(--bone);min-width:64px;font-size:12.5px" title="'+esc(netTitle(nrows[n2][0]))+'">'+esc(netLabel(nrows[n2][0]))+'</span>'+shareBar(nrows[n2][1], ntot, 'flex:1;margin:0', col)+'<span class="num" style="min-width:170px;text-align:right;font-size:12.5px">'+fmtBps(nrows[n2][2])+' <span style="color:var(--cb-data,var(--jade))">&darr;</span> &nbsp;'+fmtBps(nrows[n2][3])+' <span style="color:var(--cb-alert,var(--crimson))">&uarr;</span></span></div>'; }
++    nh+='<div style="display:flex;width:100%;align-items:center;gap:10px;margin:7px 0"><span style="color:var(--bone);min-width:64px;font-size:12.5px" title="'+esc(netTitle(nrows[n2][0]))+'">'+esc(netLabel(nrows[n2][0]))+'</span>'+shareBar(nrows[n2][1], ntot, 'flex:1;margin:0', col)+'<span class="num" style="min-width:170px;text-align:right;font-size:12.5px">'+fmtBps(nrows[n2][2])+' <span style="color:var(--cb-data,var(--s1))">&darr;</span> &nbsp;'+fmtBps(nrows[n2][3])+' <span style="color:var(--cb-alert,var(--jade))">&uarr;</span></span></div>'; }
+   document.getElementById('netlegend').innerHTML = nh || `<span style="color:var(--steel)"><#RTRF_65#></span>`;
+ 
+   var devs=(d.dev||[]).slice().sort(function(a,b){return (b.dn+b.up)-(a.dn+a.up);}), dtot=0;
+@@ -1001,7 +1001,7 @@ function renderHist(d){
+   var step=(d.step===undefined?300:d.step), div=step>0?step:2592000;
+   var rxbps=rx.map(function(v){return v*8/div;}), txbps=tx.map(function(v){return v*8/div;});
+   var maxv=Math.max(1,Math.max.apply(null,rxbps),Math.max.apply(null,txbps));
+-  var series=[{data:rxbps,color:'var(--cb-data,var(--jade))'},{data:txbps,color:'var(--cb-alert,var(--crimson))'}];
++  var series=[{data:rxbps,color:'var(--cb-data,var(--s1))'},{data:txbps,color:'var(--cb-alert,var(--jade))'}];
+   lineChart('wanchart', series, maxv, fmtBps);
+   /* 2026-10-20: latency (ms, left) and loss (%, right) on their own chart, per history
+      slot ([avg rtt us, loss %]); a slot with neither had no probe and breaks the lines */
+diff --git a/release/src/router/www/reaper_shell.asp b/release/src/router/www/reaper_shell.asp
+index 65e3d7b54f..7ac22cdd5c 100644
+--- a/release/src/router/www/reaper_shell.asp
++++ b/release/src/router/www/reaper_shell.asp
+@@ -1134,6 +1134,7 @@ function railFallback(){
+    no require.js, no state.js, no jQuery in the shell any more), only to find the pages Merlin add-ons bound into
+    it: ReaperAddons.fromText lifts them out, they become one menu_Addons entry, and buildRail draws the Add-ons
+    section from it exactly as it did from the loaded module. */
++try{ ReaperAddons.setOverlays([<% reaper_overlays(); %>], {'advanced_dhcp_content.asp': `<#menu5_2_2#>`}); }catch(e){}   /* REAPER-ADDON-MOUNT: add-on pages mounted over a stock address */
+ function railFromModel(addons){
+   var ad=[];
+   if(addons && addons.entries && addons.entries.length)
+diff --git a/release/src/router/www/reaper_util.js b/release/src/router/www/reaper_util.js
+index 0d27905748..430dd4f755 100644
+--- a/release/src/router/www/reaper_util.js
++++ b/release/src/router/www/reaper_util.js
+@@ -302,6 +302,19 @@ window.reaperConfirm = function(msg, opts, cb){
+ window.ReaperAddons = (function(){
+   var PAGE = /^[A-Za-z0-9_.-]+\.(asp|htm|html)$/;
+   var USER = /^user\d*\.asp$/i;
++  /* REAPER-ADDON-MOUNT (2026-11-29, field: YazDHCP): an add-on can also mount its page over the address of a stock
++     page that no longer ships. It writes no menu entry for it, so httpd names those pages (hook
++     reaper_overlays) and the page that draws a rail hands them in here; fromText() lists them with the rest. */
++  var OVL = [], OVL_LABEL = {};
++  function setOverlays(names, labels){
++    var i; OVL = []; OVL_LABEL = labels || {};
++    for(i = 0; names && i < names.length; i++) if(PAGE.test(String(names[i]))) OVL.push(String(names[i]));
++  }
++  function ovlLabel(u){
++    var k = u.toLowerCase();
++    if(OVL_LABEL[k]) return String(OVL_LABEL[k]);
++    return u.replace(/\.asp$/i, '').replace(/^Advanced_/i, '').replace(/_Content$/i, '').replace(/_/g, ' ');
++  }
+   function isExternal(u){ return /^(https?:)?\/\//i.test(u) || /^mailto:/i.test(u); }
+   function isAddonTab(t){ return !!(t && USER.test(String(t.url || ''))); }
+   /* A whole menu is an addon block when it says so (menu_Addons) or when none
+@@ -406,10 +419,14 @@ window.ReaperAddons = (function(){
+       e = entry({ url: r[1], tabName: r[2] }, []);
+       if(e && !seen[e.url]){ seen[e.url] = 1; out.push(e); }
+     }
++    for(var oi = 0; oi < OVL.length; oi++){
++      e = entry({ url: OVL[oi], tabName: ovlLabel(OVL[oi]) }, []);
++      if(e && !seen[e.url]){ seen[e.url] = 1; out.push(e); }
++    }
+     return out.length ? { entries: out } : null;
+   }
+   return { isAddonTab: isAddonTab, isAddonMenu: isAddonMenu, entries: entries,
+-           split: split, fromText: fromText, isExternal: isExternal };
++           split: split, fromText: fromText, isExternal: isExternal, setOverlays: setOverlays };
+ })();
+ 
+ /* REAPER-BUSY-BEGIN (run under node by test_busy_feedback.py)
+-- 
+2.25.1
+

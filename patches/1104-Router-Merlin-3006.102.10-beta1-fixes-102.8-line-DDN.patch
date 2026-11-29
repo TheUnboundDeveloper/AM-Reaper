@@ -1,0 +1,1654 @@
+From b275f9ccfbeaacf33d14b67066c6527b679296b4 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sun, 29 Nov 2026 16:31:53 -0500
+Subject: [PATCH] Router: Merlin 3006.102.10 beta1 fixes (102.8 line); DDNS
+ waits for the clock; add-on DHCP page; option 162 log reason
+
+From Asuswrt-Merlin 3006.102.10 beta1 (Eric "Merlin" Sauvageau, and the contributors he names):
+- (ce67fc468c, the start_dnsmasq crash with IPv6 DNS 1 and DNS 2 set, does not apply: this line has no DNS 2 code.)
+- UPnP (REAPER-MERLIN-B1-UPNPESC, 84213b72dd, Andrew Fader): every field of an IPv6 pinhole row is escaped for the
+  page, and the IPv4 lease parser takes only each field's own characters (ours escaped the description only).
+- httpd (REAPER-MERLIN-B1-TLSIDLE, ac8c874f18): the TLS handshake is done on the first readable event and the
+  connection goes back to the select() pool until its request arrives, so an idle Chrome session on the
+  self-signed certificate no longer holds the server. Our pre-auth deadline covers the handshake and restarts
+  with the request.
+- httpd: no crash on an AiMesh data file that is not a JSON object (a8387c4a63, chrisfu); json-c: an empty file
+  parses as empty (e5a72a89f7).
+- Dual WAN load balance (REAPER-MERLIN-B1-VPNDIR, 3b6e83e0e3): when one WAN goes down, wan_down() re-applies every
+  VPN Director rule under the routing lock (amvpn_set_all_routing_rules, which applies the kill switch first)
+  instead of the kill switch alone; our policy-routing and guest-VPN re-asserts stay in front of it.
+- Settings restore (REAPER-MERLIN-B1-SSHDRESTORE, ac0ca1db4c): the sshd_* keys the closed nvram tool skips are
+  re-applied from the uploaded file.
+- DDNS: Namecheap address and full host name, a stray brace, no retry loop on an empty host name (16ba6d1757,
+  434041106f, and the watchdog part of ac67d99e21; Alex Iordanescu). stubby's log redirection follows stubby_debug (9b5214b8b1).
+- Leak / wrong-free sweep (Prashant and upstream), including three IPsec hunks ported by hand
+  (REAPER-MERLIN-B1-IPSECLEAK).
+- CA bundle (c5b3b28242).
+
+Reaper:
+- DDNS (REAPER-DDNS-CLOCK, field report on v3.8.6): start_ddns() returns until the clock is set (one log line per
+  wait, flag ddns_clock_wait) and no longer writes broken-rtc into the client's config, which had let an update go
+  out over a certificate that was "not yet valid". The time-sync hook starts DDNS once the clock is set.
+- Add-on pages (REAPER-ADDON-MOUNT, field report on v3.8.6): httpd tells an add-on's page mounted over a stock
+  address from the image's own stand-in by filesystem (st_dev of the file against its folder); the stand-in answers
+  like an absent page. New hook reaper_overlays names the mounted pages for the menu.
+- Option 162 (REAPER-DNR-LOGWHY): the log line says the offer stays and why when only a DNS Director rule changed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/httpd/data_arrays.c        | 23 ++++--
+ release/src/router/httpd/httpd.c              | 32 +++++++-
+ release/src/router/httpd/reaper_inject.c      | 74 +++++++++++++++++--
+ release/src/router/httpd/reaper_inject.h      |  1 +
+ release/src/router/httpd/web.c                | 44 +++++++----
+ release/src/router/json-c/printbuf.c          |  1 +
+ release/src/router/libdisk/usb_info.c         |  4 +-
+ release/src/router/libdisk/write_smb_conf.c   |  4 +-
+ release/src/router/libovpn/amvpn_routing.c    | 23 ++++++
+ release/src/router/libovpn/amvpn_routing.h    |  1 +
+ release/src/router/libwebapi/webapi.c         | 71 ++++++++++++++++++
+ release/src/router/rc/common.c                |  1 +
+ release/src/router/rc/conn_diag_log.c         |  1 +
+ release/src/router/rc/encdns.c                | 21 +++++-
+ release/src/router/rc/firewall.c              | 42 +++++++----
+ release/src/router/rc/firewall_sdn.c          | 14 +---
+ release/src/router/rc/interface.c             |  3 +-
+ release/src/router/rc/pc_block.c              |  8 +-
+ release/src/router/rc/qos_multiwan.c          |  1 +
+ release/src/router/rc/rc_ipsec.c              | 32 +++++---
+ release/src/router/rc/services.c              | 43 ++++++++---
+ release/src/router/rc/usb.c                   |  3 +
+ release/src/router/rc/usb_devices.c           |  1 +
+ release/src/router/rc/wan.c                   |  9 ++-
+ release/src/router/rc/watchdog.c              |  5 ++
+ release/src/router/rom/certs/ca-bundle.crt    | 40 +---------
+ release/src/router/shared/confmtd_utils.c     |  3 +
+ release/src/router/shared/discover.c          |  1 +
+ release/src/router/shared/misc.c              | 23 +++++-
+ release/src/router/shared/mtlan_utils.c       |  1 +
+ release/src/router/shared/nvsw.c              |  4 +-
+ release/src/router/shared/process.c           |  8 +-
+ release/src/router/shared/shared.h            |  4 +-
+ release/src/router/shared/shutils.c           |  9 ++-
+ .../shared/sysdeps/broadcom/rtkswitch.c       |  4 +
+ .../shared/sysdeps/broadcom/rtl_8365mb.c      |  2 +-
+ release/src/router/shared/usb.c               |  1 +
+ release/src/router/shared/volume_id.c         |  2 +-
+ release/src/router/shared/wl.c                |  5 ++
+ release/src/router/shared/wlif_utils_ax.c     |  3 +-
+ 40 files changed, 437 insertions(+), 135 deletions(-)
+
+diff --git a/release/src/router/httpd/data_arrays.c b/release/src/router/httpd/data_arrays.c
+index 2236a1dcae..f54931f3bb 100644
+--- a/release/src/router/httpd/data_arrays.c
++++ b/release/src/router/httpd/data_arrays.c
+@@ -270,6 +270,8 @@ ej_ipv6_pinhole_array(int eid, webs_t wp, int argc, char_t **argv)
+ {
+ 	FILE *fp;
+ 	char proto[4], raddr[45], rport[6], iaddr[45], iport[6], timestamp[15], desc[200], desc2[1024];
++	/* REAPER-MERLIN-B1-UPNPESC: escaped copies of the other fields (4 bytes out per byte in, worst case) */
++	char e_proto[24], e_raddr[192], e_rport[32], e_iaddr[192], e_iport[32], e_ts[64];
+ 	char line[256];
+ 	int ret = 0;
+ 	char *token, *line_dup;
+@@ -359,8 +361,17 @@ ej_ipv6_pinhole_array(int eid, webs_t wp, int argc, char_t **argv)
+ 		if (strcmp(rport, "0") == 0)
+ 			strcpy(rport, "ANY");
+ 
++		/* REAPER-MERLIN-B1-UPNPESC (found upstream by Andrew Fader, Merlin 84213b72dd): miniupnpd stores the
++		 * remote host as the client sent it when it cannot resolve it, so every field of the row is LAN-client
++		 * text, not only the description. All of them are escaped for the inline script. */
++		lease_js_escape(e_proto, sizeof(e_proto), proto);
++		lease_js_escape(e_raddr, sizeof(e_raddr), raddr);
++		lease_js_escape(e_rport, sizeof(e_rport), rport);
++		lease_js_escape(e_iaddr, sizeof(e_iaddr), iaddr);
++		lease_js_escape(e_iport, sizeof(e_iport), iport);
++		lease_js_escape(e_ts, sizeof(e_ts), timestamp);
+ 		ret += websWrite(wp, "[\"%s\", \"%s\", \"%s\", \"%s\", \"%s\", \"%s\", \"%s\"],\n",
+-		                      proto, raddr, rport, iaddr, iport, timestamp, desc2);
++		                      e_proto, e_raddr, e_rport, e_iaddr, e_iport, e_ts, desc2);
+ 
+ 		free(line_dup);
+ 	}
+@@ -398,11 +409,11 @@ ej_get_upnp_array(int eid, webs_t wp, int argc, char_t **argv)
+ 		desc[0] = '\0';
+ 
+ 		if (sscanf(line,
+-			"%3[^:]:"
+-			"%5[^:]:"
+-			"%15[^:]:"
+-			"%5[^:]:"
+-			"%14[^:]:"
++			"%3[A-Z]:"	/* REAPER-MERLIN-B1-UPNPESC: each field takes only its own characters (Merlin 84213b72dd) */
++			"%5[0-9]:"
++			"%15[0-9.]:"
++			"%5[0-9]:"
++			"%14[0-9]:"
+ 			"%199[^\n]",
+ 			proto, eport, iaddr, iport, timestamp, desc) < 5) continue;
+ 
+diff --git a/release/src/router/httpd/httpd.c b/release/src/router/httpd/httpd.c
+index a62f4c681f..1616cc1192 100644
+--- a/release/src/router/httpd/httpd.c
++++ b/release/src/router/httpd/httpd.c
+@@ -123,6 +123,7 @@ typedef struct conn_item {
+ 	int fd;
+ 	usockaddr usa;
+ 	time_t deadline;
++	FILE *fp;	/* REAPER-MERLIN-B1-TLSIDLE: TLS session that has done its handshake and waits for its first request */
+ } conn_item_t;
+ 
+ typedef struct conn_list {
+@@ -3957,6 +3958,7 @@ reload_cert:
+ 			/* Set the KEEPALIVE option to cull dead connections */
+ 			setsockopt(item->fd, SOL_SOCKET, SO_KEEPALIVE, &int_1, sizeof(int_1));
+ 			item->deadline = tv.tv_sec + MAX_CONN_TIMEOUT;
++			item->fp = NULL;	/* REAPER-MERLIN-B1-TLSIDLE */
+ 
+ 			/* Add to active connections */
+ 			FD_SET(item->fd, &active_rfds);
+@@ -3981,13 +3983,31 @@ reload_cert:
+ 			if (FD_ISSET(item->fd, &rfds)) {
+ 				reaper_conn_deadline_on(item->fd, REAPER_CONN_PREAUTH);	/* review 2026-11-11 (B-3): before the TLS handshake */
+ #ifdef RTCONFIG_HTTPS
+-				if (do_ssl) {
+-					ssl_stream_fd = item->fd;
+-					if (!(conn_fp = ssl_server_fopen(item->fd))) {
++				if (do_ssl && !item->fp) {
++					/* REAPER-MERLIN-B1-TLSIDLE (Eric "Merlin" Sauvageau, upstream ac8c874f18): only the TLS
++					 * handshake now; the request is waited for through select() like plain HTTP. httpd serves
++					 * one connection at a time, so a session that connects and stays silent (Chrome opens
++					 * spare ones) used to hold every other client for MAX_CONN_TIMEOUT seconds. The pre-auth
++					 * deadline (B-3) covers the handshake here and starts again when the request arrives. */
++					if (!(item->fp = ssl_server_fopen(item->fd))) {
+ 						HTTPD_DBG("fdopen(ssl): skip\n");
+ 						perror("fdopen(ssl)");
+ 						goto reset;
+ 					}
++					reaper_conn_deadline_off();
++					item->deadline = uptime() + MAX_CONN_TIMEOUT;
++
++					/* Back to active connections, skipping it for this pass */
++					FD_CLR(item->fd, &rfds);
++					FD_SET(item->fd, &active_rfds);
++					TAILQ_INSERT_TAIL(&pool.head, item, entry);
++					pool.count++;
++					continue;
++				}
++				if (do_ssl) {
++					ssl_stream_fd = item->fd;
++					conn_fp = item->fp;
++					item->fp = NULL;
+ 				} else
+ #endif
+ 				if (!(conn_fp = fdopen(item->fd, "r+"))) {
+@@ -4021,6 +4041,12 @@ reload_cert:
+ 			/* Close timed out and/or still alive */
+ 			if (item->fd >= 0) {
+ 				shutdown(item->fd, SHUT_RDWR);
++#ifdef RTCONFIG_HTTPS
++				/* idle TLS session: the socket is shut down first, so no close_notify goes out and the
++				 * client sees the session as closed */
++				if (item->fp)
++					fclose(item->fp);	/* REAPER-MERLIN-B1-TLSIDLE */
++#endif
+ 				close(item->fd);
+ 			}
+ 
+diff --git a/release/src/router/httpd/reaper_inject.c b/release/src/router/httpd/reaper_inject.c
+index f8e9653b60..3e259fe3ee 100644
+--- a/release/src/router/httpd/reaper_inject.c
++++ b/release/src/router/httpd/reaper_inject.c
+@@ -42,6 +42,9 @@
+ #include <ctype.h>
+ #include <sys/types.h>
+ #include <unistd.h>	/* access(): reaper_gone_target */
++#include <sys/stat.h>	/* REAPER-ADDON-MOUNT: stat() */
++#include <dirent.h>
++#include <ctype.h>
+ 
+ #include <bcmnvram.h>
+ #include <httpd.h>
+@@ -458,6 +461,57 @@ static int reaper_is_node(void)
+ 	return nvram_match("re_mode", "1") || nvram_match("disable_ui", "1");
+ }
+ 
++/* REAPER-ADDON-MOUNT (2026-11-29, field v3.8.6: YazDHCP). An add-on that replaces a stock page mounts its own copy
++ * over that page's file. /www is read-only, so the file has to be there to be mounted over - and the page it wants
++ * (Advanced_DHCP_Content.asp) stopped shipping on 2026-10-24: the mount failed and the add-on had no page at all.
++ * www/Makefile now leaves a one-line stand-in at that address. The stand-in is the image's own file; an add-on's page
++ * mounted over it lives on another filesystem (/jffs, /tmp). That is the test: the file's device against its
++ * folder's. By name and filesystem only, never by content. */
++static int reaper_from_outside(const char *file)
++{
++	struct stat sf, sd;
++	char dir[256];
++	const char *sl = strrchr(file, '/');
++	size_t n = sl ? (size_t)(sl - file) : 0;
++
++	if (n >= sizeof(dir))
++		return 0;
++	if (n) {
++		memcpy(dir, file, n);
++		dir[n] = 0;
++	} else
++		strcpy(dir, sl ? "/" : ".");
++	if (stat(file, &sf) != 0 || stat(dir, &sd) != 0)
++		return 0;
++	return sf.st_dev != sd.st_dev;
++}
++
++/* <% reaper_overlays(); %> (web.c): the add-on pages mounted over the address of a page that no longer ships, as
++ * "Name.asp","Name2.asp" - nothing when there is none, nothing on an AiMesh node. The shell and the dashboard list
++ * them under Add-ons (reaper_util.js ReaperAddons.setOverlays); Reaper_LAN.asp says so over the manual assignments. */
++int reaper_overlay_names(FILE *fp)
++{
++	DIR *d;
++	struct dirent *e;
++	const char *x, *c;
++	int n = 0;
++
++	if (reaper_is_node() || !(d = opendir(".")))
++		return 0;
++	while ((e = readdir(d)) != NULL) {
++		x = strrchr(e->d_name, '.');
++		if (!x || strcasecmp(x, ".asp") || !reaper_gone_target(e->d_name, 0) || !reaper_from_outside(e->d_name))
++			continue;
++		for (c = e->d_name; *c && (isalnum((unsigned char)*c) || *c == '_' || *c == '.' || *c == '-'); c++)
++			;
++		if (*c)
++			continue;
++		fprintf(fp, "%s\"%s\"", n++ ? "," : "", e->d_name);
++	}
++	closedir(d);
++	return 0;
++}
++
+ 
+ /*
+  * Top-level admin surfaces that take the banner ONLY (mode 5). Checked before
+@@ -831,16 +885,20 @@ void reaper_output(struct mime_handler *handler, char *file, FILE *conn_fp)
+ 	{
+ 		const char *ext = strrchr(file, '.');
+ 		if (ext && !strcasecmp(ext, ".asp")) {
+-			const char *to = NULL;
++			/* REAPER-ADDON-MOUNT (2026-11-29): "present" is no longer enough for a shipped = 0 row - the image
++			 * itself leaves a stand-in for an add-on to mount over (www/Makefile). The image's own file answers
++			 * with the stub exactly as an absent one does (router and node alike); a file from another
++			 * filesystem is the add-on's page (reaper_from_outside). */
++			const char *to = NULL, *gone = reaper_gone_target(file, 0);
+ 			if (access(file, R_OK) != 0)
+-				to = reaper_gone_target(file, 0);
+-			else if (!reaper_is_node()) {
++				to = gone;
++			else if (gone) {
++				if (!reaper_from_outside(file))
++					to = gone;	/* the stand-in the image ships */
++				else if (!reaper_is_node())
++					overlay = 1;	/* an add-on's page: serve the file */
++			} else if (!reaper_is_node())
+ 				to = reaper_gone_target(file, 1);
+-				if (to && reaper_gone_target(file, 0)) {
+-					to = NULL;	/* a shipped = 0 row whose file is present (an add-on): serve the file */
+-					overlay = 1;
+-				}
+-			}
+ 			if (to) {
+ 				reaper_put_stub(conn_fp, to);
+ 				return;
+diff --git a/release/src/router/httpd/reaper_inject.h b/release/src/router/httpd/reaper_inject.h
+index 8c11a7d46d..fef6bfeeb4 100644
+--- a/release/src/router/httpd/reaper_inject.h
++++ b/release/src/router/httpd/reaper_inject.h
+@@ -15,6 +15,7 @@ struct mime_handler;	/* full definition in httpd.h */
+  * .asp files, so those pages stay pristine and merge cleanly against upstream.
+  */
+ void reaper_output(struct mime_handler *handler, char *file, FILE *conn_fp);
++int reaper_overlay_names(FILE *fp);	/* REAPER-ADDON-MOUNT 2026-11-29: add-on pages mounted over a stock address */
+ int reaper_gone_page(const char *file);	/* 2026-10-25: a stock page that no longer ships and bounces to a Reaper one */
+ 
+ #endif	/* _REAPER_INJECT_H_ */
+diff --git a/release/src/router/httpd/web.c b/release/src/router/httpd/web.c
+index 3c38f469f4..b5d26c65de 100644
+--- a/release/src/router/httpd/web.c
++++ b/release/src/router/httpd/web.c
+@@ -4270,6 +4270,14 @@ static int ej_reaper_dut_redir_js(int eid, webs_t wp, int argc, char_t **argv)
+ 	return websWrite(wp, "{\"h\":\"%s\",\"pr\":\"%s\",\"pt\":\"%s\"}", h, pr, pt);
+ }
+ 
++/* REAPER-ADDON-MOUNT (2026-11-29): <% reaper_overlays(); %> - the add-on pages mounted over the address of a
++ * stock page that no longer ships (reaper_inject.c reaper_overlay_names), as a list of quoted names */
++extern int reaper_overlay_names(FILE *fp);
++static int ej_reaper_overlays(int eid, webs_t wp, int argc, char_t **argv)
++{
++	return reaper_overlay_names(wp);
++}
++
+ static int ej_reaper_main_radius(int eid, webs_t wp, int argc, char_t **argv)
+ {
+ 	char out[4096], *enc;
+@@ -7477,6 +7485,8 @@ ej_dhcpLeaseMacList(int eid, webs_t wp, int argc, char_t **argv)
+ 		name_len = strlen(name) * sizeof(char)*3 + sizeof(char);
+ 
+ 		if (name_len > sizeof(tmp)) {
++			if (buf != tmp)
++				free(buf);
+ 			buf = (char *)malloc(name_len);
+ 			if (buf == NULL) {
+ 				csprintf("No memory.\n");
+@@ -10410,8 +10420,6 @@ static int get_client_detail_info(struct json_object *clients, struct json_objec
+ 	if(amasReClientDetailList)
+ 		json_object_put(amasReClientDetailList);
+ #endif
+-	if(custom_attr_get)
+-		json_object_put(custom_attr_get);
+ 	CLIENT_DPRINTF("get_client_detail_info finish\n");
+ 
+ 	return 0;
+@@ -34356,6 +34364,7 @@ do_wrs_wbl_cgi(char *url, FILE *stream)
+ 					snprintf(tmp, end-head, "%s", head);
+ 					json_object_array_add(data, json_object_new_string(tmp));
+ 				}
++				fclose(fp);
+ 			}
+ 		}
+ 		else {
+@@ -45658,8 +45667,10 @@ ej_get_cfg_clientlist(int eid, webs_t wp, int argc, char **argv){
+ 		memset(config_conv_buf, 0, sizeof(config_conv_buf));
+ 		snprintf(re_mac_file_name, sizeof(re_mac_file_name), "/tmp/%s.json", i == 0? "cap": rmac_buf);
+ 		reMacFileObj = json_object_from_file(re_mac_file_name);
+-		if (reMacFileObj) {
++		if (json_object_is_type(reMacFileObj, json_type_object)) {
+ 			json_object_object_foreach(reMacFileObj, key, val) {
++				if (!json_object_is_type(val, json_type_object))
++					continue;
+ 				reMac_misc_obj = val;
+ 				json_object_object_del(reMac_misc_obj, "action_script"); /* filter unnecessary info */
+ 				json_object_object_get_ex(reMac_misc_obj, "cfg_alias", &reMac_misc_cfg_alias);
+@@ -45681,6 +45692,8 @@ ej_get_cfg_clientlist(int eid, webs_t wp, int argc, char **argv){
+ 			escape_json_char(config_buf, config_conv_buf, 1);
+ 			json_object_put(reMacFileObj);
+ 		}
++		else if (reMacFileObj)
++			json_object_put(reMacFileObj);
+ 
+ 		/* get capability */
+ 		memset(capability_buf, 0, sizeof(capability_buf));
+@@ -50387,16 +50400,20 @@ int aimesh_get_node_wifi_band(json_object *allcapability_Obj){
+ 
+ 		snprintf(re_mac_file_name, sizeof(re_mac_file_name), "/tmp/%s.json", i == 0? "cap": rmac_buf);
+ 		if (check_if_file_exist(re_mac_file_name) && (reMacFileObj = json_object_from_file(re_mac_file_name)) != NULL) {
+-			json_object_object_foreach(reMacFileObj, key, val) {
+-				reMac_misc_obj = val;
+-				json_object_object_del(reMac_misc_obj, "action_script"); /* filter unnecessary info */
+-				json_object_object_get_ex(reMac_misc_obj, "cfg_alias", &reMac_misc_cfg_alias);
+-				if (reMac_misc_cfg_alias) {
+-					if (strcmp(json_object_get_string(reMac_misc_cfg_alias), "")) {
+-						memset(alias_buf, 0, sizeof(alias_buf));
+-						strlcpy(alias_buf, json_object_get_string(reMac_misc_cfg_alias), sizeof(alias_buf));
+-						memset(alias_conv_buf, 0, sizeof(alias_conv_buf));
+-						escape_json_char(alias_buf, alias_conv_buf, 0);
++			if (json_object_is_type(reMacFileObj, json_type_object)) {
++				json_object_object_foreach(reMacFileObj, key, val) {
++					if (!json_object_is_type(val, json_type_object))
++						continue;
++					reMac_misc_obj = val;
++					json_object_object_del(reMac_misc_obj, "action_script"); /* filter unnecessary info */
++					json_object_object_get_ex(reMac_misc_obj, "cfg_alias", &reMac_misc_cfg_alias);
++					if (reMac_misc_cfg_alias) {
++						if (strcmp(json_object_get_string(reMac_misc_cfg_alias), "")) {
++							memset(alias_buf, 0, sizeof(alias_buf));
++							strlcpy(alias_buf, json_object_get_string(reMac_misc_cfg_alias), sizeof(alias_buf));
++							memset(alias_conv_buf, 0, sizeof(alias_conv_buf));
++							escape_json_char(alias_buf, alias_conv_buf, 0);
++						}
+ 					}
+ 				}
+ 			}
+@@ -50760,6 +50777,7 @@ struct ej_handler ej_handlers[] = {
+ #if defined(RTCONFIG_CFGSYNC) && defined(RTCONFIG_MULTILAN_CFG)
+ 	{ "reaper_sdn_defer", ej_reaper_sdn_defer},	/* 2026-11-20: Network-page changes waiting for Apply (REAPER-SDN-DEFER) */
+ #endif
++	{ "reaper_overlays", ej_reaper_overlays},	/* REAPER-ADDON-MOUNT 2026-11-29: add-on pages over a stock address */
+ 	{ "reaper_main_radius", ej_reaper_main_radius},	/* reaper 2026-11-20: the main network's RADIUS server, no secret */
+ 	{ "reaper_dut_redir_js", ej_reaper_dut_redir_js},	/* reaper 2026-11-20: the login redirect address, only while it is on */
+ 	{ "reaper_default_pw_md5", ej_reaper_default_pw_md5},	/* reaper 2026-10-25: the default password's MD5, never the password */
+diff --git a/release/src/router/json-c/printbuf.c b/release/src/router/json-c/printbuf.c
+index 9d56522000..95ab173f4b 100644
+--- a/release/src/router/json-c/printbuf.c
++++ b/release/src/router/json-c/printbuf.c
+@@ -43,6 +43,7 @@ struct printbuf* printbuf_new(void)
+     free(p);
+     return NULL;
+   }
++  p->buf[0] = '\0';
+   return p;
+ }
+ 
+diff --git a/release/src/router/libdisk/usb_info.c b/release/src/router/libdisk/usb_info.c
+index e320487bff..2a536fce6f 100644
+--- a/release/src/router/libdisk/usb_info.c
++++ b/release/src/router/libdisk/usb_info.c
+@@ -2344,8 +2344,10 @@ char *find_sg_of_device(const char *device_name, char *buf, const int buf_size)
+ 		if(strncmp(file->d_name, "sg", 2))
+ 			continue;
+ 
+-		if(get_usb_port_by_device(file->d_name, check_usb_port, sizeof(check_usb_port)) == NULL)
++		if(get_usb_port_by_device(file->d_name, check_usb_port, sizeof(check_usb_port)) == NULL){
++			closedir(dp);
+ 			return NULL;
++		}
+ 
+ 		if(!strcmp(target_usb_port, check_usb_port)){
+ 			snprintf(buf, buf_size, "%s", file->d_name);
+diff --git a/release/src/router/libdisk/write_smb_conf.c b/release/src/router/libdisk/write_smb_conf.c
+index c152530ac5..2028c87647 100644
+--- a/release/src/router/libdisk/write_smb_conf.c
++++ b/release/src/router/libdisk/write_smb_conf.c
+@@ -110,10 +110,10 @@ int check_existed_share(const char *string)
+ 	FILE *tp;
+ 	char buf[PATH_MAX], target[256];
+ 
+-	if((tp = fopen(SAMBA_CONF, "r")) == NULL)
++	if(string == NULL || strlen(string) <= 0)
+ 		return 0;
+ 
+-	if(string == NULL || strlen(string) <= 0)
++	if((tp = fopen(SAMBA_CONF, "r")) == NULL)
+ 		return 0;
+ 
+ 	snprintf(target, sizeof(target), "[%s]", string);
+diff --git a/release/src/router/libovpn/amvpn_routing.c b/release/src/router/libovpn/amvpn_routing.c
+index 39c7ab8acf..b664ddce8a 100644
+--- a/release/src/router/libovpn/amvpn_routing.c
++++ b/release/src/router/libovpn/amvpn_routing.c
+@@ -1030,3 +1030,26 @@ void amvpn_set_kilswitch_rules_all() {
+ 		amvpn_set_killswitch_rules(VPNDIR_PROTO_OPENVPN, i, NULL);
+ 	}
+ }
++
++/* Re-apply all VPN Director ip rules, such as after an "ip rule flush".
++ * Killswitch and policy rules are applied based on configuration;
++ * redirect-all rules only for running clients.
++ * Caller must hold VPNROUTING_LOCK. */
++void amvpn_set_all_routing_rules() {
++	int i;
++
++	amvpn_set_kilswitch_rules_all();
++	amvpn_set_wan_routing_rules();
++#ifdef RTCONFIG_WIREGUARD
++	for (i = WG_CLIENT_MAX; i > 0; i--) {
++		amvpn_set_routing_rules(i, VPNDIR_PROTO_WIREGUARD);
++	}
++#if (defined(RTCONFIG_HND_ROUTER_AX_6756) || defined(RTCONFIG_BCM_502L07P2) || defined(RTCONFIG_HND_ROUTER_AX_675X) || defined(RTCONFIG_HND_ROUTER_BE_4916)) \
++ && !defined(WIFI7_SDK_20250506) && !defined(RTCONFIG_WIFI8)
++	amvpn_refresh_wg_bypass_rules();
++#endif
++#endif
++	for (i = OVPN_CLIENT_MAX; i > 0; i--) {
++		amvpn_set_routing_rules(i, VPNDIR_PROTO_OPENVPN);
++	}
++}
+diff --git a/release/src/router/libovpn/amvpn_routing.h b/release/src/router/libovpn/amvpn_routing.h
+index 432371bfe9..f677364811 100644
+--- a/release/src/router/libovpn/amvpn_routing.h
++++ b/release/src/router/libovpn/amvpn_routing.h
+@@ -35,5 +35,6 @@ extern void amvpn_set_wan_routing_rules();
+ extern void amvpn_set_killswitch_rules(vpndir_proto_t proto, int unit, char *sdn_ifname);
+ extern void amvpn_clear_killswitch_rules(vpndir_proto_t proto, int unit, char *sdn_ifname);
+ extern void amvpn_set_kilswitch_rules_all();
++extern void amvpn_set_all_routing_rules();
+ #endif
+ 
+diff --git a/release/src/router/libwebapi/webapi.c b/release/src/router/libwebapi/webapi.c
+index fb963d61cc..3da22e804d 100644
+--- a/release/src/router/libwebapi/webapi.c
++++ b/release/src/router/libwebapi/webapi.c
+@@ -1479,6 +1479,76 @@ int do_firmware_upgrade(void)
+ 	return 0;
+ }
+ 
++/* Newer closed source libnvram skips a few variables for "Security reasons".
++ * Re-apply those from the uploaded profile from within httpd. */
++static void restore_protected_nvram(const char *file)
++{
++	FILE *fp;
++	char header[8], *buf, *p, *v;
++	uint32_t filelen;
++	size_t count, i;
++	unsigned char rand = 0;
++	int encoded;
++
++	if ((fp = fopen(file, "r")) == NULL)
++		return;
++
++	if (fread(header, 1, sizeof(header), fp) != sizeof(header)) {
++		fclose(fp);
++		return;
++	}
++
++	memcpy(&filelen, header + 4, sizeof(filelen));
++	if (!strncmp(header, PROFILE_HEADER, 4)) {
++		encoded = 0;
++	} else if (!strncmp(header, PROFILE_HEADER_NEW, 4)) {
++		encoded = 1;
++		filelen = le32_to_cpu(filelen) & 0xffffff;
++		rand = (unsigned char) header[7];
++	} else {
++		fclose(fp);
++		return;
++	}
++
++	if (filelen == 0 || filelen > 0x1000000 || (buf = calloc(1, filelen + 1)) == NULL) {
++		fclose(fp);
++		return;
++	}
++
++	count = fread(buf, 1, filelen, fp);
++	fclose(fp);
++
++	/* Same decoding as nvram_restore_new() */
++	if (encoded) {
++		for (i = 0; i < count; i++) {
++			if ((unsigned char) buf[i] > 0xfc) {
++				if (i > 0 && buf[i-1] != 0x0)
++					buf[i] = 0x0;
++			} else
++				buf[i] = 0xff + rand - buf[i];
++		}
++	}
++	buf[count] = '\0';
++
++	for (p = buf; p < buf + count; ) {
++		if (!isprint((unsigned char) *p)) {
++			p++;
++			continue;
++		}
++		v = strchr(p, '=');
++		if (v == NULL) {
++			p += strlen(p) + 1;
++			continue;
++		}
++		*v++ = '\0';
++		if (!strncmp(p, "sshd_", 5) && strcmp(nvram_safe_get(p), v))
++			nvram_set(p, v);
++		p = v + strlen(v) + 1;
++	}
++
++	free(buf);
++}
++
+ int do_upload_config(void)
+ {
+ 	int ret = 0;
+@@ -1499,6 +1569,7 @@ int do_upload_config(void)
+ 	 * fills it empty from the defaults table, and empty means "follow reaper_doh_block" (rc/encdns.c). */
+ 	nvram_unset("reaper_dot_block");
+ 	sys_upload("/tmp/settings_u.prf");
++	restore_protected_nvram("/tmp/settings_u.prf");	/* REAPER-MERLIN-B1-SSHDRESTORE (Eric "Merlin" Sauvageau, upstream ac0ca1db4c) */
+ 	/* reaper v2.9.6: the restore tail used to run silent between "settings
+ 	 * staged" and the reboot; stamp each step so a restore that stalls can be
+ 	 * placed from syslog alone. */
+diff --git a/release/src/router/rc/common.c b/release/src/router/rc/common.c
+index 3dd315335d..de2b9626ef 100644
+--- a/release/src/router/rc/common.c
++++ b/release/src/router/rc/common.c
+@@ -1893,6 +1893,7 @@ void remove_guillemets_form_str(char *str_in,int sizeofbuf)//sizeofbuf not strle
+ 		}
+ 		strncpy(str_in,tmp,len);
+ 		_dprintf("to [%s]\n",str_in);
++		free(tmp);
+ 	}
+ }
+ 
+diff --git a/release/src/router/rc/conn_diag_log.c b/release/src/router/rc/conn_diag_log.c
+index fa145f89ad..0e2aafbed7 100644
+--- a/release/src/router/rc/conn_diag_log.c
++++ b/release/src/router/rc/conn_diag_log.c
+@@ -250,6 +250,7 @@ void debug_log_downsizing() {
+     FILE *fpTmp = fopen(CONNDIAG_LOG_TEMP_PATH, "a+");
+ 
+     if (NULL == fpTmp) {
++		fclose(fp);
+         return;
+     }
+ 
+diff --git a/release/src/router/rc/encdns.c b/release/src/router/rc/encdns.c
+index 13dc42869a..fea949b8d9 100644
+--- a/release/src/router/rc/encdns.c
++++ b/release/src/router/rc/encdns.c
+@@ -659,6 +659,23 @@ void rednsd_dnr_mark(void)
+ 		reaper_write_atomic(RED_DNR, st, strlen(st), 0644);
+ }
+ 
++/* REAPER-DNR-LOGWHY (2026-11-28): what the log says about a change. The record is "<name> <dot> <doh>" with
++   DNS Director's digest after it when DNS Director has a part. Same name and protocols on both sides = the offer
++   itself did not change, only the devices it goes to (a DNS Director rule or mode): dnsmasq is still restarted,
++   and the line says which of the two happened. */
++static const char *red_dnr_why(const char *want, const char *have)
++{
++	char wn[256], hn[256];
++	int wd = 0, wh = 0, hd = 0, hh = 0;
++
++	if (!*want)
++		return "is withdrawn";
++	if (sscanf(want, "%255s %d %d", wn, &wd, &wh) == 3 && sscanf(have, "%255s %d %d", hn, &hd, &hh) == 3 &&
++	    !strcmp(wn, hn) && wd == hd && wh == hh)
++		return "stays offered: the devices it goes to changed (DNS Director)";
++	return "is offered";
++}
++
+ /* after rednsd was started, stopped or refreshed: when the running dnsmasq config publishes something else than
+    it should now (a switch, the certificate, the port), dnsmasq is restarted once. Its start writes RED_DNR
+    again; it is also written here, so a config path that never reaches the mark cannot make this repeat. */
+@@ -676,7 +693,7 @@ static void red_dnr_sync(void)
+ 	if (!strcmp(want, have) || !pids("dnsmasq"))
+ 		return;
+ 	busy = 1;
+-	logmessage("rednsd", "automatic setup for devices (DHCP option 162) %s", *want ? "is offered" : "is withdrawn");
++	logmessage("rednsd", "automatic setup for devices (DHCP option 162) %s", red_dnr_why(want, have));
+ 	/* as the dnsmasq service verb does it (restart_dnsmasq() is not built on every platform) */
+ #ifdef RTCONFIG_MULTILAN_CFG
+ 	stop_dnsmasq(ALL_SDN);
+@@ -824,7 +841,7 @@ void rednsd_dnr_watch(void)
+ 		*nl = 0;
+ 	if (!strcmp(want, have) || !pids("dnsmasq"))
+ 		return;
+-	logmessage("rednsd", "automatic setup for devices (DHCP option 162) %s", *want ? "is offered" : "is withdrawn");
++	logmessage("rednsd", "automatic setup for devices (DHCP option 162) %s", red_dnr_why(want, have));
+ 	if (getpid() != 1)
+ 		notify_rc("restart_dnsmasq");
+ }
+diff --git a/release/src/router/rc/firewall.c b/release/src/router/rc/firewall.c
+index 09def4d568..88f2b7a484 100644
+--- a/release/src/router/rc/firewall.c
++++ b/release/src/router/rc/firewall.c
+@@ -1983,6 +1983,7 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char
+ 						*ptr = ':';
+ 					fprintf(fp, "-A MAPE -p %s --dport %s -j RETURN\n", proto, item);
+ 				}
++				free(nv);
+ 				fprintf(fp, "-A MAPE -p %s -j DNAT --to-destination %s\n", proto, "169.254.7.7");
+ 			}
+ 			fprintf(fp, "-A MAPE -p icmp -j DNAT --to-destination %s\n", "169.254.7.7");
+@@ -2024,6 +2025,8 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char
+ 		{
+ 			if(!get_mtlan(pmtl, &mtl_sz)){
+ 				FREE_MTLAN((void *)pmtl);
++				if(cp_type_rl) FREE_MTLAN((void *)cp_type_rl);
++				fclose(fp);
+ 				return;
+ 			}
+ 			for(i = 0; i < mtl_sz; ++i)
+@@ -2032,6 +2035,8 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char
+ 					
+ 					if(!get_cp_type_byidx(pmtl[i].sdn_t.cp_idx, cp_type_rl)){
+ 						FREE_MTLAN((void *)cp_type_rl);
++						FREE_MTLAN((void *)pmtl);
++						fclose(fp);
+ 						return;
+ 					}
+ 					cp_type = cp_type_rl->cp_type;
+@@ -2071,6 +2076,8 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char
+ 		{
+ 			if(!get_mtlan(pmtl, &mtl_sz)){
+ 				FREE_MTLAN((void *)pmtl);
++				if(cp_type_rl) FREE_MTLAN((void *)cp_type_rl);
++				fclose(fp);
+ 				return;
+ 			}
+ 			for(i = 0; i < mtl_sz; ++i)
+@@ -2079,6 +2086,8 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char
+ 					
+ 					if(!get_cp_type_byidx(pmtl[i].sdn_t.cp_idx, cp_type_rl)){
+ 						FREE_MTLAN((void *)cp_type_rl);
++						FREE_MTLAN((void *)pmtl);
++						fclose(fp);
+ 						return;
+ 					}
+ 					cp_type = cp_type_rl->cp_type;
+@@ -2360,14 +2369,15 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char
+ 
+ #ifdef RTCONFIG_TOR
+ 	 if(nvram_match("Tor_enable", "1")){
+-		nv = strdup(nvram_safe_get("Tor_redir_list"));
+-		if (strlen(nv) == 0) {
++		char *nvp;
++		nv = nvp = strdup(nvram_safe_get("Tor_redir_list"));
++		if (nv && strlen(nv) == 0) {
+ 		fprintf(fp, "-I PREROUTING -i %s -p udp --dport 53 -j REDIRECT --to-ports %s\n", lan_if, nvram_safe_get("Tor_dnsport"));
+ 		fprintf(fp, "-I PREROUTING -i %s -p udp --dport 123 -j REDIRECT --to-ports 123\n", lan_if); // requires an NTP server
+ 		fprintf(fp, "-I PREROUTING -i %s -p tcp --syn ! -d %s -j REDIRECT --to-ports %s\n", lan_if, lan_class, nvram_safe_get("Tor_transport"));
+ 		}
+ 		else{
+-			while ((b = strsep(&nv, "<")) != NULL) {
++			while ((b = strsep(&nvp, "<")) != NULL) {
+ 				if (strlen(b)==0) continue;
+ 				memset(addr_new, 0, sizeof(addr_new));
+ 				addr_type = addr_type_parse(b, addr_new, sizeof(addr_new));
+@@ -2387,8 +2397,8 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char
+ 					fprintf(fp, "-I PREROUTING -i %s -p tcp --syn ! -d %s -m iprange --src-range %s -j REDIRECT --to-ports %s\n", lan_if, lan_class, addr_new, nvram_safe_get("Tor_transport"));
+ 				}
+ 			}
+-			free(nv);
+ 		}
++		free(nv);
+ 	}
+ #endif
+ 
+@@ -2889,14 +2899,15 @@ void nat_setting2(char *lan_if, char *lan_ip, char *logaccept, char *logdrop)	//
+ 
+ #ifdef RTCONFIG_TOR
+ 	 if(nvram_match("Tor_enable", "1")){
+-		nv = strdup(nvram_safe_get("Tor_redir_list"));
+-		if (strlen(nv) == 0) {
++		char *nvp;
++		nv = nvp = strdup(nvram_safe_get("Tor_redir_list"));
++		if (nv && strlen(nv) == 0) {
+ 			fprintf(fp, "-I PREROUTING -i %s -p udp --dport 53 -j REDIRECT --to-ports %s\n", lan_if, nvram_safe_get("Tor_dnsport"));
+ 			fprintf(fp, "-I PREROUTING -i %s -p udp --dport 123 -j REDIRECT --to-ports 123\n", lan_if); // requires an NTP server
+ 			fprintf(fp, "-I PREROUTING -i %s -p tcp --syn ! -d %s -j REDIRECT --to-ports %s\n", lan_if, lan_class, nvram_safe_get("Tor_transport"));
+ 		}
+ 		else{
+-			while ((b = strsep(&nv, "<")) != NULL) {
++			while ((b = strsep(&nvp, "<")) != NULL) {
+ 				if (strlen(b)==0) continue;
+ 				memset(addr_new, 0, sizeof(addr_new));
+ 				addr_type = addr_type_parse(b, addr_new, sizeof(addr_new));
+@@ -2916,8 +2927,8 @@ void nat_setting2(char *lan_if, char *lan_ip, char *logaccept, char *logdrop)	//
+ 					fprintf(fp, "-I PREROUTING -i %s -p tcp --syn ! -d %s -m iprange --src-range %s -j REDIRECT --to-ports %s\n", lan_if, lan_class, addr_new, nvram_safe_get("Tor_transport"));
+ 				}
+ 			}
+-			free(nv);
+ 		}
++		free(nv);
+ 	}
+ #endif
+ 
+@@ -3411,11 +3422,12 @@ void set_cap_apmode_filter(void)
+ 	char lan_class[32];
+ 	int evalRet;
+ 
+-	if((fp = fopen(cap_rules, "w")) == NULL)
+-		return;
+ 	if (sw_mode() == SW_MODE_REPEATER)
+ 		return;
+ 
++	if((fp = fopen(cap_rules, "w")) == NULL)
++		return;
++
+ 	ip2class(nvram_safe_get("lan_ipaddr"), nvram_safe_get("lan_netmask"), lan_class);
+ 
+ 	fprintf(fp, "*filter\n"
+@@ -4321,6 +4333,7 @@ static void _add_mtwan_nat_rules(
+ 							*ptr = ':';
+ 						fprintf(fp, "-A %s -p %s --dport %s -j RETURN\n", mape_chain, proto, item);
+ 					}
++					free(nv);
+ 					fprintf(fp, "-A %s -p %s -j DNAT --to-destination %s\n", mape_chain, proto, "169.254.7.7");
+ 				}
+ 				fprintf(fp, "-A %s -p icmp -j DNAT --to-destination %s\n", mape_chain, "169.254.7.7");
+@@ -7053,8 +7066,9 @@ TRACE_PT("write wl filter\n");
+ 	 // for TOR users, block anything that cannot be routed through the TOR network (i.e. UDP and ICMP ping)
+ 	 // otherwise, it's a leak that could reveal your router's IP address
+ 	 if(nvram_match("Tor_enable", "1")){
+-		nv = strdup(nvram_safe_get("Tor_redir_list"));
+-		if (strlen(nv) == 0) {
++		char *nvp;
++		nv = nvp = strdup(nvram_safe_get("Tor_redir_list"));
++		if (nv && strlen(nv) == 0) {
+ 		fprintf(fp, "-I FORWARD -i %s -j DROP\n", lan_if);
+ #ifdef RTCONFIG_IPV6
+ 		if (fp_ipv6)
+@@ -7062,7 +7076,7 @@ TRACE_PT("write wl filter\n");
+ #endif
+ 		}
+ 		else{
+-			while ((b = strsep(&nv, "<")) != NULL) {
++			while ((b = strsep(&nvp, "<")) != NULL) {
+ 				if (strlen(b)==0) continue;
+ 				memset(addr_new, 0, sizeof(addr_new));
+ 				addr_type = addr_type_parse(b, addr_new, sizeof(addr_new));
+@@ -7081,8 +7095,8 @@ TRACE_PT("write wl filter\n");
+ 					fprintf(fp, "-I FORWARD -i %s -m iprange --src-range %s -j DROP\n", lan_if, addr_new);
+ 				}
+ 			}
+-			free(nv);
+ 		}
++		free(nv);
+ 	}
+ #endif
+ 
+diff --git a/release/src/router/rc/firewall_sdn.c b/release/src/router/rc/firewall_sdn.c
+index 858d5ada20..92dbd0214b 100644
+--- a/release/src/router/rc/firewall_sdn.c
++++ b/release/src/router/rc/firewall_sdn.c
+@@ -706,7 +706,6 @@ int _get_urlf_pf(const int urlf_idx, URLF_PF *pf)
+ 	char name[64];
+ 	char *nv, *nvp, *b;
+ 	char *enable, *addr, *url, *desc, *mode;
+-	llist *lst;
+ 	URLF_RULE *rule;
+ 
+ 	if (!urlf_idx || !pf)
+@@ -763,15 +762,14 @@ int _get_urlf_pf(const int urlf_idx, URLF_PF *pf)
+ 				rule->url = strdup(url);
+ 			}
+ 
+-			lst = calloc(1, sizeof(llist));
+-			if (lst)
++			if (append_llist(&(pf->rl), rule) == 0)
+ 			{
+-				lst->data = rule;
+-				append_llist(&(pf->rl), rule);
+ 				++pf->rl_sz;
+ 			}
+ 			else
+ 			{
++				SAFE_FREE(rule->addr);
++				SAFE_FREE(rule->url);
+ 				SAFE_FREE(rule);
+ 			}
+ 		}
+@@ -1258,7 +1256,6 @@ int _get_nwf_pf(const int nwf_idx, NWF_PF *pf)
+ 	char *nv, *nvp, *b;
+ 	char *enable, *desc, *mode, *date, *time1, *time2, *icmp;
+ 	char *src_ip, *src_port, *dst_ip, *dst_port, *proto;
+-	llist *lst;
+ 	NWF_RULE *rule;
+ 
+ 	if (!nwf_idx || !pf)
+@@ -1340,11 +1337,8 @@ int _get_nwf_pf(const int nwf_idx, NWF_PF *pf)
+ 			else
+ 				rule->proto = strdup("");
+ 
+-			lst = calloc(1, sizeof(llist));
+-			if (lst)
++			if (append_llist(&(pf->rl), rule) == 0)
+ 			{
+-				lst->data = rule;
+-				append_llist(&(pf->rl), rule);
+ 				++pf->rl_sz;
+ 			}
+ 			else
+diff --git a/release/src/router/rc/interface.c b/release/src/router/rc/interface.c
+index 107b0c986f..3aa8b43c30 100644
+--- a/release/src/router/rc/interface.c
++++ b/release/src/router/rc/interface.c
+@@ -516,7 +516,7 @@ int route_del(char *name, int metric, char *dst, char *gateway, char *genmask)
+ 
+ int route_exist(const char *name, int metric, const char *dst, const char *gateway, const char *mask)
+ {
+-	FILE *fp = fopen("/proc/net/route", "r");
++	FILE *fp;
+ 	in_addr_t addr_dst, addr_gate, addr_mask;
+ 	in_addr_t rtr_dst, rtr_gate, rtr_mask;
+ 	int rtr_metric;
+@@ -531,6 +531,7 @@ int route_exist(const char *name, int metric, const char *dst, const char *gatew
+ 	 || inet_pton(AF_INET, mask, &addr_mask) < 0)
+ 		return -1;
+ 
++	fp = fopen("/proc/net/route", "r");
+ 	if(fp) {
+ 		while(fgets(buf, sizeof(buf), fp)) {
+ 			if(!strncmp(buf, "Iface", 5))
+diff --git a/release/src/router/rc/pc_block.c b/release/src/router/rc/pc_block.c
+index bf49109778..0192d5d11e 100644
+--- a/release/src/router/rc/pc_block.c
++++ b/release/src/router/rc/pc_block.c
+@@ -341,7 +341,7 @@ static void close_socket(int sockfd){
+ char *arp_mac(struct in_addr sin_addr){
+ 	static char mac_address[30];
+ 	unsigned char *ptr;
+-	int s_arp;
++	int s_arp, ret;
+ 	struct arpreq areq;
+ 	struct sockaddr_in *sin;
+ 	
+@@ -355,11 +355,13 @@ char *arp_mac(struct in_addr sin_addr){
+ 	}
+ 	
+ 	strcpy(areq.arp_dev, "br0");
+-	if(ioctl(s_arp, SIOCGARP, (caddr_t)&areq) < 0){
++
++	ret = ioctl(s_arp, SIOCGARP, (caddr_t)&areq);
++	close(s_arp);
++	if (ret < 0){
+ 		perror("SIOCGARP");
+ 		return NULL;
+ 	}
+-	close(s_arp);
+ 
+ 	if(areq.arp_flags & ATF_COM){
+ 		ptr = (unsigned char *) areq.arp_ha.sa_data;
+diff --git a/release/src/router/rc/qos_multiwan.c b/release/src/router/rc/qos_multiwan.c
+index 7f3445c11b..8e82cbcce8 100644
+--- a/release/src/router/rc/qos_multiwan.c
++++ b/release/src/router/rc/qos_multiwan.c
+@@ -1846,6 +1846,7 @@ static int start_bandwidth_limiter(void)
+ 			fprintf(f, "\t$TFAU parent 2: prio %d protocol ip u32 match mark %d 0x%x flowid 2:%d\n", class, class, QOS_MASK, class);
+ 		}
+ 	}
++	free(buf);
+ 
+ 	// init guest 3: ~ 14: (12 guestnetwork), start number = 3
+ 	guest = 3;
+diff --git a/release/src/router/rc/rc_ipsec.c b/release/src/router/rc/rc_ipsec.c
+index 1cfed3c077..784a79111c 100644
+--- a/release/src/router/rc/rc_ipsec.c
++++ b/release/src/router/rc/rc_ipsec.c
+@@ -2449,21 +2449,26 @@ void rc_ipsec_nvram_convert_check(void)
+ 			if(0 != strcmp(nvram_safe_get(&buf[0]), "")){
+ 				if(0 == strcmp(nvram_safe_get(&buf_ext[0]),""))	/* if there no ext nvram, filled them. */
+ 				{
+-				nvp = strdup(nvram_safe_get(&buf[0]));
++				nv = nvp = strdup(nvram_safe_get(&buf[0]));
+ 				b = strsep(&nvp, ">");
+ 				if(0 == strcmp(b, "4"))
+ 					nvram_set(&buf_ext[0], "0>0>0>0>0>0");	/* none */
+ 				else
+ 					nvram_set(&buf_ext[0], "6>6>255>6>6>255");
++				free(nv);	/* REAPER-MERLIN-B1-IPSECLEAK a */
+ 				}
+ 				else	/* if there is ext nvram but format not match, replace them. */
+ 				{
+ 					nv = nvp = strdup(nvram_safe_get(&buf_ext[0]));
+ 					if (vstrsep(nv, ">", &encryption_p1, &hash_p1, &dh_group, &encryption_p2, &hash_p2, &pfs_group) == 6)
++					{
++						free(nv);	/* REAPER-MERLIN-B1-IPSECLEAK b */
+ 						continue;
++					}
+ 					/* reaper 2026-11-10: bounded - the fields come from the saved value and tmpStr is 32 bytes */
+ 					snprintf(tmpStr, sizeof(tmpStr), "%s>%s>%s>%s>%s>255", encryption_p1, hash_p1, dh_group, encryption_p2, hash_p2);
+ 					nvram_set(&buf_ext[0], tmpStr);
++					free(nv);
+ 				}
+ 			}
+ 
+@@ -2663,7 +2668,7 @@ void rc_ipsec_topology_set_XML()
+     s_tmp = &buf1[0];
+ 	qs_virtual_ip_t virtual_ip;
+ 	char lan_class[32];
+-	char *subnet, *subnet_total;
++	char *subnet, *subnet_total, *subnet_buf;
+ 
+     memset(p_tmp, 0, sizeof(char) * SZ_MIN);
+ 	memset(&virtual_ip, 0, sizeof(qs_virtual_ip_t));
+@@ -2872,22 +2877,24 @@ void rc_ipsec_topology_set_XML()
+ 					//fprintf(fp,"      <src>ipv4(%s)</src>\n",prof[prof_count][i].local_subnet);
+ 					//fprintf(fp,"      <dst>ipv4(%s)</dst>\n",prof[prof_count][i].remote_subnet);
+ 					fprintf(fp,"      <src>");
+-					subnet_total = strdup(prof[prof_count][i].local_subnet);
++					subnet_total = subnet_buf = strdup(prof[prof_count][i].local_subnet);
+ 					while((subnet = strsep(&subnet_total, ",")) != NULL){
+ 						if(NULL != strstr(subnet, ":"))
+ 							fprintf(fp,"ipv6(%s),", subnet);
+ 						else
+ 							fprintf(fp,"ipv4(%s),", subnet);
+ 				    }
++					free(subnet_buf);
+ 					fprintf(fp,"</src>\n");
+ 					fprintf(fp,"      <dst>");
+-					subnet_total = strdup(prof[prof_count][i].remote_subnet);
++					subnet_total = subnet_buf = strdup(prof[prof_count][i].remote_subnet);
+ 					while((subnet = strsep(&subnet_total, ",")) != NULL){
+ 						if(NULL != strstr(subnet, ":"))
+ 							fprintf(fp,"ipv6(%s),", subnet);
+ 						else
+ 							fprintf(fp,"ipv4(%s),", subnet);
+ 				    }
++					free(subnet_buf);
+ 					fprintf(fp,"</dst>\n");
+ 					fprintf(fp,"    </rule>\n");
+ 				}
+@@ -2900,22 +2907,24 @@ void rc_ipsec_topology_set_XML()
+ 					//fprintf(fp,"      <src>ipv4(%s)</src>\n", prof[prof_count][i].remote_subnet);
+ 					//fprintf(fp,"      <dst>ipv4(%s)</dst>\n", prof[prof_count][i].local_subnet);
+ 					fprintf(fp,"      <src>");
+-					subnet_total = strdup(prof[prof_count][i].remote_subnet);
++					subnet_total = subnet_buf = strdup(prof[prof_count][i].remote_subnet);
+ 					while((subnet = strsep(&subnet_total, ",")) != NULL){
+ 						if(NULL != strstr(subnet, ":"))
+ 							fprintf(fp,"ipv6(%s),", subnet);
+ 						else
+ 							fprintf(fp,"ipv4(%s),", subnet);
+ 				    }
++					free(subnet_buf);
+ 					fprintf(fp,"</src>\n");
+ 					fprintf(fp,"      <dst>");
+-					subnet_total = strdup(prof[prof_count][i].local_subnet);
++					subnet_total = subnet_buf = strdup(prof[prof_count][i].local_subnet);
+ 					while((subnet = strsep(&subnet_total, ",")) != NULL){
+ 						if(NULL != strstr(subnet, ":"))
+ 							fprintf(fp,"ipv6(%s),", subnet);
+ 						else
+ 							fprintf(fp,"ipv4(%s),", subnet);
+ 				    }
++					free(subnet_buf);
+ 					fprintf(fp,"</dst>\n");
+ 					fprintf(fp,"    </rule>\n");
+ 				}
+@@ -3343,7 +3352,7 @@ void rc_ipsec_set(ipsec_conn_status_t conn_status, ipsec_prof_type_t prof_type)
+ 	int unit = 0;
+ 	char word[80], *next;
+ 	uint32_t cur_bitmap_en_p[2]={0};
+-	char *local_subnet, *local_subnet_total;
++	char *local_subnet, *local_subnet_total, *local_subnet_buf;
+ 	int prof_i = 0, is_duplicate = 0;
+ 	char tmpStr[20];
+ /* moved to firewall
+@@ -3372,6 +3381,7 @@ void rc_ipsec_set(ipsec_conn_status_t conn_status, ipsec_prof_type_t prof_type)
+ 	}
+ 
+ 	if ((fp1 = ipsec_script_new(FILE_PATH_IPSEC_IPTABLES_RULE)) == NULL){
++		fclose(fp);	/* REAPER-MERLIN-B1-IPSECLEAK c */
+ 		DBG(("OPEN %s FAIL!!\n", FILE_PATH_IPSEC_IPTABLES_RULE));
+ 		return;
+ 	}
+@@ -3529,7 +3539,7 @@ void rc_ipsec_set(ipsec_conn_status_t conn_status, ipsec_prof_type_t prof_type)
+ 							fprintf(fp1, "iptables -I OUTPUT -o %s -p udp --sport %d -j ACCEPT\n", interface, isakmp_port);
+ 							fprintf(fp1, "iptables -I OUTPUT -o %s -p udp --sport %d -j ACCEPT\n", interface, nat_t_port);
+ 							*/
+-							local_subnet_total = strdup(prof[prof_count][i].local_subnet);
++							local_subnet_total = local_subnet_buf = strdup(prof[prof_count][i].local_subnet);
+ 							while((local_subnet = strsep(&local_subnet_total, ",")) != NULL){
+ 								/* moved to firewall
+ 								fprintf(fp1, "iptables -t nat -D POSTROUTING -s %s -m policy --dir out --pol ipsec -j ACCEPT\n", local_subnet);
+@@ -3545,6 +3555,7 @@ void rc_ipsec_set(ipsec_conn_status_t conn_status, ipsec_prof_type_t prof_type)
+ 								}
+ #endif
+ 						    }
++							free(local_subnet_buf);
+ 						}
+ 						
+ 					}
+@@ -3591,7 +3602,7 @@ void rc_ipsec_set(ipsec_conn_status_t conn_status, ipsec_prof_type_t prof_type)
+ #endif							
+ 						}
+ 						else{
+-							local_subnet_total = strdup(prof[prof_count][i].local_subnet);
++							local_subnet_total = local_subnet_buf = strdup(prof[prof_count][i].local_subnet);
+ 							while((local_subnet = strsep(&local_subnet_total, ",")) != NULL){
+ 								/* moved to firewall
+ 								fprintf(fp, "iptables -t nat -D POSTROUTING -s %s -m policy --dir out --pol ipsec -j ACCEPT\n", local_subnet);
+@@ -3607,7 +3618,8 @@ void rc_ipsec_set(ipsec_conn_status_t conn_status, ipsec_prof_type_t prof_type)
+ 								}*/
+ #endif									
+ 						    }
+-							
++							free(local_subnet_buf);
++
+ 						}
+ 						}
+ 						if(VPN_TYPE_NET_NET_PEER == prof[prof_count][i].vpn_type || VPN_TYPE_NET_NET_CLI == prof[prof_count][i].vpn_type)
+diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index 0fc63a4914..e88c63c58a 100644
+--- a/release/src/router/rc/services.c
++++ b/release/src/router/rc/services.c
+@@ -959,6 +959,7 @@ void create_passwd(void)
+ 					break;
+ 			}
+ 		}
++		free(nv);
+ 	}
+ #endif
+ 
+@@ -2835,7 +2836,7 @@ void start_stubby(void)
+ #endif
+ {
+ 	const static char *stubby_config = "/etc/stubby/stubby.yml";
+-	const static char *stubby_log = NULL;
++	const char *stubby_log = NULL;
+ 	char *stubby_argv[] = { "/usr/sbin/stubby",
+ 		"-g", /* Run in background via _eval, and will not write /var/run/stubby.pid */
+ 		"-C", (char *)stubby_config,
+@@ -5354,8 +5355,10 @@ void write_static_leases(FILE *fp)
+ 	strlcpy(lan_if, nvram_get("lan_ifname")? : nvram_default_get("lan_ifname"), sizeof(lan_if));
+ 	ip1 = inet_network(nvram_safe_get("lan_ipaddr"));
+ 	lan_mask = inet_network(nvram_safe_get("lan_netmask"));
+-	if (ip1 == -1 || lan_mask == -1)
++	if (ip1 == -1 || lan_mask == -1) {
++		free(nv);
+ 		return;
++	}
+ 	lan_net = ip1 & lan_mask;
+ 
+ #if defined(RTCONFIG_PORT_BASED_VLAN) || defined(RTCONFIG_TAGGED_BASED_VLAN)
+@@ -5678,6 +5681,21 @@ start_ddns(char *caller, int isAidisk)
+ 			return 0;
+ 		}
+ 
++		/* REAPER-DDNS-CLOCK (2026-11-29, field v3.8.6: FreeDNS over HTTPS). wan_up() restarts DDNS the moment the
++		 * WAN is up, which on some boots is before the first time sync: the clock still reads the factory date,
++		 * the provider's certificate is "not yet valid", and the update went ahead anyway because this function
++		 * wrote "broken-rtc = true" into the client's config. Wait instead: nothing is sent before the clock is set. The
++		 * time-sync hook (rc/ntpd.c) starts DDNS as soon as it is, and the watchdog's DDNS check
++		 * does not run before then either. Said once per wait, not at every WAN event. */
++		if (!nvram_get_int("ntp_ready")) {
++			if (!nvram_match("ddns_clock_wait", "1")) {
++				logmessage(log_title, "the clock is not set yet - the update starts as soon as it is");
++				nvram_set("ddns_clock_wait", "1");
++			}
++			return -1;
++		}
++		nvram_unset("ddns_clock_wait");
++
+ 		/* MAX Retry Count mechanism */
+ 		if (caller == NULL) { // not from watchdog
+ 			//logmessage("ddns", "Reset DDNS Retry.\n");
+@@ -5868,7 +5886,8 @@ start_ddns(char *caller, int isAidisk)
+ #endif
+ 		&& f_exists(cache_path) /* Not forced to restart DDNS */
+ 	) {
+-		logmessage(log_title, "IP address, server and hostname have not changed since the last update.");
++		if (nvram_get_int("ddns_debug"))
++			logmessage(log_title, "IP address, server and hostname have not changed since the last update.");
+ 		if (!isAidisk) {
+ 			nvram_set("ddns_updated", "1");
+ 			/* for UI display */
+@@ -6016,7 +6035,6 @@ start_ddns(char *caller, int isAidisk)
+ 		nvram_unset("ddns_ipaddr");
+ 		nvram_unset("ddns_status");
+ 		nvram_unset("ddns_updated");
+-	}
+ 		logmessage(log_title, "Clear ddns cache.");
+ #else
+ 		if ((!nvram_match("ddns_server_x_old", "") && strcmp(nvram_safe_get("ddns_server_x"), nvram_safe_get("ddns_server_x_old")) != 0)
+@@ -6138,7 +6156,7 @@ start_ddns(char *caller, int isAidisk)
+ 				fprintf(fp, "custom namecheap {\n");
+ 				fprintf(fp, "ddns-server = dynamicdns.park-your-domain.com\n");
+ 				// We store the domain.tld in the username nvram
+-				fprintf(fp, "ddns-path = \"/update?domain=%%u&password=%%p&host=%%h\"\n");
++				fprintf(fp, "ddns-path = \"/update?domain=%%u&password=%%p&host=%%h&ip=%%i\"\n");
+ 			} else {
+ 				fprintf(fp, "provider %s {\n", service);
+ 			}
+@@ -6160,8 +6178,8 @@ start_ddns(char *caller, int isAidisk)
+ 			fprintf(fp, "iterations = 1\n");
+ 			fprintf(fp, "iface = %s\n", wan_ifname); /* External WAN IP also need: Private IPv4 + Public IPv6 */
+ 			fprintf(fp, "ca-trust-file = /etc/ssl/certs/ca-certificates.crt\n");
+-			if (!nvram_get_int("ntp_ready"))
+-				fprintf(fp, "broken-rtc = true\n");
++			/* REAPER-DDNS-CLOCK: no "broken-rtc" line - start_ddns() waits for the clock, so inadyn checks the
++			 * certificate's dates like the rest of it */
+ 			/* temporary for asus server */
+ 			if (asus_ddns == 1)
+ 				fprintf(fp, "secure-ssl = false\n");
+@@ -11791,6 +11809,7 @@ void chilli_config(void)
+ 		fprintf(fp, "localusers %s\n", "/tmp/localusers");
+ 		if (!(local_fp = fopen("/tmp/localusers", "w"))) {
+ 			perror("/tmp/localusers");
++			fclose(fp);
+ 			return;
+ 		}
+ 		fprintf(local_fp, "noauth:noauth");
+@@ -29274,7 +29293,7 @@ static void server_handler(int sock)
+ 	ret = select(sock+1, &rmask, NULL, NULL, &select_timeout);
+ 	if (ret > 0) {
+ 		FILE *fp;
+-		char *buf;
++		char *buf = NULL;
+ 		int read_len = 0, tmp_len, buf_len;
+ 		len = read(sock, cmd, sizeof(cmd)-1);
+ 		if (len > 0) {
+@@ -29286,11 +29305,14 @@ static void server_handler(int sock)
+ 				read_len = buf_len = 0;
+ 				while (1) {
+ 					buf_len += STEP_BUF_SIZE;
+-					buf = (char *)realloc(buf, buf_len);
+-					if (!buf) {
++					char *new_buf = (char *)realloc(buf, buf_len);
++					if (!new_buf) {
++						free(buf);
++						buf = NULL;
+ 						read_len=0;
+ 						break;
+ 					}
++					buf = new_buf;
+ 					tmp_len = fread(buf+read_len, 1, STEP_BUF_SIZE, fp);
+ 					read_len += tmp_len;
+ 					if (tmp_len < STEP_BUF_SIZE)
+@@ -29310,6 +29332,7 @@ static void server_handler(int sock)
+ 				cmd[0]='\0';
+ 				write(sock, cmd, 1);
+ 			}
++			free(buf);
+ 		}
+ 	}
+ 	close(sock);
+diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
+index fe244520b2..7ab69cbafb 100644
+--- a/release/src/router/rc/usb.c
++++ b/release/src/router/rc/usb.c
+@@ -5319,12 +5319,14 @@ int diskmon_main(int argc, char *argv[])
+ 		nv = nvp = strdup(nvram_safe_get(nvram_name));
+ 		if(!nv || strlen(nv) <= 0){
+ 			cprintf("disk_monitor: Without setting the running time at the port %d!\n", (port_num+1));
++			free(nv);
+ 			++port_num;
+ 			continue;
+ 		}
+ 
+ 		if((vstrsep(nvp, ">", &set_day, &set_week, &set_hour) != 3)){
+ 			cprintf("disk_monitor: Without the correct running time at the port %d!\n", (port_num+1));
++			free(nv);
+ 			++port_num;
+ 			continue;
+ 		}
+@@ -5338,6 +5340,7 @@ int diskmon_main(int argc, char *argv[])
+ 			val_day[port_num] = -1;
+ cprintf("disk_monitor: Port %d: val_day=%d, val_hour=%d.\n", port_num, val_day[port_num], val_hour[port_num]);
+ 
++		free(nv);
+ 		++port_num;
+ 	}
+ 
+diff --git a/release/src/router/rc/usb_devices.c b/release/src/router/rc/usb_devices.c
+index 8895a6abd6..8c4eb9e83a 100644
+--- a/release/src/router/rc/usb_devices.c
++++ b/release/src/router/rc/usb_devices.c
+@@ -2866,6 +2866,7 @@ hotplug_block(void)
+ 
+         if (!retry) {
+                 hotplug_dbg("Failed locking LOCK_FILE: %s\n", strerror(errno));
++                close(lock_fd);
+                 return -1;
+         }
+ 
+diff --git a/release/src/router/rc/wan.c b/release/src/router/rc/wan.c
+index 298cbdf057..6aa8eb2f3a 100644
+--- a/release/src/router/rc/wan.c
++++ b/release/src/router/rc/wan.c
+@@ -5009,7 +5009,14 @@ wan_down(char *wan_ifname)
+ 		reaper_sdn_vpn_rules();	/* REAPER-SDNVPN-WANLB: guest networks bound to a VPN client lose their rule to the same flush */
+ #endif
+ #if defined(RTCONFIG_WIREGUARD) || defined(RTCONFIG_OPENVPN)
+-		amvpn_set_kilswitch_rules_all();
++		/* REAPER-MERLIN-B1-VPNDIR (Eric "Merlin" Sauvageau, upstream 3b6e83e0e3): the flush also takes the VPN
++		 * Director policy rules, and the clients are not restarted when one WAN of a load-balance pair goes
++		 * down - so the kill switch alone left them without their routing rules until the WAN came back. */
++		{
++			int vpnr_lock = file_lock(VPNROUTING_LOCK);
++			amvpn_set_all_routing_rules();
++			file_unlock(vpnr_lock);
++		}
+ #endif
+ 	}
+ #endif
+diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
+index 6c85a48102..129cb71033 100644
+--- a/release/src/router/rc/watchdog.c
++++ b/release/src/router/rc/watchdog.c
+@@ -7940,6 +7940,11 @@ void ddns_check(void)
+ 	if (!nvram_get_int("ddns_enable_x"))
+ 		return;
+ 
++	/* No point retrying without a hostname (Custom and Oray don't need one) */
++	if (nvram_match("ddns_hostname_x", "") &&
++	    !nvram_match("ddns_server_x", "CUSTOM") && !nvram_match("ddns_server_x", "WWW.ORAY.COM"))
++		return;
++
+ #if defined(RTCONFIG_DUALWAN)
+ 	if (nvram_match("wans_mode", "lb")) {
+ 		int ddns_wan_unit = nvram_get_int("ddns_wan_unit");
+diff --git a/release/src/router/rom/certs/ca-bundle.crt b/release/src/router/rom/certs/ca-bundle.crt
+index 16435982ec..c757225458 100644
+--- a/release/src/router/rom/certs/ca-bundle.crt
++++ b/release/src/router/rom/certs/ca-bundle.crt
+@@ -1,7 +1,7 @@
+ ##
+ ## Bundle of CA Root Certificates
+ ##
+-## Certificate data from Mozilla as of: Wed Oct 21 03:01:37 2026 GMT
++## Certificate data from Mozilla as of: Tue Nov 10 03:59:32 2026 GMT
+ ##
+ ## Find updated versions here: https://curl.se/docs/caextract.html
+ ##
+@@ -16,7 +16,7 @@
+ ## Just configure this file as the SSLCACertificateFile.
+ ##
+ ## Conversion done with mk-ca-bundle.pl version 1.29.
+-## SHA256: beb7e6dfe6499926e52c075c27bcfbe4c957f8609c575b3860273ae2806f63eb
++## SHA256: 3ec2b4d240dc12c747eaf450061db84af757c483bbda302f9e29ceb5d70be510
+ ##
+ 
+ 
+@@ -1513,42 +1513,6 @@ U80Bv2noWgbyRQuQ+q7hv53yrlc8pa6yVvSLZUDp/TGBLPQ5Cdjua6e0ph0VpZj3AYHYhX3zUVxx
+ iN66zB+Afko=
+ -----END CERTIFICATE-----
+ 
+-emSign Root CA - C1
+-===================
+------BEGIN CERTIFICATE-----
+-MIIDczCCAlugAwIBAgILAK7PALrEzzL4Q7IwDQYJKoZIhvcNAQELBQAwVjELMAkGA1UEBhMCVVMx
+-EzARBgNVBAsTCmVtU2lnbiBQS0kxFDASBgNVBAoTC2VNdWRocmEgSW5jMRwwGgYDVQQDExNlbVNp
+-Z24gUm9vdCBDQSAtIEMxMB4XDTE4MDIxODE4MzAwMFoXDTQzMDIxODE4MzAwMFowVjELMAkGA1UE
+-BhMCVVMxEzARBgNVBAsTCmVtU2lnbiBQS0kxFDASBgNVBAoTC2VNdWRocmEgSW5jMRwwGgYDVQQD
+-ExNlbVNpZ24gUm9vdCBDQSAtIEMxMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz+up
+-ufGZBczYKCFK83M0UYRWEPWgTywS4/oTmifQz/l5GnRfHXk5/Fv4cI7gklL35CX5VIPZHdPIWoU/
+-Xse2B+4+wM6ar6xWQio5JXDWv7V7Nq2s9nPczdcdioOl+yuQFTdrHCZH3DspVpNqs8FqOp099cGX
+-OFgFixwR4+S0uF2FHYP+eF8LRWgYSKVGczQ7/g/IdrvHGPMF0Ybzhe3nudkyrVWIzqa2kbBPrH4V
+-I5b2P/AgNBbeCsbEBEV5f6f9vtKppa+cxSMq9zwhbL2vj07FOrLzNBL834AaSaTUqZX3noleooms
+-lMuoaJuvimUnzYnu3Yy1aylwQ6BpC+S5DwIDAQABo0IwQDAdBgNVHQ4EFgQU/qHgcB4qAzlSWkK+
+-XJGFehiqTbUwDgYDVR0PAQH/BAQDAgEGMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQAD
+-ggEBAMJKVvoVIXsoounlHfv4LcQ5lkFMOycsxGwYFYDGrK9HWS8mC+M2sO87/kOXSTKZEhVb3xEp
+-/6tT+LvBeA+snFOvV71ojD1pM/CjoCNjO2RnIkSt1XHLVip4kqNPEjE2NuLe/gDEo2APJ62gsIq1
+-NnpSob0n9CAnYuhNlCQT5AoE6TyrLshDCUrGYQTlSTR+08TI9Q/Aqum6VF7zYytPT1DU/rl7mYw9
+-wC68AivTxEDkigcxHpvOJpkT+xHqmiIMERnHXhuBUDDIlhJu58tBf5E7oke3VIAb3ADMmpDqw8NQ
+-BmIMMMAVSKeoWXzhriKi4gp6D/piq1JM4fHfyr6DDUI=
+------END CERTIFICATE-----
+-
+-emSign ECC Root CA - C3
+-=======================
+------BEGIN CERTIFICATE-----
+-MIICKzCCAbGgAwIBAgIKe3G2gla4EnycqDAKBggqhkjOPQQDAzBaMQswCQYDVQQGEwJVUzETMBEG
+-A1UECxMKZW1TaWduIFBLSTEUMBIGA1UEChMLZU11ZGhyYSBJbmMxIDAeBgNVBAMTF2VtU2lnbiBF
+-Q0MgUm9vdCBDQSAtIEMzMB4XDTE4MDIxODE4MzAwMFoXDTQzMDIxODE4MzAwMFowWjELMAkGA1UE
+-BhMCVVMxEzARBgNVBAsTCmVtU2lnbiBQS0kxFDASBgNVBAoTC2VNdWRocmEgSW5jMSAwHgYDVQQD
+-ExdlbVNpZ24gRUNDIFJvb3QgQ0EgLSBDMzB2MBAGByqGSM49AgEGBSuBBAAiA2IABP2lYa57JhAd
+-6bciMK4G9IGzsUJxlTm801Ljr6/58pc1kjZGDoeVjbk5Wum739D+yAdBPLtVb4OjavtisIGJAnB9
+-SMVK4+kiVCJNk7tCDK93nCOmfddhEc5lx/h//vXyqaNCMEAwHQYDVR0OBBYEFPtaSNCAIEDyqOkA
+-B2kZd6fmw/TPMA4GA1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMDA2gA
+-MGUCMQC02C8Cif22TGK6Q04ThHK1rt0c3ta13FaPWEBaLd4gTCKDypOofu4SQMfWh0/434UCMBwU
+-ZOR8loMRnLDRWmFLpg9J0wD8ofzkpf9/rdcw0Md3f76BB1UwUCAU9Vc4CqgxUQ==
+------END CERTIFICATE-----
+-
+ Hongkong Post Root CA 3
+ =======================
+ -----BEGIN CERTIFICATE-----
+diff --git a/release/src/router/shared/confmtd_utils.c b/release/src/router/shared/confmtd_utils.c
+index 6d4c22f1ff..1cc310cec1 100644
+--- a/release/src/router/shared/confmtd_utils.c
++++ b/release/src/router/shared/confmtd_utils.c
+@@ -155,6 +155,9 @@ confmtd_backup()
+ 
+ 		unlink(CONFMTD_TGZ_TMP_FILE);
+ 
++		if (fd >= 0)
++			close(fd);
++
+ 		return 0;
+ 	}
+ 
+diff --git a/release/src/router/shared/discover.c b/release/src/router/shared/discover.c
+index c0b796b26e..581e21cbf0 100644
+--- a/release/src/router/shared/discover.c
++++ b/release/src/router/shared/discover.c
+@@ -118,6 +118,7 @@ openInterface(char const *ifname, UINT16_t type, unsigned char *hwaddr)
+ 			snprintf(buffer, sizeof(buffer), "Interface %.16s has broadcast/multicast MAC address??", ifname);
+ 			//rp_fatal(buffer);
+ 			fprintf(stderr, buffer);
++			close(fd);
+ 			return -1;
+ 		}
+ 	}
+diff --git a/release/src/router/shared/misc.c b/release/src/router/shared/misc.c
+index ce157f248a..ea0f76f1cf 100644
+--- a/release/src/router/shared/misc.c
++++ b/release/src/router/shared/misc.c
+@@ -787,8 +787,10 @@ struct vlan_rules_s *get_vlan_rules(void)
+ 		return NULL;
+ 
+ 	vlan_rules = malloc(sizeof(struct vlan_rules_s));
+-	if (!vlan_rules)
++	if (!vlan_rules) {
++		free(nv);
+ 		return NULL;
++	}
+ 
+ 	r = &vlan_rules->rules[0];
+ 	memset(vlan_rules, 0, sizeof(struct vlan_rules_s));
+@@ -6564,6 +6566,25 @@ char *get_ddns_hostname(void)
+ {
+ 	char *host = nvram_safe_get("ddns_hostname_x");
+ 	char *server = nvram_safe_get("ddns_server_x");
++	static char namecheap_host[256];
++
++	/* Namecheap stores the subdomain in hostname and the domain in username. */
++	if (strcmp(server, "WWW.NAMECHEAP.COM") == 0) {
++		char *domain = nvram_safe_get("ddns_username_x");
++		int len;
++
++		if (*host == '\0' || *domain == '\0')
++			return "";
++
++		if (strcmp(host, "@") == 0)
++			len = snprintf(namecheap_host, sizeof(namecheap_host), "%s", domain);
++		else
++			len = snprintf(namecheap_host, sizeof(namecheap_host), "%s.%s", host, domain);
++		if (len < 0 || (size_t)len >= sizeof(namecheap_host))
++			return "";
++
++		host = namecheap_host;
++	}
+ 
+ 	if ((strcmp(server, "WWW.DNSOMATIC.COM") == 0 && strcasecmp(host, "all.dnsomatic.com") == 0) ||
+ 	    (strcmp(server, "WWW.TUNNELBROKER.NET") == 0) ||
+diff --git a/release/src/router/shared/mtlan_utils.c b/release/src/router/shared/mtlan_utils.c
+index ee60acaf19..c7b83e133d 100644
+--- a/release/src/router/shared/mtlan_utils.c
++++ b/release/src/router/shared/mtlan_utils.c
+@@ -1307,6 +1307,7 @@ char *match_vif_from_rulelist(size_t *sz, int v_id)
+ 		
+ 		if((atoi(vid) == v_id) && ifname && *ifname){
+ 			strlcpy(res , ifname, sizeof(res ));	
++			free(nv);
+ 			return res;
+ 		}
+ 
+diff --git a/release/src/router/shared/nvsw.c b/release/src/router/shared/nvsw.c
+index b2ab99f47a..3a7ec6cc9b 100644
+--- a/release/src/router/shared/nvsw.c
++++ b/release/src/router/shared/nvsw.c
+@@ -137,8 +137,10 @@ static unsigned int nvsw_mtd_partsize(char *nvram_mtd_name)
+ 
+ 	if ((mtd_fd = open(nvram_mtd_name, O_RDWR|O_SYNC)) < 0)
+ 		return 0;
+-	if (ioctl(mtd_fd, MEMGETINFO, &mtd_info) != 0)
++	if (ioctl(mtd_fd, MEMGETINFO, &mtd_info) != 0) {
++		close(mtd_fd);
+ 		return 0;
++	}
+ 	close(mtd_fd);
+ 	return mtd_info.size;
+ }
+diff --git a/release/src/router/shared/process.c b/release/src/router/shared/process.c
+index 6963c0c228..a8de242ad0 100644
+--- a/release/src/router/shared/process.c
++++ b/release/src/router/shared/process.c
+@@ -73,9 +73,14 @@ static int _pidof(const char *name, pid_t **pids)
+ 					count = i;
+ 					break;
+ 				}
+-				if ((*pids = realloc(*pids, sizeof(pid_t) * (count + 1))) == NULL) {
++				pid_t *tmp = realloc(*pids, sizeof(pid_t) * (count + 1));
++				if (tmp == NULL) {
++					free(*pids);
++					*pids = NULL;
++					closedir(dir);
+ 					return -1;
+ 				}
++				*pids = tmp;
+ 				(*pids)[count++] = i;
+ 			}
+ 		}
+@@ -245,7 +250,6 @@ static int un_tcpsock_connect(char *path, int nodelay)
+ 	strlcpy(uaddr.sun_path, path, sizeof(uaddr.sun_path));
+ 
+ 	if ( connect(sock, (struct sockaddr*)(&uaddr), sizeof(uaddr)) == -1 ) {
+-		close(sock);
+ 		_dprintf("%s: connect[%s]: %s\n", __func__, path, strerror(errno));
+ 		close(sock);
+ 		return -1;
+diff --git a/release/src/router/shared/shared.h b/release/src/router/shared/shared.h
+index bfdaff908f..ea72fd4f24 100644
+--- a/release/src/router/shared/shared.h
++++ b/release/src/router/shared/shared.h
+@@ -2638,8 +2638,8 @@ static inline int is_tcode_country(char *cc)
+ 	return __is_tcode_country(nvram_safe_get("territory_code"), cc);
+ }
+ #else
+-static inline int __is_tcode_country(char __attribute__((unused)) *tcode, char __attribute__((unused) *cc) { return 0; }
+-static inline int is_tcode_country(char __attribute__((unused) *cc) { return 0; }
++static inline int __is_tcode_country(char __attribute__((unused)) *tcode, char __attribute__((unused)) *cc) { return 0; }
++static inline int is_tcode_country(char __attribute__((unused)) *cc) { return 0; }
+ #endif
+ 
+ extern int init_gpio(void);
+diff --git a/release/src/router/shared/shutils.c b/release/src/router/shared/shutils.c
+index 20fae3482e..02b1c7ca7d 100644
+--- a/release/src/router/shared/shutils.c
++++ b/release/src/router/shared/shutils.c
+@@ -2430,7 +2430,7 @@ char *readfile(char *fname,int *fsize)
+ {
+  FILE *fp;
+  unsigned long size,lsize;
+- char *pt;
++ char *pt, *tmp;
+  int len;
+  char buf[100];
+ 
+@@ -2445,14 +2445,15 @@ char *readfile(char *fname,int *fsize)
+     goto sysfail;
+    lsize=size;
+    size+=len;
+-   pt=(char *)realloc(pt,size+1);
++   tmp=(char *)realloc(pt,size+1);
++   if (!tmp)
++    goto sysfail;
++   pt=tmp;
+    if (len==0)
+     {
+      pt[size]='\0';
+      break;
+     }
+-   if (!pt)
+-    goto sysfail;
+    memcpy(pt+lsize,buf,len);
+   }
+  fclose(fp);
+diff --git a/release/src/router/shared/sysdeps/broadcom/rtkswitch.c b/release/src/router/shared/sysdeps/broadcom/rtkswitch.c
+index ec72b04011..f264f2b8e9 100644
+--- a/release/src/router/shared/sysdeps/broadcom/rtkswitch.c
++++ b/release/src/router/shared/sysdeps/broadcom/rtkswitch.c
+@@ -74,10 +74,12 @@ int rtkswitch_ioctl(int val, int val2, int val3, int val4, int val5)
+ 	case 0:		/* Get LAN phy status of all LAN ports */
+ #endif
+ 	case 1:		/* Dump all counters of the specified LAN port */
++			close(fd);
+ 			return rtkswitch_port_stat(val2 + 1);
+ 	case 100:	/* set reset pin to 0 */
+ 	case 101:	/* set reset pin to 1 */
+ 	case 7:		/* Dump L2 lookup table of specified LAN port */
++			close(fd);
+ 			return rtkswitch_port_mactable(val2 + 1);
+ 	case 19:	// IOL 100M mode
+ 	case 20:	// IOL 1G mode
+@@ -88,6 +90,7 @@ int rtkswitch_ioctl(int val, int val2, int val3, int val4, int val5)
+ 	case 25:	// IOL 2.5G mode5
+ 	case 26:	// IOL 2.5G mode6
+ 	case 27:	// IOL 2.5G mode7
++			close(fd);
+ 			return rtkswitch_testmode(val, val2, val3);
+ #if defined(GTBE98) || defined(GTBE98_PRO) || defined(GTBE96) || defined(GTBE19000) || defined(RTBE92U) || defined(RTBE95U) || defined(RTBE82U) || defined(TUFBE82) || defined(RTBE58U_PRO) || defined(GTBE19000AI) || defined(GTBE96_AI)
+ 	case 80:	// rtl8373_setAsicReg
+@@ -96,6 +99,7 @@ int rtkswitch_ioctl(int val, int val2, int val3, int val4, int val5)
+ 	case 83:	// rtk_port_phyReg_get
+ 	case 84:	// rtk_rtl8373_sds_reg_write
+ 	case 85:	// rtk_rtl8373_sds_reg_read
++			close(fd);
+ 			return rtkswitch_regop(val, val2, val3, val4, val5);
+ #endif
+ 	case 2:		/* Dump MAC status of specified LAN port */
+diff --git a/release/src/router/shared/sysdeps/broadcom/rtl_8365mb.c b/release/src/router/shared/sysdeps/broadcom/rtl_8365mb.c
+index 2f12fecdb9..bb176245de 100644
+--- a/release/src/router/shared/sysdeps/broadcom/rtl_8365mb.c
++++ b/release/src/router/shared/sysdeps/broadcom/rtl_8365mb.c
+@@ -60,6 +60,7 @@ int rtkswitch_ioctl(int val, int val2, int val3)
+ 
+ 	switch (val) {
+ 	case DUMP_MACTABLE: /* Dump L2 lookup table of specified LAN port */
++		close(fd);
+ 		return rtkswitch_port_mactable(val2 + 1);
+ 
+ 	/* w/ no options */
+@@ -396,7 +397,6 @@ int rtkswitch_port_mactable(int port)
+ 		*p = port - 1;
+ 		if (ioctl(fd, DUMP_MACTABLE, &Port_mactable) < 0) {
+ 			perror("rtkswitch ioctl");
+-			close(fd);
+ 		} else
+ 			show_port_mactable(&Port_mactable);
+ 
+diff --git a/release/src/router/shared/usb.c b/release/src/router/shared/usb.c
+index 8c7d42400b..d2a77d584c 100644
+--- a/release/src/router/shared/usb.c
++++ b/release/src/router/shared/usb.c
+@@ -116,6 +116,7 @@ int is_no_partition(const char *discname)
+ 			if (strstr(ptname, discname))
+ 				count++;
+ 		}
++		fclose(procpt);
+ 	}
+ 
+ 	return (count == 1);
+diff --git a/release/src/router/shared/volume_id.c b/release/src/router/shared/volume_id.c
+index f24b43bd89..1ae6f60ea4 100644
+--- a/release/src/router/shared/volume_id.c
++++ b/release/src/router/shared/volume_id.c
+@@ -207,7 +207,7 @@ static char *probe_apfs(struct volume_id *id, char *dev)
+ 			else if(!strncmp(buf, "Name", 4))
+ 				sscanf(buf, "Name: %s %*s", id->label);
+ 		}
+-		fclose(fp);
++		pclose(fp);
+ 	}
+ 
+ 	return *(id->label) || *(id->uuid) ? "apfs" : NULL;
+diff --git a/release/src/router/shared/wl.c b/release/src/router/shared/wl.c
+index cf265e2a44..d60b04f7a2 100644
+--- a/release/src/router/shared/wl.c
++++ b/release/src/router/shared/wl.c
+@@ -788,6 +788,9 @@ wl_iovar_xtlv_setbuf(char *ifname, char *iovar, uint8* param, uint16 paramlen, u
+ 	uint iolen;
+ 
+ 	iov_buf = (bcm_iov_buf_t *)calloc(1, WLC_IOCTL_MEDLEN);
++	if (iov_buf == NULL) {
++		return (BCME_NOMEM);
++	}
+ 
+ 	/* fill header */
+ 	iov_buf->version = version;
+@@ -796,6 +799,7 @@ wl_iovar_xtlv_setbuf(char *ifname, char *iovar, uint8* param, uint16 paramlen, u
+ 	pxtlv = (uint8 *)&iov_buf->data[0];
+ 	buflen = buflen_start = WLC_IOCTL_MEDLEN - sizeof(bcm_iov_buf_t);
+ 	if ((bcm_pack_xtlv_entry(&pxtlv, &buflen, xtlv_id, paramlen, param, opts)) != BCME_OK) {
++		free(iov_buf);
+ 		return BCME_ERROR;
+ 	}
+ 	iov_buf->len = buflen_start - buflen;
+@@ -806,6 +810,7 @@ wl_iovar_xtlv_setbuf(char *ifname, char *iovar, uint8* param, uint16 paramlen, u
+ 
+ 	/* check for overflow */
+ 	if (iolen > buf_len) {
++		free(iov_buf);
+ 		return (BCME_BUFTOOSHORT);
+ 	}
+ 
+diff --git a/release/src/router/shared/wlif_utils_ax.c b/release/src/router/shared/wlif_utils_ax.c
+index f23dbbdea7..03a63d1b43 100644
+--- a/release/src/router/shared/wlif_utils_ax.c
++++ b/release/src/router/shared/wlif_utils_ax.c
+@@ -272,7 +272,8 @@ void get_ifname_by_wlmac_prep(void)
+ char *
+ get_ifname_by_wlmac(unsigned char *mac, char *name)
+ {
+-	char nv_name[16], os_name[16], if_name[16];
++	char nv_name[16], os_name[16];
++	static char if_name[16];
+ 	char tmptr[] = "lanXX_ifnames";
+ 	char *ifnames, *ifname;
+ 	int i;
+-- 
+2.25.1
+

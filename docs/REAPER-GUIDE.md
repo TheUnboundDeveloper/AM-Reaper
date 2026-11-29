@@ -1,8 +1,8 @@
 # Reaper — the owner's guide
 
-> **Doc status:** current as of **v3.8.6** · 2026-11-28 <!--@stamp-->
+> **Doc status:** current as of **v3.8.7** · 2026-11-29 <!--@stamp-->
 
-**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v3.8.6 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
+**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v3.8.7 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
 
 Reaper is based on **Asuswrt-Merlin by Eric "Merlin" Sauvageau**. Every line of Reaper is a patch on top of that work; the base firmware, most of its features, and most of what is good about the result are his. Reaper is an independent fork. Neither ASUS nor the Asuswrt-Merlin project has reviewed, approved or endorsed it, and neither should be contacted about it (see [Where to report issues](#214-where-to-report-issues)).
 
@@ -6801,6 +6801,13 @@ add-on page shows inside the Reaper window at full width, under the Reaper menu 
 page slots (`user1.asp`, `user2.asp` and so on) and to an add-on that replaces a stock page Reaper no longer ships
 with its own copy (YazDHCP's DHCP page, for example). A page opened by its own address opens inside the Reaper
 window. The add-on's own charts and status colours are left as the add-on draws them.
+
+An add-on can only replace a stock page by mounting its own copy over that page's file, so the address of the
+stock DHCP page (`Advanced_DHCP_Content.asp`) keeps a one-line stand-in file for that purpose; without an add-on
+the address still opens LAN > DHCP Server. Such a replacement page has no menu entry of its own, so Reaper lists
+it under **Add-ons** in the menu (the DHCP page under the name *DHCP Server*). While an add-on's DHCP page is in
+place, LAN > DHCP Server says so above *Manually Assigned IP* and links to it: the add-on may keep the
+assignments in its own files, so the list on the Reaper page may not be the one in use.
 
 A few page hooks that the removed stock pages used as values (for example `apps_info`, `cpu_core_num`,
 `usb_is_exist`, `get_label_mac` and the traffic and DNS statistics hooks) are no longer built. An add-on page that

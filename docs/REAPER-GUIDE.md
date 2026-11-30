@@ -1,8 +1,8 @@
 # Reaper — the owner's guide
 
-> **Doc status:** current as of **v3.8.7** · 2026-11-29 <!--@stamp-->
+> **Doc status:** current as of **v3.8.8** · 2026-11-30 <!--@stamp-->
 
-**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v3.8.7 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
+**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v3.8.8 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
 
 Reaper is based on **Asuswrt-Merlin by Eric "Merlin" Sauvageau**. Every line of Reaper is a patch on top of that work; the base firmware, most of its features, and most of what is good about the result are his. Reaper is an independent fork. Neither ASUS nor the Asuswrt-Merlin project has reviewed, approved or endorsed it, and neither should be contacted about it (see [Where to report issues](#214-where-to-report-issues)).
 
@@ -2420,6 +2420,11 @@ on it opens this dialog for that device on the Devices page. Pictures are part o
 #### 4.8.2 Pinning an address
 
 **Pin IP** opens a pool-aware dialog. It recommends an address **outside** the DHCP pool, which keeps the pool free for new arrivals; the device moves to it at its next lease renewal rather than immediately. You can also keep the address it currently has, inside the pool.
+
+A reservation kept outside the router's own list - by an add-on such as YazDHCP, or in a DHCP host file added by
+hand - shows as pinned too, but its **Unpin** button is greyed out: change it where it is kept. While an add-on's
+DHCP page is in place, **Pin IP** is greyed out as well and a note above the table links to that page, so there is
+one list of reservations, not two.
 
 **Widen pool** extends the DHCP range toward the usable subnet when the pool is tight.
 
@@ -6808,6 +6813,14 @@ the address still opens LAN > DHCP Server. Such a replacement page has no menu e
 it under **Add-ons** in the menu (the DHCP page under the name *DHCP Server*). While an add-on's DHCP page is in
 place, LAN > DHCP Server says so above *Manually Assigned IP* and links to it: the add-on may keep the
 assignments in its own files, so the list on the Reaper page may not be the one in use.
+
+Reservations an add-on keeps are still reservations. Besides its own list, Reaper reads the host files the
+router's DHCP server is given (the `dhcp-hostsfile` lines of the main network's dnsmasq configuration), so a device
+such an add-on has reserved shows as pinned on the Devices page (4.8.2), keeps the name given with the
+reservation, and can still be one of the devices a guest network is allowed to reach. Reaper only reads those
+records: they are changed where they are kept. Two stock helper files such a page uses stay in the image for
+it: the AiMesh prompt script (`require/modules/amesh.js`), which the page calls when its settings are applied,
+and the arrow image of its device picker.
 
 A few page hooks that the removed stock pages used as values (for example `apps_info`, `cpu_core_num`,
 `usb_is_exist`, `get_label_mac` and the traffic and DNS statistics hooks) are no longer built. An add-on page that

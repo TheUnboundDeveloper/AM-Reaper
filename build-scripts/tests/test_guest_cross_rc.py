@@ -277,6 +277,7 @@ static const char *NV[8][2] = { { "dhcp_static_x", "1" }, { "dhcp_staticlist", "
 static const char *AIM[4]; static int NAIM;
 static const char *nvram_safe_get(const char *k) { int i; for (i = 0; i < 4; i++) if (!strcmp(NV[i][0], k)) return NV[i][1]; return ""; }
 static int reaper_aimesh_macs(char m[][18], int max, int *d) { int i; for (i = 0; i < NAIM && i < max; i++) snprintf(m[i], 18, "%s", AIM[i]); if (d) *d = 0; return NAIM; }
+static const char *RX = ""; static const char *reaper_resv_ext(void) { return RX; }	/* REAPER-RESV-EXT: no outside record unless a case sets one */
 static int f_read_string(const char *p, char *b, int max) { FILE *f = fopen(p, "r"); int n; if (!f) return -1; n = (int)fread(b, 1, max - 1, f); fclose(f); b[n > 0 ? n : 0] = 0; return n; }
 @@SIG@@
 @@CHG@@
@@ -288,6 +289,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "sig")) { rg_resv_sig(s, sizeof(s), 1); printf("%s\n", s); }
 	else if (!strcmp(argv[1], "none")) { rg_resv_sig(s, sizeof(s), 0); printf("%s\n", s); }
 	else if (!strcmp(argv[1], "lan")) { NV[2][1] = "192.168.60.1"; rg_resv_sig(s, sizeof(s), 1); printf("%s\n", s); }
+	else if (!strcmp(argv[1], "ext")) { RX = "<AA:BB:CC:DD:EE:09>192.168.50.19>>cam"; rg_resv_sig(s, sizeof(s), 1); printf("%s\n", s); }
 	else printf("%d\n", reaper_guest_resv_changed());
 	return 0;
 }
@@ -304,6 +306,8 @@ try:
         s0, s1 = sg("sig"), sg("sig", "aa:bb:cc:00:00:01")
         check("the signature changes when an AiMesh node joins (and when the LAN address changes); the same list in other case does not",
               s0 != s1 and sg("sig", "AA:BB:CC:00:00:01") == s1 and sg("lan") != s0 and sg("none") == "-", (s0, s1, sg("none")))
+        check("the signature changes when dnsmasq has a record from outside the own list (REAPER-RESV-EXT)",
+              sg("ext") != s0 and sg("ext") == sg("ext") and len(sg("ext")) == 8, (s0, sg("ext")))
         sf = os.path.join(tmp2, "resv.sig")
         check("no signature file (the layer never ran): no rebuild", sg("chg") == "0")
         open(sf, "w").write("-")

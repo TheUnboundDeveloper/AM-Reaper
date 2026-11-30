@@ -1,0 +1,665 @@
+From a5ac2ffc4110f1d08e42d0e9944033c9cbd3c87b Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Mon, 30 Nov 2026 13:06:32 -0500
+Subject: [PATCH] Router: reservations an add-on keeps count wherever
+ reservations are read
+
+Field report on v3.8.7 (YazDHCP): with the add-on installed, every device
+read as not pinned. The add-on empties nvram dhcp_staticlist and hands
+dnsmasq a host file of its own (dhcp-hostsfile, through the
+dnsmasq.conf.add hook), so every reader of the nvram list saw nothing.
+
+- shared/reaper_resv.c (REAPER-RESV-EXT, new): reads the dhcp-hostsfile
+  lines of the main network's dnsmasq config and each named file in
+  dnsmasq's dhcp-host syntax; returns "<MAC>IP>>name" records, one per
+  MAC. By the config dnsmasq runs with, never by an add-on's name.
+  Read-only. reaper_resv_ext() / reaper_resv_all() / _merge() / _has().
+- httpd Devices: a record the router's own list does not hold marks the
+  device reserved and resv_ext; status carries resv_addon while an
+  add-on's DHCP page is mounted (reaper_overlay_is). set_reserve / unpin
+  refuse an outside record and any new pin while that page is mounted
+  (RDEVE_20); a record the own list holds can always be unpinned; the
+  duplicate-address check counts outside records.
+- httpd device names, rc name store: an outside record's reservation
+  name is treated like one of the own list (never a client Hostname).
+- rc guest allowed devices: resolved from the own list (while
+  dhcp_static_x is 1) and the outside records (always); the change
+  signature covers them, unchanged for a router without any.
+- rc Wallguard client names: the outside records' names too.
+rc's own dhcp-host writer still reads the nvram list alone, so dnsmasq
+never gets a record twice.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/httpd/reaper_devname.c |   4 +-
+ release/src/router/httpd/reaper_inject.c  |   7 +
+ release/src/router/httpd/reaper_inject.h  |   1 +
+ release/src/router/httpd/web.c            |  47 ++-
+ release/src/router/rc/reaper_guest.c      |  31 +-
+ release/src/router/rc/services.c          |   2 +-
+ release/src/router/rc/wallguard.c         |   9 +
+ release/src/router/shared/Makefile        |   1 +
+ release/src/router/shared/reaper_resv.c   | 345 ++++++++++++++++++++++
+ release/src/router/shared/shared.h        |   8 +
+ 10 files changed, 447 insertions(+), 8 deletions(-)
+ create mode 100644 release/src/router/shared/reaper_resv.c
+
+diff --git a/release/src/router/httpd/reaper_devname.c b/release/src/router/httpd/reaper_devname.c
+index 78580be1bb..13231c49f1 100644
+--- a/release/src/router/httpd/reaper_devname.c
++++ b/release/src/router/httpd/reaper_devname.c
+@@ -138,7 +138,9 @@ static int rdn_list_field(const char *list, int fi, int fo, const char *mac, cha
+ 
+ static int rdn_resv_name(const char *mac, char *out, size_t n)
+ {
+-	return rdn_list_field(nvram_safe_get("dhcp_staticlist"), 0, 3, mac, out, n);
++	/* REAPER-RESV-EXT (2026-11-30): then the name a record from outside that list gives (an add-on's host file) */
++	return rdn_list_field(nvram_safe_get("dhcp_staticlist"), 0, 3, mac, out, n) ||
++	       rdn_list_field(reaper_resv_ext(), 0, 3, mac, out, n);
+ }
+ 
+ int rdn_admin_name(const char *mac, char *out, size_t n)
+diff --git a/release/src/router/httpd/reaper_inject.c b/release/src/router/httpd/reaper_inject.c
+index 3e259fe3ee..ca4610fd99 100644
+--- a/release/src/router/httpd/reaper_inject.c
++++ b/release/src/router/httpd/reaper_inject.c
+@@ -512,6 +512,13 @@ int reaper_overlay_names(FILE *fp)
+ 	return 0;
+ }
+ 
++/* REAPER-RESV-EXT (2026-11-30): is an add-on's page mounted over this stock address (a page that no longer ships)?
++ * web.c asks for the DHCP page: while an add-on's is in place the manual assignments are made there. */
++int reaper_overlay_is(const char *name)
++{
++	return name && !reaper_is_node() && reaper_gone_target(name, 0) != NULL && reaper_from_outside(name);
++}
++
+ 
+ /*
+  * Top-level admin surfaces that take the banner ONLY (mode 5). Checked before
+diff --git a/release/src/router/httpd/reaper_inject.h b/release/src/router/httpd/reaper_inject.h
+index fef6bfeeb4..a1c2418047 100644
+--- a/release/src/router/httpd/reaper_inject.h
++++ b/release/src/router/httpd/reaper_inject.h
+@@ -16,6 +16,7 @@ struct mime_handler;	/* full definition in httpd.h */
+  */
+ void reaper_output(struct mime_handler *handler, char *file, FILE *conn_fp);
+ int reaper_overlay_names(FILE *fp);	/* REAPER-ADDON-MOUNT 2026-11-29: add-on pages mounted over a stock address */
++int reaper_overlay_is(const char *name);	/* REAPER-RESV-EXT 2026-11-30: an add-on's page is mounted over this stock address */
+ int reaper_gone_page(const char *file);	/* 2026-10-25: a stock page that no longer ships and bounces to a Reaper one */
+ 
+ #endif	/* _REAPER_INJECT_H_ */
+diff --git a/release/src/router/httpd/web.c b/release/src/router/httpd/web.c
+index 33f0d0d4cf..52471aeb4c 100644
+--- a/release/src/router/httpd/web.c
++++ b/release/src/router/httpd/web.c
+@@ -30569,7 +30569,8 @@ struct rdev {
+ 	int  wifi;		/* seen in a wl assoclist */
+ 	int  online;
+ 	long last;
+-	int  resv;		/* has a dhcp_staticlist entry */
++	int  resv;		/* has a fixed address: a dhcp_staticlist entry, or a record from outside it (resv_ext) */
++	int  resv_ext;		/* REAPER-RESV-EXT: the record is not in dhcp_staticlist - dnsmasq has it from a host file */
+ 	char resv_ip[46];
+ 	char ip6[46];		/* IPv6 A3 (2026-10-07): first global address (neighbour cache / DHCPv6 lease) */
+ 	char resv6[24];		/* DHCPv6 reservation suffix ("::10"), "" = none */
+@@ -31942,6 +31943,26 @@ static void rdev_collect(void)
+ 		free(buf);
+ 	}
+ 
++	/* 4a. REAPER-RESV-EXT (2026-11-30, field v3.8.7: YazDHCP): the fixed addresses dnsmasq is given from outside the
++	 * router's own list - an add-on's host file (shared/reaper_resv.c). A device the own list does not hold is bound
++	 * all the same; resv_ext says the record is not this page's to change. */
++	buf = strdup(reaper_resv_ext());
++	sp = NULL;
++	if (buf) {
++		for (tok = strtok_r(buf, "<", &sp); tok; tok = strtok_r(NULL, "<", &sp)) {
++			char rmac[64], rip[64];
++			int idx;
++			rip[0] = 0;
++			if (sscanf(tok, "%63[^>]>%63[^>]", rmac, rip) < 2) continue;
++			idx = rdev_find(dev, &n, rmac);
++			if (idx < 0 || dev[idx].resv) continue;
++			dev[idx].resv = 1;
++			dev[idx].resv_ext = 1;
++			snprintf(dev[idx].resv_ip, sizeof(dev[0].resv_ip), "%s", rip);
++		}
++		free(buf);
++	}
++
+ 	/* 4b. IPv6 A3: DHCPv6 reservations (the /jffs list write_static_leases6 emits) */
+ 	{
+ 		struct rdev_walk w = { dev, &n };
+@@ -32650,6 +32671,7 @@ static void rdev_mark_mlo(struct json_object *clients)
+ 	rmlo_mark_rows(clients, &s);
+ }
+ 
++extern int reaper_overlay_is(const char *name);	/* reaper_inject.c (REAPER-RESV-EXT 2026-11-30) */
+ static void do_reaper_dev_cgi(char *url, FILE *stream)
+ {
+ 	char *action = get_cgi("action");
+@@ -32720,6 +32742,8 @@ static void do_reaper_dev_cgi(char *url, FILE *stream)
+ 			websWrite(stream, "\"store\":{\"used\":%d,\"cap\":65535,\"entries\":%d},",
+ 				(int)strlen(sl), entries);
+ 			websWrite(stream, "\"next_free_out\":%u,", chosen ? (chosen & 0xff) : 0);
++			/* REAPER-RESV-EXT: an add-on's DHCP page is mounted - the manual assignments are made there */
++			websWrite(stream, "\"resv_addon\":%d,", reaper_overlay_is("Advanced_DHCP_Content.asp") ? 1 : 0);
+ 		}
+ 
+ 		/* ---- devices array ---- */
+@@ -32767,8 +32791,8 @@ static void do_reaper_dev_cgi(char *url, FILE *stream)
+ 			gk_json_esc(stream, d->ip);
+ 			websWrite(stream, ",\"band\":\"%s\",\"wired\":%d,\"online\":%d,\"last\":%ld",
+ 				d->band, d->wired, d->online, d->last);
+-			websWrite(stream, ",\"gk\":%d,\"gk_expiry\":%ld,\"resv\":%d,\"resv_in_pool\":%d,",
+-				d->gk_state, d->gk_expiry, d->resv ? 1 : 0, rin);
++			websWrite(stream, ",\"gk\":%d,\"gk_expiry\":%ld,\"resv\":%d,\"resv_ext\":%d,\"resv_in_pool\":%d,",
++				d->gk_state, d->gk_expiry, d->resv ? 1 : 0, d->resv_ext ? 1 : 0, rin);
+ 			websWrite(stream, "\"resv_ip\":");
+ 			gk_json_esc(stream, d->resv_ip);
+ 			/* IPv6 A3 */
+@@ -32894,6 +32918,21 @@ static void do_reaper_dev_cgi(char *url, FILE *stream)
+ 		lan_ip   = rdev_ip2u(nvram_safe_get("lan_ipaddr"));
+ 		lan_net  = lan_ip & lan_mask;
+ 
++		/* REAPER-RESV-EXT (2026-11-30): a record dnsmasq has from outside the router's own list (an add-on's host
++		 * file) is not this page's to change, and while an add-on's DHCP page is mounted the manual assignments
++		 * are made there - a second list here would be one the add-on's page never shows. A record the own list
++		 * still holds can always be taken out. */
++		{
++			char *rx = strdup(reaper_resv_ext());
++			int ext = rx && reaper_resv_has(rx, umac), own = reaper_resv_has(slist, umac);
++
++			free(rx);
++			if (pin ? (ext || reaper_overlay_is("Advanced_DHCP_Content.asp")) : (ext && !own)) {
++				websWrite(stream, "{\"ok\":0,\"error\":\"reserved outside the router's own list\",\"ek\":\"RDEVE_20\"}");
++				return;
++			}
++		}
++
+ 		if (pin) {
+ 			u = rdev_ip2u(ip);
+ 			/* must be a real host inside the LAN subnet (stock page's own rule) */
+@@ -32924,7 +32963,7 @@ static void do_reaper_dev_cgi(char *url, FILE *stream)
+ 				}
+ 			}
+ 			/* refuse a duplicate: same ip pinned to a different mac */
+-			sl = strdup(slist);
++			sl = reaper_resv_merge(slist, reaper_resv_ext());	/* REAPER-RESV-EXT: an address an outside record holds is taken too */
+ 			if (sl) {
+ 				for (tok = strtok_r(sl, "<", &sp); tok; tok = strtok_r(NULL, "<", &sp)) {
+ 					char em[64], eip[64];
+diff --git a/release/src/router/rc/reaper_guest.c b/release/src/router/rc/reaper_guest.c
+index c375cc62f8..0ff68539f8 100644
+--- a/release/src/router/rc/reaper_guest.c
++++ b/release/src/router/rc/reaper_guest.c
+@@ -853,6 +853,24 @@ static int rg_refs_load(struct rg_ref *refs, int max)
+ 	return n;
+ }
+ 
++/* REAPER-RESV-EXT (2026-11-30, field v3.8.7: YazDHCP): the reservations a chosen device is resolved from are the
++ * router's own list AND the records dnsmasq has from outside it (an add-on's host file, shared/reaper_resv.c). The own
++ * list counts only while dhcp_static_x is 1; an outside record is in force whatever that switch says.
++ * rg_resv_load() fills both before rg_dev_resolve() is called (two statements: the order arguments are evaluated in
++ * is not defined). */
++static char *rg_resv_l;		/* the list, never NULL after rg_resv_load() */
++static int rg_resv_on;		/* any of it in force */
++static void rg_resv_load(void)
++{
++	int st = nvram_get_int("dhcp_static_x") == 1;
++
++	free(rg_resv_l);
++	rg_resv_l = st ? reaper_resv_all() : strdup(reaper_resv_ext());
++	if (!rg_resv_l)
++		rg_resv_l = strdup("");
++	rg_resv_on = st || (rg_resv_l && *rg_resv_l);
++}
++
+ /* reaper 2026-11-19: what the chosen devices are resolved from (FNV-1a of the reservations, their switch, the LAN
+  * address and the AiMesh node list
+  * (reaper_aimesh_macs) - a reserved device that joins as a node must leave the layer), "-" when no network names a
+@@ -877,6 +895,14 @@ static void rg_resv_sig(char *out, size_t n, int anydev)
+ 			h = (h ^ (unsigned char)*p) * 16777619U;
+ 		h = (h ^ '|') * 16777619U;
+ 	}
++	/* REAPER-RESV-EXT: and the records dnsmasq has from outside that list (nothing added when there are none, so
++	 * the signature of a router without them is what it was) */
++	p = reaper_resv_ext();
++	if (*p) {
++		for (; *p; p++)
++			h = (h ^ (unsigned char)*p) * 16777619U;
++		h = (h ^ '|') * 16777619U;
++	}
+ 	{
+ 		char am[REAPER_AIMESH_MAX][18];
+ 		int na = reaper_aimesh_macs(am, REAPER_AIMESH_MAX, NULL), i;
+@@ -957,8 +983,9 @@ void reaper_guest_gen(void)
+ 							naim = reaper_aimesh_macs(aim, REAPER_AIMESH_MAX, NULL);
+ 						anydev = 1;
+ 						strlcpy(g[n].devlan, lanif[0] ? lanif : "br0", sizeof(g[n].devlan));
+-						g[n].ndev = rg_dev_resolve(nvram_safe_get(key), nvram_safe_get("dhcp_staticlist"),
+-									   nvram_get_int("dhcp_static_x") == 1, nvram_safe_get("lan_ipaddr"),
++						rg_resv_load();	/* REAPER-RESV-EXT: own list + outside records */
++						g[n].ndev = rg_dev_resolve(nvram_safe_get(key), rg_resv_l ? rg_resv_l : "",
++									   rg_resv_on, nvram_safe_get("lan_ipaddr"),
+ 									   nvram_safe_get("lan_netmask"), aim, naim, g[n].dev4, RG_DEV_MAX,
+ 									   sk, sizeof(sk));
+ 						if (*sk && strlen(skipall) + strlen(g[n].ifname) + strlen(sk) + 8 < sizeof(skipall))
+diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index 9a4a27a77d..52fd1c35cd 100644
+--- a/release/src/router/rc/services.c
++++ b/release/src/router/rc/services.c
+@@ -2741,7 +2741,7 @@ void reload_dnsmasq(void)
+ /* 2026-11-15: is name the reservation name of mac (dhcp_staticlist "<MAC>IP>DNS>name"), case-insensitive */
+ static int reaper_resv_name_is(const char *mac, const char *name)
+ {
+-	char *b = strdup(nvram_safe_get("dhcp_staticlist")), *rec, *sv = NULL;
++	char *b = reaper_resv_all(), *rec, *sv = NULL;	/* REAPER-RESV-EXT 2026-11-30: with the records from outside the list */
+ 	int hit = 0;
+ 
+ 	for (rec = b ? strtok_r(b, "<", &sv) : NULL; rec && !hit; rec = strtok_r(NULL, "<", &sv)) {
+diff --git a/release/src/router/rc/wallguard.c b/release/src/router/rc/wallguard.c
+index 42a1515c0a..38e5699dc3 100644
+--- a/release/src/router/rc/wallguard.c
++++ b/release/src/router/rc/wallguard.c
+@@ -464,6 +464,15 @@ static void sh_write_clients(void)
+ 			sh_clients_add(&b, &len, &cap, "", nm, mac);
+ 	}
+ 	free(nv);
++	/* REAPER-RESV-EXT (2026-11-30): and the names of the records dnsmasq has from outside that list (an add-on's
++	   host file, shared/reaper_resv.c) */
++	nv = strdup(reaper_resv_ext());
++	for (p = nv; p && (ent = strsep(&p, "<")) != NULL; ) {
++		char *mac = NULL, *ip = NULL, *dns = NULL, *nm = NULL;
++		if (vstrsep(ent, ">", &mac, &ip, &dns, &nm) >= 4)
++			sh_clients_add(&b, &len, &cap, "", nm, mac);
++	}
++	free(nv);
+ 	if ((f = fopen("/var/lib/misc/dnsmasq.leases", "r")) != NULL) {
+ 		while (fgets(buf, sizeof(buf), f)) {
+ 			char mac[20], host[100];
+diff --git a/release/src/router/shared/Makefile b/release/src/router/shared/Makefile
+index cf975c99ad..c425ffa3d0 100644
+--- a/release/src/router/shared/Makefile
++++ b/release/src/router/shared/Makefile
+@@ -238,6 +238,7 @@ OBJS += gk_rl.o	# reaper v2.6.3: Gatekeeper device list store (/jffs, not nvram)
+ OBJS += reaper_dhcpname.o	# reaper v3.1.1: announced DHCP hostnames, kept apart from the lease file
+ OBJS += reaper_leases.o	# reaper 2026-11-15: lease files and announced names survive a restart
+ OBJS += reaper_jfile.o	# reaper v2.6.7: generic /jffs text store + Policy Routing rule list
++OBJS += reaper_resv.o	# REAPER-RESV-EXT 2026-11-30: fixed addresses dnsmasq is given from outside the router's own list
+ OBJS += reaper_nd.o	# reaper 2026-10-07 IPv6 (0c): LAN IPv6 neighbour cache shared by httpd, gkd and rtrafd
+ OBJS += reaper_tmpsafe.o	# reaper 2026-10-09 audit V3: private /tmp directories, fresh files, script checks
+ OBJS += reaper_dhcp6.o	# reaper 2026-10-07 IPv6 (A3): DHCPv6 reservation list, shared by httpd and rc
+diff --git a/release/src/router/shared/reaper_resv.c b/release/src/router/shared/reaper_resv.c
+new file mode 100644
+index 0000000000..336ac21f05
+--- /dev/null
++++ b/release/src/router/shared/reaper_resv.c
+@@ -0,0 +1,345 @@
++/* SPDX-License-Identifier: GPL-2.0-only
++ * Copyright (C) 2026 the Reaper project maintainer
++ * Part of the Reaper hardened Asuswrt-Merlin build. See LICENSE / LICENSE.reaper. */
++/*
++ * reaper_resv.c - REAPER-RESV-EXT (2026-11-30, field v3.8.7: YazDHCP).
++ *
++ * The router's own manual assignments are nvram dhcp_staticlist ("<MAC>IP>DNS>name"); rc writes them into the main
++ * dnsmasq config as dhcp-host lines. An add-on that manages the assignments itself (YazDHCP) empties that list and
++ * hands dnsmasq a host file of its own (dhcp-hostsfile=..., appended through /jffs/configs/dnsmasq.conf.add).
++ * Everything in Reaper that asked "does this device have a fixed address" read the nvram list alone, so with such
++ * an add-on every device read as not bound: the Devices page, the admin names, the devices a guest network may
++ * reach, the Wallguard client names.
++ *
++ * This file answers from what dnsmasq is given: the dhcp-hostsfile lines of the main config, each file read in
++ * dnsmasq's own dhcp-host syntax. By the config dnsmasq runs with - never by an add-on's name or its private
++ * files - so a host file an admin wrote by hand counts the same way. Read-only: Reaper never writes those files.
++ * The main network only (the guest networks' dnsmasq instances have their own configs and are not read).
++ *
++ * libc only apart from reaper_resv_all(); host-tested (build-scripts/tests/test_field_v387.py builds this file
++ * with -DREAPER_RESV_HOSTTEST).
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <ctype.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <time.h>
++#include <sys/types.h>
++#include <sys/stat.h>
++
++#ifndef REAPER_RESV_HOSTTEST
++#include <bcmnvram.h>
++#endif
++
++#ifndef REAPER_RESV_CONF
++#define REAPER_RESV_CONF	"/etc/dnsmasq.conf"	/* the main network's generated config */
++#endif
++#define RESV_FILES_MAX	8		/* host files followed */
++#define RESV_FILE_CAP	(256 * 1024)	/* bytes read of one host file */
++#define RESV_ENT_MAX	512		/* entries kept (the Devices table holds 512) */
++#define RESV_TTL	3		/* seconds reaper_resv_ext() answers from its last read */
++
++/* a MAC in the one shape used everywhere else: 17 characters, hex pairs and colons; copied upper-case */
++static int resv_mac(const char *s, size_t n, char out[18])
++{
++	size_t i;
++
++	if (n != 17)
++		return 0;
++	for (i = 0; i < 17; i++) {
++		if (i % 3 == 2) {
++			if (s[i] != ':')
++				return 0;
++			out[i] = ':';
++		} else {
++			if (!isxdigit((unsigned char)s[i]))
++				return 0;
++			out[i] = (char)toupper((unsigned char)s[i]);
++		}
++	}
++	out[17] = 0;
++	return 1;
++}
++
++/* a plain dotted quad (four decimal fields, each 0-255, no other form); copied without leading zeros */
++static int resv_ip4(const char *s, size_t n, char out[16])
++{
++	unsigned int v[4] = { 0, 0, 0, 0 };
++	int f = 0, digits = 0;
++	size_t i;
++
++	if (n < 7 || n > 15)
++		return 0;
++	for (i = 0; i < n; i++) {
++		if (s[i] == '.') {
++			if (!digits || ++f > 3)
++				return 0;
++			digits = 0;
++		} else if (isdigit((unsigned char)s[i])) {
++			if (++digits > 3)
++				return 0;
++			v[f] = v[f] * 10 + (unsigned int)(s[i] - '0');
++			if (v[f] > 255)
++				return 0;
++		} else
++			return 0;
++	}
++	if (f != 3 || !digits)
++		return 0;
++	snprintf(out, 16, "%u.%u.%u.%u", v[0], v[1], v[2], v[3]);
++	return 1;
++}
++
++/* a lease time: digits with an optional unit letter, or "infinite" */
++static int resv_is_lease(const char *s, size_t n)
++{
++	size_t i;
++
++	if (n == 8 && !strncasecmp(s, "infinite", 8))
++		return 1;
++	for (i = 0; i < n && isdigit((unsigned char)s[i]); i++)
++		;
++	if (i == 0)
++		return 0;
++	return i == n || (i == n - 1 && strchr("smhdwSMHDW", s[i]) != NULL);
++}
++
++/* a host name as dnsmasq takes one here: 1-63 of letters, digits, '-', '_', '.', starting with a letter or digit */
++static int resv_name_ok(const char *s, size_t n)
++{
++	size_t i;
++
++	if (n < 1 || n > 63 || !isalnum((unsigned char)s[0]))
++		return 0;
++	for (i = 1; i < n; i++)
++		if (!isalnum((unsigned char)s[i]) && s[i] != '-' && s[i] != '_' && s[i] != '.')
++			return 0;
++	return 1;
++}
++
++/* One line of a dhcp-hostsfile (the value of a dhcp-host option):
++ *   [<hwaddr>][,id:<client_id>|*][,set:<tag>][,tag:<tag>][,<ipaddr>][,<hostname>][,<lease_time>][,ignore]
++ * 1 when the line gives a MAC a fixed IPv4 address (mac upper-case, ip canonical, name "" when it has none);
++ * 0 for anything else - a comment, "ignore", a line without both, an IPv6-only line. The first MAC, the first
++ * address and the first name on the line are the ones kept. */
++int reaper_resv_parse_line(const char *line, char mac[18], char ip[16], char *name, size_t nn)
++{
++	char buf[512], *p, *tok, *e;
++	size_t l;
++	int have_mac = 0, have_ip = 0, have_name = 0;
++
++	mac[0] = ip[0] = 0;
++	if (name && nn)
++		name[0] = 0;
++	if (!line)
++		return 0;
++	snprintf(buf, sizeof(buf), "%s", line);
++	if ((p = strchr(buf, '#')) != NULL)	/* a comment runs to the end of the line */
++		*p = 0;
++	for (tok = buf; tok; tok = p) {
++		if ((p = strchr(tok, ',')) != NULL)
++			*p++ = 0;
++		while (*tok == ' ' || *tok == '\t')
++			tok++;
++		e = tok + strlen(tok);
++		while (e > tok && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'))
++			*--e = 0;
++		l = (size_t)(e - tok);
++		if (l == 0)
++			continue;
++		if (!strcasecmp(tok, "ignore")) {	/* dnsmasq never answers this client: not a reservation */
++			have_mac = have_ip = 0;
++			break;
++		}
++		if (!strncasecmp(tok, "set:", 4) || !strncasecmp(tok, "tag:", 4) || !strncasecmp(tok, "net:", 4) ||
++		    !strncasecmp(tok, "id:", 3) || tok[0] == '[')
++			continue;
++		if (!have_mac && resv_mac(tok, l, mac)) {
++			have_mac = 1;
++			continue;
++		}
++		if (!have_ip && resv_ip4(tok, l, ip)) {
++			have_ip = 1;
++			continue;
++		}
++		if (resv_is_lease(tok, l))
++			continue;
++		if (!have_name && name && nn && resv_name_ok(tok, l) && l < nn) {
++			memcpy(name, tok, l + 1);
++			have_name = 1;
++		}
++	}
++	if (!have_mac || !have_ip) {
++		mac[0] = ip[0] = 0;
++		if (name && nn)
++			name[0] = 0;
++		return 0;
++	}
++	return 1;
++}
++
++/* is mac (any case) the MAC of a record in a "<MAC>IP>DNS>name" list? */
++int reaper_resv_has(const char *list, const char *mac)
++{
++	const char *r;
++
++	if (!list || !mac || strlen(mac) != 17)
++		return 0;
++	for (r = list; (r = strchr(r, '<')) != NULL; ) {
++		r++;
++		if (!strncasecmp(r, mac, 17) && (r[17] == '>' || r[17] == '<' || r[17] == 0))
++			return 1;
++	}
++	return 0;
++}
++
++/* a regular file's text, at most cap bytes; NULL when it is absent, not a regular file or unreadable */
++static char *resv_slurp(const char *path, size_t cap)
++{
++	struct stat st;
++	char *b;
++	size_t got = 0;
++	ssize_t r;
++	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++
++	if (fd < 0)
++		return NULL;
++	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !(b = malloc(cap + 1))) {
++		close(fd);
++		return NULL;
++	}
++	while (got < cap && (r = read(fd, b + got, cap - got)) > 0)
++		got += (size_t)r;
++	close(fd);
++	b[got] = 0;
++	return b;
++}
++
++/* The fixed addresses the host files named in the dnsmasq config `conf` give, as "<MAC>IP>>name" records (the
++ * dhcp_staticlist form, DNS field empty), one record per MAC, the first one found. malloc'd; "" when there is
++ * none; NULL only when memory ran out. */
++char *reaper_resv_ext_from(const char *conf)
++{
++	char files[RESV_FILES_MAX][256], *c, *line, *sv = NULL, *out;
++	size_t cap = 256, len = 0;
++	int nf = 0, i, n = 0;
++
++	if (!(out = malloc(cap)))
++		return NULL;
++	out[0] = 0;
++	if (!conf || !(c = resv_slurp(conf, RESV_FILE_CAP)))
++		return out;
++	for (line = strtok_r(c, "\n", &sv); line && nf < RESV_FILES_MAX; line = strtok_r(NULL, "\n", &sv)) {
++		const char *p = line, *e;
++
++		while (*p == ' ' || *p == '\t')
++			p++;
++		if (strncmp(p, "dhcp-hostsfile=", 15) != 0)
++			continue;
++		p += 15;
++		for (e = p; *e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '#'; e++)
++			;
++		if (*p != '/' || (size_t)(e - p) >= sizeof(files[0]))
++			continue;	/* an absolute path only */
++		memcpy(files[nf], p, (size_t)(e - p));
++		files[nf][e - p] = 0;
++		for (i = 0; i < nf && strcmp(files[i], files[nf]); i++)
++			;
++		if (i == nf)
++			nf++;
++	}
++	free(c);
++	for (i = 0; i < nf && n < RESV_ENT_MAX; i++) {
++		char *f = resv_slurp(files[i], RESV_FILE_CAP);
++
++		sv = NULL;
++		for (line = f ? strtok_r(f, "\n", &sv) : NULL; line && n < RESV_ENT_MAX; line = strtok_r(NULL, "\n", &sv)) {
++			char mac[18], ip[16], name[64], rec[120];
++			size_t rl;
++
++			if (!reaper_resv_parse_line(line, mac, ip, name, sizeof(name)) || reaper_resv_has(out, mac))
++				continue;
++			rl = (size_t)snprintf(rec, sizeof(rec), "<%s>%s>>%s", mac, ip, name);
++			if (len + rl + 1 > cap) {
++				char *t = realloc(out, cap * 2 + rl);
++
++				if (!t) {
++					free(f);
++					free(out);
++					return NULL;
++				}
++				out = t;
++				cap = cap * 2 + rl;
++			}
++			memcpy(out + len, rec, rl + 1);
++			len += rl;
++			n++;
++		}
++		free(f);
++	}
++	return out;
++}
++
++/* own + the records of ext whose MAC own does not hold; malloc'd, NULL when memory ran out */
++char *reaper_resv_merge(const char *own, const char *ext)
++{
++	size_t lo = own ? strlen(own) : 0, le = ext ? strlen(ext) : 0, len;
++	char *out = malloc(lo + le + 2), *b, *rec, *sv = NULL;
++
++	if (!out)
++		return NULL;
++	memcpy(out, own ? own : "", lo);
++	out[lo] = 0;
++	len = lo;
++	if (!le || !(b = strdup(ext)))
++		return out;
++	for (rec = strtok_r(b, "<", &sv); rec; rec = strtok_r(NULL, "<", &sv)) {
++		size_t rl = strlen(rec);
++		char mac[18];
++
++		if (rl < 18 || rec[17] != '>' || !resv_mac(rec, 17, mac) || reaper_resv_has(own, mac))
++			continue;
++		out[len++] = '<';
++		memcpy(out + len, rec, rl + 1);
++		len += rl;
++	}
++	free(b);
++	return out;
++}
++
++/* The fixed addresses dnsmasq is given from outside the router's own list. "" when there is none. The buffer is
++ * valid until the next call; the files are read again when the last read is more than RESV_TTL seconds old (a page
++ * asks once per device). */
++const char *reaper_resv_ext(void)
++{
++	static char *cache;
++	static time_t at;
++	static int have;
++	struct timespec ts;
++	char *n;
++
++	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++		ts.tv_sec = 0;
++	if (have && cache && ts.tv_sec - at >= 0 && ts.tv_sec - at < RESV_TTL)
++		return cache;
++	if (!(n = reaper_resv_ext_from(REAPER_RESV_CONF)))
++		return cache ? cache : "";
++	free(cache);
++	cache = n;
++	at = ts.tv_sec;
++	have = 1;
++	return cache;
++}
++
++#ifndef REAPER_RESV_HOSTTEST
++/* Every fixed address in force on the main network: the router's own list as it is, then the outside records of
++ * the MACs it does not hold. malloc'd (the caller frees); NULL when memory ran out. The own list is honoured by
++ * dnsmasq only while dhcp_static_x is 1 - a caller that asks "is it in force" checks that itself. */
++char *reaper_resv_all(void)
++{
++	return reaper_resv_merge(nvram_safe_get("dhcp_staticlist"), reaper_resv_ext());
++}
++#endif
+diff --git a/release/src/router/shared/shared.h b/release/src/router/shared/shared.h
+index e0f4422add..3dc47dba73 100644
+--- a/release/src/router/shared/shared.h
++++ b/release/src/router/shared/shared.h
+@@ -3662,6 +3662,14 @@ extern int reaper_leases_main(int argc, char **argv);	/* applet: reaper_leases s
+ #include "reaper_revzone.h"	/* 2026-10-08: reverse DNS across networks (rev-server lines) */
+ #include "reaper_v6names.h"	/* 2026-10-08: IPv6 device names (rc/rv6names.c) */
+ #include "reaper_tmpsafe.h"	/* 2026-10-09 audit V3: Reaper's /tmp directories, files and scripts */
++/* REAPER-RESV-EXT (2026-11-30): the fixed addresses dnsmasq is given from outside nvram dhcp_staticlist - the
++ * dhcp-hostsfile files its main config names, e.g. an add-on's (shared/reaper_resv.c). Lists are "<MAC>IP>DNS>name". */
++extern const char *reaper_resv_ext(void);	/* "" when none; buffer valid until the next call */
++extern char *reaper_resv_all(void);		/* own list + the outside records of other MACs; malloc'd */
++extern char *reaper_resv_merge(const char *own, const char *ext);	/* malloc'd */
++extern char *reaper_resv_ext_from(const char *conf);	/* malloc'd: what the host files of one config give */
++extern int reaper_resv_has(const char *list, const char *mac);
++extern int reaper_resv_parse_line(const char *line, char mac[18], char ip[16], char *name, size_t nn);
+ /* reaper v2.6.7: generic durable text-value store for lists that must not live
+  * in nvram (shared/reaper_jfile.c) + the Policy Routing rule-list resolver. */
+ extern char *rjf_get(const char *path, int *exists);	/* "" when absent/empty; buffer valid until the next call */
+-- 
+2.25.1
+

@@ -667,6 +667,27 @@ TOOLCHAIN_COMMIT=$TOOLCHAIN_COMMIT
 EOF
 cat "$OUT_DIR/source-${MODEL}-${VARIANT}.env" | sed 's/^/   /'
 
+# --- doc files a package Makefile names but the series does not carry ----------
+# The published series leaves out *.md hunks (docs are not source). A vendored
+# package can still list one of its own .md files as a make prerequisite:
+# OpenVPN 2.7.9 moved its changelog to Changes.md and names it in Makefile.am
+# (dist_doc_DATA), so `make` stops with "No rule to make target 'Changes.md'"
+# when the file is absent (run 46327214229, 2026-11-30: every leg, ~50 min in).
+# The file is never installed into the image, so a placeholder satisfies make
+# without changing a byte of the firmware. This runs AFTER the source tree hash
+# was taken and asserted above; the placeholder is untracked and is not part of
+# that proof. Only a file that is really named and really missing is created.
+_ph doc-stubs
+for _mk in "$SRC_DIR"/release/src/router/*/Makefile.am; do
+  [ -f "$_mk" ] || continue
+  _pd="$(dirname "$_mk")"
+  for _doc in $(grep -oE '^[[:space:]]+[A-Za-z0-9_.-]+\.md\b' "$_mk" | tr -d ' \t' | sort -u); do
+    [ -e "$_pd/$_doc" ] && continue
+    printf 'This file is not carried in the published patch series (docs are left out).\nSee the upstream project for its contents.\n' > "$_pd/$_doc"
+    echo "   doc stub: ${_pd##*/}/$_doc (named in Makefile.am, not in the series)"
+  done
+done
+
 # --- stamp the build's own provenance into the web UI ------------------------
 # Must run BEFORE the build: the vendor www install copies release/src/router/www
 # into the image, so the file has to exist by then. Everything it needs is

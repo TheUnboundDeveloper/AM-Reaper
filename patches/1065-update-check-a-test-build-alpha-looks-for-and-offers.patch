@@ -1,0 +1,347 @@
+From 294c3217cf5d0833b303b1a83bc33fa1c617f446 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 14 Nov 2026 12:29:36 -0500
+Subject: [PATCH] update check: a test build (alpha) looks for and offers no
+ update
+
+A build stamped _ALPHA is a test build of the unified tree, published from
+the lean branch Dev-Uni and installed by hand. It must never be offered
+another image: the stable line is older, and a Dev beta would take the
+router off the tree it is testing.
+
+- reaper_webs_update.sh ends before the manifest is fetched when EXTENDNO
+  carries _ALPHA, and reports webs_state_channel=alpha. The scheduled check
+  and an AiMesh-triggered one end there too.
+- Firmware page: says why in place of "up to date" (RFWU_62, 25 packs), an
+  ALPHA badge beside the installed version, and the node comparison knows
+  an alpha build from a beta of the same number.
+
+No effect on a stable or beta build.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ .../router/rom/webs_scripts/reaper_webs_update.sh  | 14 ++++++++++++++
+ release/src/router/www/BR.dict                     |  1 +
+ release/src/router/www/CN.dict                     |  1 +
+ release/src/router/www/CZ.dict                     |  1 +
+ release/src/router/www/DA.dict                     |  1 +
+ release/src/router/www/DE.dict                     |  1 +
+ release/src/router/www/EN.dict                     |  1 +
+ release/src/router/www/ES.dict                     |  1 +
+ release/src/router/www/FI.dict                     |  1 +
+ release/src/router/www/FR.dict                     |  1 +
+ release/src/router/www/HU.dict                     |  1 +
+ release/src/router/www/IT.dict                     |  1 +
+ release/src/router/www/JP.dict                     |  1 +
+ release/src/router/www/KR.dict                     |  1 +
+ release/src/router/www/MS.dict                     |  1 +
+ release/src/router/www/NL.dict                     |  1 +
+ release/src/router/www/NO.dict                     |  1 +
+ release/src/router/www/PL.dict                     |  1 +
+ release/src/router/www/RO.dict                     |  1 +
+ release/src/router/www/RU.dict                     |  1 +
+ release/src/router/www/Reaper_Firmware.asp         | 11 +++++++++--
+ release/src/router/www/SL.dict                     |  1 +
+ release/src/router/www/SV.dict                     |  1 +
+ release/src/router/www/TH.dict                     |  1 +
+ release/src/router/www/TR.dict                     |  1 +
+ release/src/router/www/TW.dict                     |  1 +
+ release/src/router/www/UK.dict                     |  1 +
+ 27 files changed, 48 insertions(+), 2 deletions(-)
+
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_update.sh b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+index 51cb70543e..6d3aa7ccf4 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_update.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+@@ -68,6 +68,20 @@ esac
+ 
+ echo "---- model=$model variant=$variant running=$cur_ver ----" >> "$LOG"
+ 
++# 2026-11-14 (owner): a TEST build - EXTENDNO carries _ALPHA, the unified-tree builds published from the Dev-Uni
++# branch - is installed by hand and is never offered another image: not the stable line, and not a Dev beta, which
++# would take the box off the tree it is testing. Nothing is fetched. The Firmware page says why
++# (webs_state_channel=alpha); the scheduled check and an AiMesh-triggered one end here too.
++case "$(nvram get extendno)" in
++*_ALPHA*)
++	echo "---- test build (alpha): no update is looked for or offered ----" >> "$LOG"
++	logger -t reaper-fw "update check: this is a test build (alpha) - updates are installed by hand, nothing is offered"
++	nvram set webs_state_channel=alpha
++	nvram set webs_state_flag=0
++	nvram set webs_state_update=1
++	exit 0 ;;
++esac
++
+ /usr/sbin/wget $wget_options "$MANIFEST_URL" -O "$TMP"
+ if [ "$?" != "0" ] || [ ! -s "$TMP" ]; then
+ 	echo "---- manifest fetch failed ----" >> "$LOG"
+diff --git a/release/src/router/www/BR.dict b/release/src/router/www/BR.dict
+index f47c019fbc..2292279211 100644
+--- a/release/src/router/www/BR.dict
++++ b/release/src/router/www/BR.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Um complemento substituiu a página de DHCP e pode guardar as atribuiç
+ RLAN_60=Abrir a página de DHCP do complemento
+ RDEV_104=Um complemento guarda os endereços reservados. Os dispositivos que ele reservou aparecem aqui como fixados; fixe e desafixe dispositivos na página do complemento.
+ RDEVE_20=Este endereço está reservado fora da lista do próprio roteador (por um complemento ou um arquivo de hosts DHCP). Altere-o lá.
++RFWU_62=Esta é uma versão de teste (alfa). Ela não procura nem oferece atualizações. Instale a próxima versão de teste manualmente a partir da página Releases do projeto.
+diff --git a/release/src/router/www/CN.dict b/release/src/router/www/CN.dict
+index 9fe7fe85ff..6b380f35cd 100644
+--- a/release/src/router/www/CN.dict
++++ b/release/src/router/www/CN.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=某个附加组件替换了 DHCP 页面，并可能把手动分配保存
+ RLAN_60=打开附加组件的 DHCP 页面
+ RDEV_104=某个附加组件保存着保留的地址。它保留的设备在此显示为已固定；请在该附加组件的页面上固定或取消固定设备。
+ RDEVE_20=此地址是在路由器自身列表之外保留的（由附加组件或 DHCP 主机文件）。请在那里修改。
++RFWU_62=这是测试版本（alpha）。它不会检查或提供更新。请从项目的 Releases 页面手动安装下一个测试版本。
+diff --git a/release/src/router/www/CZ.dict b/release/src/router/www/CZ.dict
+index d402d13829..f97a84bc2a 100644
+--- a/release/src/router/www/CZ.dict
++++ b/release/src/router/www/CZ.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Doplněk nahradil stránku DHCP a ruční přiřazení může uchovávat
+ RLAN_60=Otevřít stránku DHCP doplňku
+ RDEV_104=Rezervované adresy uchovává doplněk. Zařízení, která rezervoval, se zde zobrazují jako připnutá; připínejte a odepínejte zařízení na stránce doplňku.
+ RDEVE_20=Tato adresa je rezervována mimo vlastní seznam routeru (doplňkem nebo souborem hostitelů DHCP). Změňte ji tam.
++RFWU_62=Toto je testovací sestavení (alfa). Nehledá ani nenabízí aktualizace. Další testovací sestavení nainstalujte ručně ze stránky Releases projektu.
+diff --git a/release/src/router/www/DA.dict b/release/src/router/www/DA.dict
+index c0768c7ae6..9800f70e55 100644
+--- a/release/src/router/www/DA.dict
++++ b/release/src/router/www/DA.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=En tilføjelse har erstattet DHCP-siden og gemmer muligvis de manuelle t
+ RLAN_60=Åbn tilføjelsens DHCP-side
+ RDEV_104=En tilføjelse gemmer de reserverede adresser. Enheder, den har reserveret, vises som fastgjorte her; fastgør og frigør enheder på tilføjelsens side.
+ RDEVE_20=Denne adresse er reserveret uden for routerens egen liste (af en tilføjelse eller en DHCP-værtsfil). Ret den dér.
++RFWU_62=Dette er en testversion (alfa). Den søger ikke efter og tilbyder ikke opdateringer. Installer den næste testversion manuelt fra projektets Releases-side.
+diff --git a/release/src/router/www/DE.dict b/release/src/router/www/DE.dict
+index 8f527f7a7a..2b3c756b42 100644
+--- a/release/src/router/www/DE.dict
++++ b/release/src/router/www/DE.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Ein Add-on hat die DHCP-Seite ersetzt und speichert die manuellen Zuweis
+ RLAN_60=DHCP-Seite des Add-ons öffnen
+ RDEV_104=Ein Add-on verwaltet die reservierten Adressen. Von ihm reservierte Geräte werden hier als fixiert angezeigt; fixieren und lösen Sie Geräte auf der Seite des Add-ons.
+ RDEVE_20=Diese Adresse ist außerhalb der eigenen Liste des Routers reserviert (durch ein Add-on oder eine DHCP-Hostdatei). Ändern Sie sie dort.
++RFWU_62=Dies ist ein Test-Build (Alpha). Er sucht nicht nach Updates und bietet keine an. Installieren Sie den nächsten Test-Build von Hand von der Releases-Seite des Projekts.
+diff --git a/release/src/router/www/EN.dict b/release/src/router/www/EN.dict
+index 176dd0d2df..07f6201ceb 100644
+--- a/release/src/router/www/EN.dict
++++ b/release/src/router/www/EN.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=An add-on has replaced the DHCP page and may keep the manual assignments
+ RLAN_60=Open the add-on's DHCP page
+ RDEV_104=An add-on keeps the reserved addresses. Devices it has reserved show as pinned here; pin and unpin devices on the add-on's page.
+ RDEVE_20=This address is reserved outside the router's own list (by an add-on or a DHCP host file). Change it there.
++RFWU_62=This is a test build (alpha). It does not look for or offer updates. Install the next test build by hand from the Releases page of the project.
+diff --git a/release/src/router/www/ES.dict b/release/src/router/www/ES.dict
+index 7dc6def2ec..6cb42d553b 100644
+--- a/release/src/router/www/ES.dict
++++ b/release/src/router/www/ES.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Un complemento ha sustituido la página de DHCP y puede guardar las asig
+ RLAN_60=Abrir la página de DHCP del complemento
+ RDEV_104=Un complemento guarda las direcciones reservadas. Los dispositivos que ha reservado aparecen aquí como fijados; fije y libere dispositivos en la página del complemento.
+ RDEVE_20=Esta dirección está reservada fuera de la lista propia del router (por un complemento o un archivo de hosts DHCP). Cámbiela allí.
++RFWU_62=Esta es una compilación de prueba (alfa). No busca ni ofrece actualizaciones. Instale la siguiente compilación de prueba a mano desde la página Releases del proyecto.
+diff --git a/release/src/router/www/FI.dict b/release/src/router/www/FI.dict
+index 6103505bc2..cf4e548788 100644
+--- a/release/src/router/www/FI.dict
++++ b/release/src/router/www/FI.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Lisäosa on korvannut DHCP-sivun ja saattaa säilyttää manuaaliset mä
+ RLAN_60=Avaa lisäosan DHCP-sivu
+ RDEV_104=Lisäosa säilyttää varatut osoitteet. Sen varaamat laitteet näkyvät täällä kiinnitettyinä; kiinnitä laitteet ja poista kiinnitykset lisäosan sivulla.
+ RDEVE_20=Tämä osoite on varattu reitittimen oman luettelon ulkopuolella (lisäosan tai DHCP-isäntätiedoston kautta). Muuta sitä siellä.
++RFWU_62=Tämä on testiversio (alfa). Se ei etsi eikä tarjoa päivityksiä. Asenna seuraava testiversio käsin projektin Releases-sivulta.
+diff --git a/release/src/router/www/FR.dict b/release/src/router/www/FR.dict
+index 5eb28afbc2..389c290542 100644
+--- a/release/src/router/www/FR.dict
++++ b/release/src/router/www/FR.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Un module complémentaire a remplacé la page DHCP et peut conserver les
+ RLAN_60=Ouvrir la page DHCP du module
+ RDEV_104=Un module complémentaire conserve les adresses réservées. Les appareils qu'il a réservés apparaissent ici comme épinglés ; épinglez et désépinglez les appareils sur la page du module.
+ RDEVE_20=Cette adresse est réservée en dehors de la liste propre au routeur (par un module complémentaire ou un fichier d'hôtes DHCP). Modifiez-la à cet endroit.
++RFWU_62=Ceci est une version de test (alpha). Elle ne recherche ni ne propose de mises à jour. Installez la prochaine version de test à la main depuis la page Releases du projet.
+diff --git a/release/src/router/www/HU.dict b/release/src/router/www/HU.dict
+index 0a070cf019..c7dee362bb 100644
+--- a/release/src/router/www/HU.dict
++++ b/release/src/router/www/HU.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Egy bővítmény lecserélte a DHCP-oldalt, és a kézi hozzárendelése
+ RLAN_60=A bővítmény DHCP-oldalának megnyitása
+ RDEV_104=A foglalt címeket egy bővítmény tárolja. Az általa lefoglalt eszközök itt rögzítettként jelennek meg; az eszközöket a bővítmény oldalán rögzítse és oldja fel.
+ RDEVE_20=Ez a cím a router saját listáján kívül van lefoglalva (egy bővítmény vagy egy DHCP-gazdafájl által). Ott módosítsa.
++RFWU_62=Ez egy tesztverzió (alfa). Nem keres és nem kínál frissítéseket. A következő tesztverziót kézzel telepítse a projekt Releases oldaláról.
+diff --git a/release/src/router/www/IT.dict b/release/src/router/www/IT.dict
+index 676e605988..abb9eb3b07 100644
+--- a/release/src/router/www/IT.dict
++++ b/release/src/router/www/IT.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Un componente aggiuntivo ha sostituito la pagina DHCP e può conservare
+ RLAN_60=Apri la pagina DHCP del componente aggiuntivo
+ RDEV_104=Un componente aggiuntivo conserva gli indirizzi prenotati. I dispositivi che ha prenotato appaiono qui come fissati; fissa e rimuovi il fissaggio dei dispositivi nella pagina del componente.
+ RDEVE_20=Questo indirizzo è prenotato al di fuori dell'elenco del router (da un componente aggiuntivo o da un file host DHCP). Modificalo lì.
++RFWU_62=Questa è una versione di prova (alfa). Non cerca e non propone aggiornamenti. Installare a mano la prossima versione di prova dalla pagina Releases del progetto.
+diff --git a/release/src/router/www/JP.dict b/release/src/router/www/JP.dict
+index afa7dc96ce..a9de459c68 100644
+--- a/release/src/router/www/JP.dict
++++ b/release/src/router/www/JP.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=アドオンが DHCP ページを置き換えており、手動割り当
+ RLAN_60=アドオンの DHCP ページを開く
+ RDEV_104=アドオンが予約済みアドレスを保持しています。アドオンが予約したデバイスはここでは固定済みとして表示されます。デバイスの固定と固定解除はアドオンのページで行ってください。
+ RDEVE_20=このアドレスはルーター自身の一覧の外で予約されています（アドオンまたは DHCP ホストファイルによる）。そちらで変更してください。
++RFWU_62=これはテストビルド（アルファ）です。更新の確認や提供は行いません。次のテストビルドは、プロジェクトの Releases ページから手動でインストールしてください。
+diff --git a/release/src/router/www/KR.dict b/release/src/router/www/KR.dict
+index ecf369d1b3..e0fa2bf14c 100644
+--- a/release/src/router/www/KR.dict
++++ b/release/src/router/www/KR.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=애드온이 DHCP 페이지를 대체했으며 수동 할당을 자체 
+ RLAN_60=애드온의 DHCP 페이지 열기
+ RDEV_104=애드온이 예약된 주소를 보관합니다. 애드온이 예약한 장치는 여기에서 고정된 것으로 표시됩니다. 장치 고정과 고정 해제는 애드온의 페이지에서 하십시오.
+ RDEVE_20=이 주소는 라우터 자체 목록 밖에서 예약되어 있습니다(애드온 또는 DHCP 호스트 파일). 그곳에서 변경하십시오.
++RFWU_62=이것은 테스트 빌드(알파)입니다. 업데이트를 확인하거나 제공하지 않습니다. 다음 테스트 빌드는 프로젝트의 Releases 페이지에서 수동으로 설치하십시오.
+diff --git a/release/src/router/www/MS.dict b/release/src/router/www/MS.dict
+index 12762a4c17..2b2c8c5a37 100644
+--- a/release/src/router/www/MS.dict
++++ b/release/src/router/www/MS.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Satu alat tambah telah menggantikan halaman DHCP dan mungkin menyimpan t
+ RLAN_60=Buka halaman DHCP alat tambah
+ RDEV_104=Satu alat tambah menyimpan alamat yang ditempah. Peranti yang ditempahnya dipaparkan di sini sebagai disematkan; sematkan dan nyahsemat peranti pada halaman alat tambah itu.
+ RDEVE_20=Alamat ini ditempah di luar senarai penghala sendiri (oleh alat tambah atau fail hos DHCP). Ubahnya di sana.
++RFWU_62=Ini ialah binaan ujian (alfa). Ia tidak mencari atau menawarkan kemas kini. Pasang binaan ujian seterusnya secara manual dari halaman Releases projek.
+diff --git a/release/src/router/www/NL.dict b/release/src/router/www/NL.dict
+index 2ba992488d..0de8e9fdae 100644
+--- a/release/src/router/www/NL.dict
++++ b/release/src/router/www/NL.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Een add-on heeft de DHCP-pagina vervangen en bewaart de handmatige toewi
+ RLAN_60=DHCP-pagina van de add-on openen
+ RDEV_104=Een add-on bewaart de gereserveerde adressen. Apparaten die de add-on heeft gereserveerd, staan hier als vastgezet; zet apparaten vast en maak ze los op de pagina van de add-on.
+ RDEVE_20=Dit adres is gereserveerd buiten de eigen lijst van de router (door een add-on of een DHCP-hostbestand). Wijzig het daar.
++RFWU_62=Dit is een testbuild (alfa). Deze zoekt niet naar updates en biedt er geen aan. Installeer de volgende testbuild handmatig vanaf de Releases-pagina van het project.
+diff --git a/release/src/router/www/NO.dict b/release/src/router/www/NO.dict
+index 59bec26725..ba88768620 100644
+--- a/release/src/router/www/NO.dict
++++ b/release/src/router/www/NO.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Et tillegg har erstattet DHCP-siden og kan lagre de manuelle tildelingen
+ RLAN_60=Åpne tilleggets DHCP-side
+ RDEV_104=Et tillegg lagrer de reserverte adressene. Enheter det har reservert, vises som festet her; fest og løsne enheter på tilleggets side.
+ RDEVE_20=Denne adressen er reservert utenfor ruterens egen liste (av et tillegg eller en DHCP-vertsfil). Endre den der.
++RFWU_62=Dette er en testversjon (alfa). Den søker ikke etter og tilbyr ikke oppdateringer. Installer neste testversjon manuelt fra prosjektets Releases-side.
+diff --git a/release/src/router/www/PL.dict b/release/src/router/www/PL.dict
+index d4cbfff311..a5ddd62374 100644
+--- a/release/src/router/www/PL.dict
++++ b/release/src/router/www/PL.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Dodatek zastąpił stronę DHCP i może przechowywać ręczne przypisani
+ RLAN_60=Otwórz stronę DHCP dodatku
+ RDEV_104=Zarezerwowane adresy przechowuje dodatek. Urządzenia, które zarezerwował, są tu pokazywane jako przypięte; przypinaj i odpinaj urządzenia na stronie dodatku.
+ RDEVE_20=Ten adres jest zarezerwowany poza własną listą routera (przez dodatek lub plik hostów DHCP). Zmień go tam.
++RFWU_62=To jest wersja testowa (alfa). Nie wyszukuje ani nie proponuje aktualizacji. Następną wersję testową zainstaluj ręcznie ze strony Releases projektu.
+diff --git a/release/src/router/www/RO.dict b/release/src/router/www/RO.dict
+index 23d25996b2..d66f672d42 100644
+--- a/release/src/router/www/RO.dict
++++ b/release/src/router/www/RO.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Un supliment a înlocuit pagina DHCP și poate păstra atribuirile manua
+ RLAN_60=Deschide pagina DHCP a suplimentului
+ RDEV_104=Un supliment păstrează adresele rezervate. Dispozitivele pe care le-a rezervat apar aici ca fixate; fixați și anulați fixarea dispozitivelor pe pagina suplimentului.
+ RDEVE_20=Această adresă este rezervată în afara listei proprii a routerului (de un supliment sau de un fișier de gazde DHCP). Modificați-o acolo.
++RFWU_62=Aceasta este o versiune de test (alfa). Nu caută și nu oferă actualizări. Instalați manual următoarea versiune de test din pagina Releases a proiectului.
+diff --git a/release/src/router/www/RU.dict b/release/src/router/www/RU.dict
+index 52b93bb424..131af7c77f 100644
+--- a/release/src/router/www/RU.dict
++++ b/release/src/router/www/RU.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Дополнение заменило страницу DHCP и може
+ RLAN_60=Открыть страницу DHCP дополнения
+ RDEV_104=Зарезервированные адреса хранит дополнение. Устройства, которые оно зарезервировало, показаны здесь как закреплённые; закрепляйте и открепляйте устройства на странице дополнения.
+ RDEVE_20=Этот адрес зарезервирован вне собственного списка маршрутизатора (дополнением или файлом хостов DHCP). Измените его там.
++RFWU_62=Это тестовая сборка (альфа). Она не ищет и не предлагает обновления. Следующую тестовую сборку установите вручную со страницы Releases проекта.
+diff --git a/release/src/router/www/Reaper_Firmware.asp b/release/src/router/www/Reaper_Firmware.asp
+index 7ae60fec67..850f3309a1 100644
+--- a/release/src/router/www/Reaper_Firmware.asp
++++ b/release/src/router/www/Reaper_Firmware.asp
+@@ -211,6 +211,9 @@ var BETA_EN = <% nvram_get_js("reaper_fwbeta"); %>;
+ /* the noMCP build stamps "_noMCP" into EXTENDNO (same signal the backend
+    scripts read from the filesystem) - no extra probe needed */
+ var IS_MCP = EXTENDNO.indexOf('_noMCP') < 0;
++/* 2026-11-14: a test build (_ALPHA, published from the Dev-Uni branch) never looks for or offers another image -
++   reaper_webs_update.sh ends before it fetches anything and reports webs_state_channel=alpha */
++var IS_ALPHA = /_ALPHA(_|$)/.test(EXTENDNO);
+ var busy = 0;
+ 
+ /* ---- mesh nodes -------------------------------------------------------- *
+@@ -338,7 +341,7 @@ function prettyVer(s){
+ function verKey(s){
+   var m = String(s||'').match(/Reaper_v([0-9][0-9a-z.\-]*)/);
+   if(!m) return '';
+-  return m[1] + (/_BETA(_|$)/.test(String(s)) ? '-beta' : '');
++  return m[1] + (/_BETA(_|$)/.test(String(s)) ? '-beta' : (/_ALPHA(_|$)/.test(String(s)) ? '-alpha' : ''));
+ }
+ 
+ /* ONE-SHOT completion guard. A failed XMLHttpRequest fires readystatechange
+@@ -433,7 +436,7 @@ function checkDone(r){
+     return;
+   }
+   if(FW.flag === '1'){ showAvail(); }
+-  else setStat('chkStat', esc(`<#RFWU_5#>`), 'ok');
++  else setStat('chkStat', esc((IS_ALPHA || FW.chan === 'alpha') ? `<#RFWU_62#>` : `<#RFWU_5#>`), 'ok');
+ }
+ 
+ /* v2.7.3: explicit override for a signature-refused manifest. Deliberately
+@@ -867,6 +870,10 @@ function boot(){
+   showLastRefusal();
+   $id('rvVariant').innerHTML = IS_MCP ? `<#Reaper_c_ai_advisor#> <span class="badge">MCP</span>` : `<#RFWU_48#> <span class="badge">noMCP</span>`;
+   $id('rvVer').textContent = prettyVer(EXTENDNO);
++  if(IS_ALPHA){
++    $id('rvVer').innerHTML = esc(prettyVer(EXTENDNO)) + ' <span class="badge">ALPHA</span>';
++    setStat('chkStat', esc(`<#RFWU_62#>`), 'ok');
++  }
+   $id('rvBase').textContent = FIRMVER + '.' + BUILDNO;
+   loadNodes();
+   $id('schedChk').checked = (CHK_EN === '1');
+diff --git a/release/src/router/www/SL.dict b/release/src/router/www/SL.dict
+index c38cecac4c..752e402c51 100644
+--- a/release/src/router/www/SL.dict
++++ b/release/src/router/www/SL.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Dodatek je zamenjal stran DHCP in lahko ročne dodelitve hrani v svojih
+ RLAN_60=Odpri stran DHCP dodatka
+ RDEV_104=Rezervirane naslove hrani dodatek. Naprave, ki jih je rezerviral, so tukaj prikazane kot pripete; naprave pripenjajte in odpenjajte na strani dodatka.
+ RDEVE_20=Ta naslov je rezerviran zunaj lastnega seznama usmerjevalnika (z dodatkom ali datoteko gostiteljev DHCP). Spremenite ga tam.
++RFWU_62=To je preizkusna različica (alfa). Ne išče in ne ponuja posodobitev. Naslednjo preizkusno različico namestite ročno s strani Releases projekta.
+diff --git a/release/src/router/www/SV.dict b/release/src/router/www/SV.dict
+index cb8822783f..36c1294be5 100644
+--- a/release/src/router/www/SV.dict
++++ b/release/src/router/www/SV.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Ett tillägg har ersatt DHCP-sidan och kan spara de manuella tilldelning
+ RLAN_60=Öppna tilläggets DHCP-sida
+ RDEV_104=Ett tillägg sparar de reserverade adresserna. Enheter som det har reserverat visas som fästa här; fäst och lossa enheter på tilläggets sida.
+ RDEVE_20=Den här adressen är reserverad utanför routerns egen lista (av ett tillägg eller en DHCP-värdfil). Ändra den där.
++RFWU_62=Detta är en testversion (alfa). Den söker inte efter och erbjuder inte uppdateringar. Installera nästa testversion för hand från projektets Releases-sida.
+diff --git a/release/src/router/www/TH.dict b/release/src/router/www/TH.dict
+index 69a782b8e9..bc596af2ec 100644
+--- a/release/src/router/www/TH.dict
++++ b/release/src/router/www/TH.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=ส่วนเสริมได้แทนที่หน้า DHCP
+ RLAN_60=เปิดหน้า DHCP ของส่วนเสริม
+ RDEV_104=ส่วนเสริมเป็นผู้เก็บที่อยู่ที่จองไว้ อุปกรณ์ที่ส่วนเสริมจองไว้จะแสดงที่นี่ว่าปักหมุดแล้ว โปรดปักหมุดและเลิกปักหมุดอุปกรณ์ในหน้าของส่วนเสริม
+ RDEVE_20=ที่อยู่นี้ถูกจองไว้นอกรายการของเราเตอร์เอง (โดยส่วนเสริมหรือไฟล์โฮสต์ DHCP) โปรดแก้ไขที่นั่น
++RFWU_62=นี่คือรุ่นทดสอบ (อัลฟา) ซึ่งจะไม่ตรวจหาหรือเสนอการอัปเดต โปรดติดตั้งรุ่นทดสอบถัดไปด้วยตนเองจากหน้า Releases ของโครงการ
+diff --git a/release/src/router/www/TR.dict b/release/src/router/www/TR.dict
+index 4a7cb40c4d..7bb561b231 100644
+--- a/release/src/router/www/TR.dict
++++ b/release/src/router/www/TR.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Bir eklenti DHCP sayfasının yerini aldı ve elle yapılan atamaları k
+ RLAN_60=Eklentinin DHCP sayfasını aç
+ RDEV_104=Rezerve edilen adresleri bir eklenti tutuyor. Eklentinin rezerve ettiği cihazlar burada sabitlenmiş olarak görünür; cihazları eklentinin sayfasında sabitleyin ve sabitlemeyi kaldırın.
+ RDEVE_20=Bu adres, yönlendiricinin kendi listesinin dışında rezerve edilmiş (bir eklenti veya bir DHCP ana bilgisayar dosyası tarafından). Orada değiştirin.
++RFWU_62=Bu bir test sürümüdür (alfa). Güncelleme aramaz ve sunmaz. Sonraki test sürümünü projenin Releases sayfasından elle yükleyin.
+diff --git a/release/src/router/www/TW.dict b/release/src/router/www/TW.dict
+index d49f322af2..467038f52b 100644
+--- a/release/src/router/www/TW.dict
++++ b/release/src/router/www/TW.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=某個附加元件取代了 DHCP 頁面，並可能將手動指定儲存
+ RLAN_60=開啟附加元件的 DHCP 頁面
+ RDEV_104=某個附加元件保存著保留的位址。它保留的裝置在此顯示為已固定；請在該附加元件的頁面上固定或取消固定裝置。
+ RDEVE_20=此位址是在路由器本身的清單之外保留的（由附加元件或 DHCP 主機檔案）。請在那裡修改。
++RFWU_62=這是測試版本（alpha）。它不會檢查或提供更新。請從專案的 Releases 頁面手動安裝下一個測試版本。
+diff --git a/release/src/router/www/UK.dict b/release/src/router/www/UK.dict
+index c3343be03c..ae5d4e6527 100644
+--- a/release/src/router/www/UK.dict
++++ b/release/src/router/www/UK.dict
+@@ -9398,3 +9398,4 @@ RLAN_59=Доповнення замінило сторінку DHCP і може
+ RLAN_60=Відкрити сторінку DHCP доповнення
+ RDEV_104=Зарезервовані адреси зберігає доповнення. Пристрої, які воно зарезервувало, показано тут як закріплені; закріплюйте та відкріплюйте пристрої на сторінці доповнення.
+ RDEVE_20=Цю адресу зарезервовано поза власним списком маршрутизатора (доповненням або файлом хостів DHCP). Змініть її там.
++RFWU_62=Це тестова збірка (альфа). Вона не шукає і не пропонує оновлення. Наступну тестову збірку встановіть вручну зі сторінки Releases проєкту.
+-- 
+2.25.1
+

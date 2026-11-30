@@ -1,0 +1,152 @@
+From bb043d7e649878b281facff0202791761367209d Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Mon, 30 Nov 2026 13:06:40 -0500
+Subject: [PATCH] Reaper UI: the add-on DHCP page applies again; Devices shows
+ add-on reservations
+
+Field report on v3.8.7 (YazDHCP): changes on the add-on's DHCP page did
+not apply.
+
+- REAPER-ADDON-HELPER: the add-on's page is a copy of the stock DHCP
+  page and calls AiMesh_confirm_msg() from require/modules/amesh.js on
+  Apply. The native-UI cutover had stopped shipping that file, so the
+  call failed before anything was sent. www/Makefile ships it again, and
+  images/arrow-down.gif (the page's device picker arrow); the eight
+  AiMesh_confirm_msg* keys it names leave tools/reaper_dict_prune.txt.
+- Devices (REAPER-RESV-EXT): a reservation kept outside the router's own
+  list shows pinned with Unpin greyed out and the reason; while an
+  add-on's DHCP page is mounted Pin IP is greyed out too and a note
+  above the table links to that page. The attention list never offers to
+  remove an outside record.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/tools/reaper_dict_prune.txt | 10 ++--------
+ release/src/router/www/Makefile                |  6 ++++--
+ release/src/router/www/Reaper_Devices.asp      | 16 +++++++++++-----
+ 3 files changed, 17 insertions(+), 15 deletions(-)
+
+diff --git a/release/src/router/tools/reaper_dict_prune.txt b/release/src/router/tools/reaper_dict_prune.txt
+index 915c07e1bc..314d2793c1 100644
+--- a/release/src/router/tools/reaper_dict_prune.txt
++++ b/release/src/router/tools/reaper_dict_prune.txt
+@@ -6,6 +6,8 @@
+ # RTCONFIG_REVERTFW=y and ships get_release_note_revertfw.asp) - 176 keys, about 430 KB over the 25 packs. A key goes
+ # back on a page = take it off this list (the install fails while a staged page still names a listed key).
+ # Checked by build-scripts/tests/test_dict_prune.py.
++# REAPER-ADDON-HELPER (2026-11-30): eight AiMesh_confirm_msg* keys are off the list again - require/modules/amesh.js
++# ships again (an add-on page calls it) and names them.
+ AP_Remote_IP
+ AP_fail_get_IPaddr
+ AiDiskWizard
+@@ -50,14 +52,6 @@ AiMesh_Topology_OptimNode
+ AiMesh_Topology_PowerLine_Great
+ AiMesh_Topology_PowerLine_Weak
+ AiMesh_confirm_msg10
+-AiMesh_confirm_msg6
+-AiMesh_confirm_msg7
+-AiMesh_confirm_msg8
+-AiMesh_confirm_msg9
+-AiMesh_confirm_msg_ChangeKey
+-AiMesh_confirm_msg_ChangeSSID
+-AiMesh_confirm_msg_ChangeSSIDnKey
+-AiMesh_confirm_msg_CountryCode
+ AiMesh_info_waiting
+ AiProtection_title_Radar_desc2
+ Block
+diff --git a/release/src/router/www/Makefile b/release/src/router/www/Makefile
+index 69887c8562..d25555f045 100644
+--- a/release/src/router/www/Makefile
++++ b/release/src/router/www/Makefile
+@@ -1790,7 +1790,7 @@ endif
+ 	rm -f $(INSTALLDIR)/www/images/Tree/join.gif
+ 	rm -f $(INSTALLDIR)/www/images/Tree/vert_line_n00.gif
+ 	rm -f $(INSTALLDIR)/www/images/Tree/vert_line_n10.gif
+-	rm -f $(INSTALLDIR)/www/images/arrow-down.gif
++# REAPER-ADDON-HELPER (2026-11-30): images/arrow-down.gif stays - the client picker arrow of the same add-on page
+ 	rm -f $(INSTALLDIR)/www/images/arrow-left.png
+ 	rm -f $(INSTALLDIR)/www/images/arrow-right.png
+ 	rm -f $(INSTALLDIR)/www/images/arrow-top.gif
+@@ -1864,7 +1864,9 @@ endif
+ # sees them) and the shell adds it to a framed one that lacks it.
+ 	rm -f $(INSTALLDIR)/www/remote.asp
+ 	rm -f $(INSTALLDIR)/www/remote.js
+-	rm -f $(INSTALLDIR)/www/require/modules/amesh.js
++# REAPER-ADDON-HELPER (2026-11-30, field v3.8.7: YazDHCP): require/modules/amesh.js ships again. An add-on page made
++# from a stock page (the DHCP page YazDHCP mounts) loads it and calls AiMesh_confirm_msg() on Apply; without the
++# file the call threw and nothing was sent. The keys it names are off tools/reaper_dict_prune.txt.
+ 	rm -f $(INSTALLDIR)/www/require/modules/mapApi.js
+ 	rm -f $(INSTALLDIR)/www/switch_AiDisk_app.asp
+ 	rm -f $(INSTALLDIR)/www/update_applist.asp
+diff --git a/release/src/router/www/Reaper_Devices.asp b/release/src/router/www/Reaper_Devices.asp
+index 36c9995c2e..6e4d1b9b96 100644
+--- a/release/src/router/www/Reaper_Devices.asp
++++ b/release/src/router/www/Reaper_Devices.asp
+@@ -75,6 +75,8 @@ td.ip{white-space:normal}
+ .card>h2{font-size:14px;text-transform:uppercase;letter-spacing:.1em;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line-soft)}
+ .card.hot{border-color:rgba(var(--cb-warn-rgb,217,164,65),.4)}
+ .card.hot>h2{color:var(--amber);border-bottom-color:rgba(var(--cb-warn-rgb,217,164,65),.25)}
++.resvext{margin:0 0 12px;padding:9px 12px;border:1px solid rgba(var(--cb-warn-rgb,217,164,65),.4);border-radius:8px;color:var(--bone-dim);font-size:12.5px;line-height:1.5}
++.resvext a{color:var(--amber)}
+ .issue{display:flex;align-items:center;gap:14px;padding:10px 4px;border-bottom:1px solid var(--line-soft);flex-wrap:wrap}
+ .issue:last-child{border-bottom:none}
+ .issue .itx{flex:1 1 320px;min-width:0}
+@@ -205,6 +207,7 @@ select.acc{background:var(--panel-2);border:1px solid var(--line-soft);border-ra
+ <div class="card tbl" id="tblcard">
+   <h2><#RDEV_19#></h2>
+   <div class="tblbar" id="chips"></div>
++  <div class="resvext" id="resvext" style="display:none"><#RDEV_104#> <a href="/reaper_shell.asp#Advanced_DHCP_Content.asp" target="_top"><#RLAN_60#></a></div>
+   <div class="tblwrap">
+     <table>
+       <thead><tr>
+@@ -243,7 +246,7 @@ var DERR = {
+   RDEVE_1:`<#RDEVE_1#>`, RDEVE_2:`<#RDEVE_2#>`, RDEVE_3:`<#RDEVE_3#>`, RDEVE_4:`<#RDEVE_4#>`,
+   RDEVE_5:`<#RDEVE_5#>`, RDEVE_6:`<#RDEVE_6#>`, RDEVE_7:`<#RDEVE_7#>`, RDEVE_8:`<#RDEVE_8#>`,
+   RDEVE_9:`<#RDEVE_9#>`, RDEVE_10:`<#RDEVE_10#>`, RDEVE_11:`<#RDEVE_11#>`, RDEVE_12:`<#RDEVE_12#>`,
+-  RDEVE_13:`<#RDEVE_13#>`, RDEVE_14:`<#RDEVE_14#>`, RDEVE_15:`<#RDEVE_15#>`, RDEVE_19:`<#RDEVE_19#>`,
++  RDEVE_13:`<#RDEVE_13#>`, RDEVE_14:`<#RDEVE_14#>`, RDEVE_15:`<#RDEVE_15#>`, RDEVE_19:`<#RDEVE_19#>`, RDEVE_20:`<#RDEVE_20#>`,
+   RDIC_13:`<#RDIC_13#>`, RDIC_14:`<#RDIC_14#>`, RDIC_15:`<#RDIC_15#>`, RDIC_16:`<#RDIC_16#>`, RDIC_17:`<#RDIC_17#>`, RDIC_18:`<#RDIC_18#>`
+ };
+ function errText(j){ return (j && j.ek && DERR[j.ek]) || (j && j.error) || `<#RDEV_92#>`; }
+@@ -503,6 +506,8 @@ function loadAll(poll){
+ 
+ function render(){
+   var el, pm = poolMath();
++  /* REAPER-RESV-EXT (2026-11-30): an add-on's DHCP page is mounted - it keeps the reservations, they are changed there */
++  document.getElementById('resvext').style.display = D.resv_addon ? '' : 'none';
+   var pg = document.getElementById('g_pool');
+   var warn = pm.free <= Math.max(3, Math.round(pm.size*0.1));
+   var crit = pm.free === 0 && pm.size > 0;
+@@ -586,7 +591,7 @@ function render(){
+ 
+ function buildIssues(){
+   var out = [], pm = poolMath();
+-  var orphans = D.devices.filter(function(d){ return d.orphan; });
++  var orphans = D.devices.filter(function(d){ return d.orphan && !d.resv_ext; });   /* REAPER-RESV-EXT: an outside record is not removed from here */
+   if(orphans.length){
+     out.push({ sev:'crit',
+       html: '<b>' + orphans.length + '</b> ' + esc(T('RDEV_48')),
+@@ -599,7 +604,7 @@ function buildIssues(){
+       seenDup[d.resv_ip] = 1;
+       out.push({ sev:'crit',
+         html: esc(T('RDEV_50')) + ' <span class="mono">' + esc(d.resv_ip) + '</span>',
+-        actions: [{id:'unpin_dup', label:T('RDEV_49')}], macs: D.devices.filter(function(x){return x.resv_ip===d.resv_ip;}).map(function(x){return x.mac;}) });
++        actions: [{id:'unpin_dup', label:T('RDEV_49')}], macs: D.devices.filter(function(x){return x.resv_ip===d.resv_ip && !x.resv_ext;}).map(function(x){return x.mac;}) });
+     }
+   });
+   var noleases = D.devices.filter(function(d){ return d.nolease && !d.mlo_link; });
+@@ -710,8 +715,9 @@ function renderRows(){
+       '<td class="lastseen">' + (d.online ? '<span style="color:var(--jade)">' + esc(T('RDEV_29')) + '</span>' : (d.last ? ago(now - d.last) : '&mdash;')) + '</td>' +
+       '<td><a class="tlink" href="#reaper_shell.asp" data-traf="' + esc(d.mac) + '">' + fmtBytes(traf) + '</a></td>' +
+       '<td>' + (d.resv
+-          ? '<button class="btng btnsm" data-unpin="' + i + '">' + esc(T('RDEV_35')) + '</button>'
+-          : (d.ip ? '<button class="btng btnsm"' + (D.store.used/D.store.cap > .95 ? ' disabled title="' + esc(T('RDEV_13')) + '"' : '') + ' data-pin="' + i + '">' + esc(T('RDEV_34')) + '</button>' : '')) +
++          ? (d.resv_ext ? '<button class="btng btnsm" disabled title="' + esc(DERR.RDEVE_20) + '">' + esc(T('RDEV_35')) + '</button>'
++                       : '<button class="btng btnsm" data-unpin="' + i + '">' + esc(T('RDEV_35')) + '</button>')
++          : (d.ip ? '<button class="btng btnsm"' + (D.resv_addon ? ' disabled title="' + esc(DERR.RDEVE_20) + '"' : (D.store.used/D.store.cap > .95 ? ' disabled title="' + esc(T('RDEV_13')) + '"' : '')) + ' data-pin="' + i + '">' + esc(T('RDEV_34')) + '</button>' : '')) +
+         (d.resv6 ? ' <button class="btng btnsm" data-unpin6="' + i + '">' + esc(T('RDEV_101')) + '</button>'
+                  : (d.ip6 ? ' <button class="btng btnsm" data-pin6="' + i + '">' + esc(T('RDEV_99')) + '</button>' : '')) +
+       '</td></tr>';
+-- 
+2.25.1
+

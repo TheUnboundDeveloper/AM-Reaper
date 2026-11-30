@@ -1,6 +1,6 @@
 # RT-BE Series "Reaper" — Backlog
 
-> **Doc status:** current as of **v3.8.7** · 2026-11-29 <!--@stamp-->
+> **Doc status:** current as of **v3.8.8** · 2026-11-30 <!--@stamp-->
 
 What is left to do, one line per item, grouped by area. Status where known: **[owed]** (must be done), **[blocked]** (external cause), **[shelved]** / **[deferred]** (deliberately set aside),
 **[watch]** (not a defect today; a guard to keep), **[needs data]** (waiting on a capture or report).
@@ -76,6 +76,7 @@ private review report and the finding ID in it; review reports are never publish
 
 ## UI / UX polish
 
+- **[P3] Network page: the guest device picker lists only the router's own DHCP reservations, not ones an add-on keeps** **[not started]** ↳ notes: `field-feedback-v387-2026-11-30.md`
 - **[P3] Reaper pages: the polishing redesign and formatting pass** **[not started]** ↳ notes: `loading-overlay-redesign.md`
 
 ---

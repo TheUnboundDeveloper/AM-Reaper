@@ -1,6 +1,6 @@
 # RT-BE Series "Reaper" — Changelog
 
-> **Doc status:** current as of **v3.8.7** · 2026-11-29 <!--@stamp-->
+> **Doc status:** current as of **v3.8.8** · 2026-11-30 <!--@stamp-->
 
 High-level history of the Reaper build. One entry per version, big changes only —
 the exhaustive security detail is in [`REAPER-FIXES.md`](REAPER-FIXES.md) and the
@@ -48,6 +48,23 @@ node, not only on the primary router.
 > design; compare `--exported` instead.
 
 ---
+
+## v3.8.8 — YazDHCP: its DHCP page saves again; reservations it keeps show on the Devices page
+
+Everything in v3.8.7 is included. Both lines carry the same changes: RT-BE96U, RT-BE86U, RT-BE88U and GT-BE98 Pro on
+3006.102.10; GT-BE98, GT-BE19000, BQ16 and BQ16 Pro on 3006.102.8.
+
+- **Add-ons that replace the DHCP page (YazDHCP): changes are saved again.** The add-on's page is a copy of the stock
+  DHCP page and asks a stock AiMesh prompt script before it saves. Reaper had stopped shipping that script, so pressing
+  *Apply* stopped before anything was sent. The script and the arrow image of the page's device picker are back.
+- **Reservations kept by an add-on show on the Devices page.** YazDHCP moves the manual assignments out of the
+  router's own list into its own file for the DHCP server, so every device read as not pinned. Reaper now also reads
+  the reservation files the DHCP server is given: such a device shows as pinned, keeps the name given with its
+  reservation, and can still be one of the devices a guest network is allowed to reach (Wallguard rules that name it
+  find it too). These reservations are changed where they are kept: their *Unpin* button is greyed out, and while an
+  add-on's DHCP page is in place *Pin IP* is greyed out as well, with a note above the table that links to the add-on's
+  page.
+- **Guide:** sections 4.8.2 (pinning an address) and 9.6 (add-on pages) are updated.
 
 ## v3.8.7 — Security fixes from Asuswrt-Merlin 3006.102.10 beta1; DDNS waits for the clock; add-on DHCP pages work
 

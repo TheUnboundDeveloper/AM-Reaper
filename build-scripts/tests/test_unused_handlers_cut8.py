@@ -222,6 +222,10 @@ for dst, reals in model:
             hits.append("%s names %s" % (dst, m.group(1)))
         for m in hook_rx.finditer(t):
             hits.append("%s calls %s" % (dst, m.group(1)))
+# REAPER-ADDON-HELPER (2026-11-30): require/modules/amesh.js ships again - an add-on's DHCP page calls it on Apply. Its
+# initial_amesh_obj() only REMOVES a <link> to /device-map/amesh.css from the page it runs in; it never asks for the file.
+KNOWN = {"require/modules/amesh.js names amesh.css"}
+hits = [h for h in hits if h not in KNOWN]
 check("no shipped web file names a removed address or calls a removed hook", not hits, sorted(set(hits))[:10])
 
 if FAILS:

@@ -1,10 +1,10 @@
 # "Reaper" — Release Notes
 
-> **Doc status:** current as of **v3.8.7** · 2026-11-29 <!--@stamp-->
+> **Doc status:** current as of **v3.8.8** · 2026-11-30 <!--@stamp-->
 
 | | |
 |---|---|
-| **Current rung** | **v3.8.7** <!--@treever--> — `3006.102.8_Reaper_v3.8.7`. **Security fixes from Asuswrt-Merlin 3006.102.10 beta1 (kernel CVE-2026-99288, Tor 0.4.9.17, OpenVPN 2.7.9 fixes, CA bundle, UPnP page escaping); no crash with two IPv6 DNS servers set by hand; no web interface stall in Chrome on the self-signed certificate; VPN Director rules kept when one load-balanced WAN goes down; SSH settings restored from a settings file; DDNS waits for the clock; an add-on's DHCP page (YazDHCP) has its place, an Add-ons entry and a notice on the LAN page; Traffic colours and section headings.** Everything in v3.8.6 is included. See [`CHANGELOG.md`](CHANGELOG.md#v387--security-fixes-from-asuswrt-merlin-300610210-beta1-ddns-waits-for-the-clock-add-on-dhcp-pages-work). |
+| **Current rung** | **v3.8.8** <!--@treever--> — `3006.102.8_Reaper_v3.8.8`. **Add-ons that replace the DHCP page (YazDHCP) save their changes again (a stock AiMesh prompt script the page asks before saving is shipped again); reservations an add-on keeps in its own file now show as pinned on the Devices page, keep their names and still count for a guest network's allowed devices, and are changed on the add-on's page.** Everything in v3.8.7 is included. See [`CHANGELOG.md`](CHANGELOG.md#v388--yazdhcp-its-dhcp-page-saves-again-reservations-it-keeps-show-on-the-devices-page). |
 | **Newest published** | **v3.1.0** <!--@pubver--> (2026-09-08 <!--@pubdate-->), on all five main models, both variants each — the newest **release** image, and what "current version" means in [`../README.md`](../README.md). It is the manifest the router's own update check reads ([`releases/latest.json`](../releases/latest.json)). Newer rungs also appear on the Releases page as **pre-releases**, marked `_BETA` in the filename and on the router's dashboard; the router's own update check offers those only when its beta channel is switched on. |
 | **Base** | Asuswrt-Merlin 3006.102.8 (upstream Asuswrt-Merlin/asuswrt-merlin.ng) |
 | **Models** | ASUS **RT-BE96U** (primary) + **RT-BE86U**, **RT-BE88U**, **GT-BE98**, **GT-BE98 Pro** siblings (WiFi 7, Broadcom BCM4916), from v3.1.4 the **GT-BE19000** from v3.3.2 the **ZenWiFi BQ16** (BE25000, quad-band) and from v3.3.4 the **ZenWiFi BQ16 Pro** (BE30000, quad-band), all of which build and pass verification and publish as prereleases. |

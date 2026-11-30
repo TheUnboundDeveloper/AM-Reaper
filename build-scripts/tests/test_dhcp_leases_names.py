@@ -132,6 +132,7 @@ if CC:
 static const char *nv_cust = "<Kids-PC>70:85:C2:00:53:01>0>0><Security-Relay>0C:83:CC:00:53:02>0>0>";
 static const char *nv_resv = "<0C:83:CC:00:53:02>192.168.50.215>>Security-Relay<64:52:99:00:53:03>192.168.50.23>>Garage-Door";
 static const char *nvram_safe_get(const char *k){ return !strcmp(k,"custom_clientlist") ? nv_cust : !strcmp(k,"dhcp_staticlist") ? nv_resv : ""; }
+static const char *reaper_resv_ext(void){ return "<FC:FF:FD:00:53:04>192.168.50.25>>Addon-Cam"; }
 static int reaper_dhcpname_get(const char *mac, char *out, size_t n){ if(!strcasecmp(mac,"00:00:5e:00:53:27")){ snprintf(out,n,"Den-PC"); return 1;} out[0]=0; return 0; }
 ''')
         results = {}
@@ -148,6 +149,7 @@ int main(int argc, char **argv){
  (void)argc; show("70:85:c2:00:53:01","DESKTOP-EXAMPL1"); show("70:85:c2:00:53:01",""); show("0c:83:cc:00:53:02","Security-Relay");
  show("00:00:5e:00:53:27","Den-PC"); show("02:00:5e:00:53:6f","*"); show("02:00:5e:00:53:6f","iPhone"); show("fc:ff:fd:00:53:04","");
  show("64:52:99:00:53:03","Garage-Door");
+ show("fc:ff:fd:00:53:04","Addon-Cam");
  FILE *f=fopen(argv[1],"r"); static char buf[2000000]; size_t n=fread(buf,1,sizeof buf-1,f); buf[n]=0; fclose(f);
  int keys=0, ok=0, bad=0; char *p=buf;
  while((p=strchr(p,'"'))){ if(p[7]=='"'&&p[8]==':'&&p[9]=='"'&&(p==buf||p[-1]=='{'||p[-1]==','||p[-1]==10)){ char k[7]; memcpy(k,p+1,6); k[6]=0; int hx=1; for(int i=0;i<6;i++) if(!isxdigit((unsigned char)k[i])) hx=0;
@@ -178,6 +180,8 @@ int main(int argc, char **argv){
             check("a real MAC the table does not list: no maker invented", out[6] == "||", out[6])
             check("a reservation's name is its DNS name, never a Name (owner: one master Name list) nor its Hostname",
                   out[7].startswith("|The Chamberlain Group") and out[7].split("|")[2].startswith("The Chamberlain Group"), out[7])
+            check("the same for a reservation dnsmasq has from a host file (an add-on, REAPER-RESV-EXT)",
+                  len(out) > 9 and out[8] == "||", out[8:9])
     finally:
         shutil.rmtree(w, ignore_errors=True)
 

@@ -336,7 +336,10 @@ int main(int argc, char **argv) { rfw_cfg_t c; static char keep[8192]; memset(&c
     if mg:
         c3 = os.path.join(td, "g.c"); g3 = os.path.join(td, "g")
         with open(c3, "w") as fh:
+            # review 2026-11-30 C-1 (2026-12-01): the node-MAC log rule takes its target from reaper_fwlog.h (rfl_sh_rule);
+            # its collector path points at a folder that never exists here, so the script takes the limited-LOG branch
             fh.write('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <net/if.h>\n'
+                     '#define RFL_DIR "%s"\n#include "reaper_fwlog.h"\n' % os.path.join(td, "no-fwlog") +
                      '#define REAPER_AIMESH_SET "reaper_aimesh"\n#define REAPER_HOOK_IN "REAPER_HOOK"\n#define REAPER_HOOK_FWD "REAPER_HOOK_F"\n'
                      + mg.group(1) + r'''
 int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = { "eth0", "ppp0" }; int s = atoi(argv[1]);
@@ -348,7 +351,8 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
 	       if (s == 4) { strcpy(g[0].devlan, "br0"); strcpy(g[0].dev4[0], "192.168.50.10"); g[0].ndev = 1; } }
 	rg_write(stdout, g, s == 5 ? 0 : 1, wan4, 1, "eth0", "HOOK_RUN\n"); return 0; }
 ''')
-        r = subprocess.run([CC, "-Wall", "-Wno-unused-function", "-o", g3, c3], capture_output=True, text=True)
+        r = subprocess.run([CC, "-Wall", "-Wno-unused-function", "-iquote", os.path.join(SRC, "shared"), "-o", g3, c3],
+                           capture_output=True, text=True)
         check("guest isolation: the pure block compiles on the host", r.returncode == 0, r.stderr[:1200])
         if r.returncode == 0:
             b = os.path.join(td, "bin3"); state = os.path.join(td, "state"); os.mkdir(state)
@@ -383,8 +387,23 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
             def wipe():
                 for n in os.listdir(state): os.unlink(os.path.join(state, n))
             t1 = gen(1); t2 = gen(2); t3 = gen(3)
-            f4 = [l[len("R iptables "):] for l in t1.splitlines() if l.startswith("R iptables -A ")]
-            f6 = [l[len("R ip6tables "):] for l in t1.splitlines() if l.startswith("R ip6tables -A ")]
+            def eff(t, tool):
+                """the -A rules the script hands R, in order: plain `R <tool> -A` lines, and of a log line
+                (`if [ "$(cat <collector path>)" = nflog ]; then R ...; else R ...; fi`, rfl_sh_rule) the LOG branch the
+                harness takes - as the shell passes it on, quotes gone"""
+                out = []
+                for l in t.splitlines():
+                    if l.startswith("R %s -A " % tool):
+                        out.append(l[len("R %s " % tool):])
+                    elif l.startswith('if [ "$(cat ') and (" R %s -A " % tool) in l:
+                        m_ = re.search(r"; else R %s (-A [^;]+); fi$" % tool, l)
+                        out.append(m_.group(1).replace('"', "") if m_ else "?unparsed " + l)
+                return out
+            f4, f6 = eff(t1, "iptables"), eff(t1, "ip6tables")
+            check("guest: the node-MAC log rules are in the expected commit (review 2026-11-30 C-1, LOG branch here)",
+                  len([x for x in f4 if "--log-prefix REAPER-GUEST-NODEMAC:" in x]) == 2
+                  and len([x for x in f6 if "--log-prefix REAPER-GUEST-NODEMAC:" in x]) == 2
+                  and not [x for x in f4 + f6 if x.startswith("?")], [x for x in f4 if "NODEMAC" in x])
             def payload(o, tool):
                 L = o.splitlines(); i = L.index(tool + "-restore --noflush"); pl = []
                 for l in L[i + 1:]:

@@ -52,6 +52,8 @@ int main(int argc, char **argv)
 		int i;
 		for (i = 5; i < argc && i - 5 < 8; i++) doms[i - 5] = argv[i];
 		printf("%%d\n", reaper_preauth_dns(atoi(argv[2]), atoi(argv[3]), argv[4], doms, 8));
+	} else if (argv[1][0] == 'g') {	/* g signed_in flags qdcount (REAPER-PREAUTH-ANYQ) */
+		printf("%%d\n", reaper_preauth_gate(atoi(argv[2]), (unsigned int)strtoul(argv[3], NULL, 0), (unsigned int)atoi(argv[4])));
 	} else {			/* q hexbytes */
 		unsigned char b[512]; size_t n = 0; const char *h = argv[2];
 		while (h[0] && h[1] && n < sizeof(b)) { b[n++] = (unsigned char)(hex(h[0]) << 4 | hex(h[1])); h += 2; }
@@ -80,7 +82,16 @@ try:
               and d(0, 1, "x.cdn.net", ".cdn.net") == "0")
         check("a name that only ends with the garden text (no dot boundary) is NOT the garden",
               d(0, 1, "notpay.example.com", "pay.example.com") == "1")
-        check("unreadable question or empty name -> forwarded", d(0, -1, "example.com") == "0" and d(0, 1, "") == "0")
+        # REAPER-PREAUTH-ANYQ (review 2026-11-30 D-2): before sign-in an unreadable question is dropped, never forwarded
+        check("unreadable question or empty name before sign-in -> dropped (3); signed in -> forwarded",
+              d(0, -1, "example.com") == "3" and d(0, 1, "") == "3" and d(1, -1, "example.com") == "0")
+        def g(signed, flags, qd):
+            return subprocess.run([exe, "g", str(signed), str(flags), str(qd)], capture_output=True, text=True).stdout.strip()
+        check("D-2 gate: not signed in, a standard query takes the local path whatever its flags (RD, RD+AD, none)",
+              g(0, 0x0100, 1) == "1" and g(0, 0x0120, 1) == "1" and g(0, 0x0000, 1) == "1")
+        check("D-2 gate: not signed in, another opcode (NOTIFY, UPDATE), a reply bit or no question -> dropped",
+              g(0, 0x2000, 1) == "-1" and g(0, 0x2800, 1) == "-1" and g(0, 0x8100, 1) == "-1" and g(0, 0x0100, 0) == "-1")
+        check("D-2 gate: signed in -> the stock test decides", g(1, 0x0120, 1) == "0" and g(1, 0x2000, 1) == "0")
         def qhex(name, qtype):
             b = b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0" + struct.pack(">HH", qtype, 1)
             return b.hex()
@@ -116,6 +127,13 @@ check("the answer is an outside address that goes through chilli's own redirect 
 check("a non-A question: question alone, ancount 0; an A answer keeps TTL 0",
       "if (!reaper_noans) {	/* reaper 2026-11-12" in fn and "answer_dns->ancount = htons(reaper_noans ? 0x0000 : 0x0001);" in fn
       and "\tquery[query_len++] = 0x00;\n\tquery[query_len++] = 0x00;\n\tquery[query_len++] = 0x00;\n\tquery[query_len++] = 0x00;\n\tquery[query_len++] = 0x00;\n\tquery[query_len++] = 0x04;" in fn)
+
+gi = fn.find("reaper_anyq = reaper_preauth_gate(conn->authstate == DHCP_AUTH_PASS, flags, qdcount);")
+check("D-2 wiring: the gate runs for every request but mDNS, drops what it refuses, and opens the local-answer block",
+      gi > 0 and "      if (reaper_anyq < 0)\n\treturn 0;" in fn and 0 < gi < fn.find("    if (isReq && (reaper_anyq > 0 || (")
+      and fn.find("    if (isReq && (reaper_anyq > 0 || (") < br and "\t&& !isMDNS\n" in fn)
+check("D-2 wiring: an unreadable question before sign-in (3) is dropped right after the stand-in decision",
+      "\tif (pre == 3)	/* REAPER-PREAUTH-ANYQ" in fn and fn.find("\tif (pre == 3)") > br)
 
 if fails:
     print("\n%d check(s) failed:" % len(fails))

@@ -1,0 +1,1803 @@
+From c00fbeae60683033b198bfb3170fc8358e051afb Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Wed, 2 Dec 2026 09:33:32 -0500
+Subject: [PATCH] Router: security review 2026-11-30 fixes, Time Machine name
+ check
+
+Guest networks and firewall:
+- REAPER-GUEST-NONODE (rc/reaper_guest.c): the reaper_aimesh source
+  RETURN is gone from REAPER_GUI / REAPER_GUF (a guest using a node's
+  MAC skipped isolation). rg_nodemac() puts a target-less counter and
+  a 1/min log rule (rfl_sh_rule, prefix REAPER-GUEST-NODEMAC:) before
+  every per-interface DROP, both chains, both families.
+- REAPER-GUEST-DNATPORTS (rc/reaper_guest.c): a DNAT'd connection to
+  the router is accepted for 53 / 5300 and, outside a portal, tcp 80
+  asked for on port 80 (--ctorigdstport); reaper_fwsim learns
+  --ctorigdstport.
+- REAPER-FW-CARRY (rc/firewall.c): reaper_fw_carry_restore() splices
+  the live Reaper chains into the interim and stock filter tables
+  before they load; a refused file falls back to the plain one.
+- REAPER-FW-NAT-REASSERT (rc/reaper_fw.c, services.c): after a nat
+  restore a detached process re-runs the live rules script under the
+  firewall lock when its nat hook is gone.
+- REAPER-FW-MAC6 (rc/reaper_fw.c): a MAC object resolves to the one
+  hash:mac set on both passes; the IPv6 rule is no longer dropped.
+- REAPER-WARDEN-WIDE (rc/rwarden.c): overlap filter (floor /8, /16 for
+  IPv6); a threat feed over 2^28 IPv4 addresses or 2^56 IPv6 /64s is
+  not loaded (last good stays); a set in use that is wide is emptied.
+- REAPER-RFLOGD-KERNEL (rflogd.c): netlink messages from nl_pid 0 only.
+- REAPER-PREAUTH-ANYQ (coovachilli dhcp.c): before sign-in any
+  standard query takes the stand-in path; no question, a reply or
+  another opcode is dropped.
+
+Web server:
+- REAPER-HTTPD-POOL (httpd.c): expiry on every pass, listeners always
+  polled, 24 connections per peer (IPv4 address or IPv6 /64); a full
+  pool closes the oldest of the biggest holder; log at most 1/min.
+- REAPER-RBK-RESTORE-PW (web.c): a full-backup restore checks the
+  admin password after the token gate (pw / pwlock), wiped on exit.
+- REAPER-CFGCL-ESC (web.c): node fields of get_cfg_clientlist through
+  gk_json_esc(). REAPER-DUMP-PLAIN: release_note0.asp and wl_log.asp
+  served text/plain, sign-in. REAPER-CERT-AUTH: cert.crt needs do_auth.
+- REAPER-LEASE-MACSHAPE (data_arrays.c): a lease row whose MAC field
+  is not 17-char MAC shaped is skipped.
+- REAPER-WLDROP (web-broadcom-am.c): fifth station counter
+  tx_pkts_retry_exhausted for the Wireless Log.
+
+DNS, storage, USB:
+- REAPER-EDNS-TRAIL (rednsd.c add_client_opt): stray OPT bytes refuse
+  the query.
+- REAPER-DNSHC-MATCH (rc/rdnshc.c dns_ask): waits the whole timeout,
+  skips a wrong id, a non-reply or another question.
+- REAPER-RESV-DNSMASQ (shared/reaper_resv.c): add-on reservations read
+  as dnsmasq reads them - length-aware lines, every MAC of a line,
+  dhcp-hostsdir, a folder for dhcp-hostsfile, dhcp-host lines of the
+  config except rc's own; 32 files.
+- REAPER-RUN-NOFOLLOW (wallguard/rstore.c, wallguard.sh, rc/rwarden.c):
+  rstore read <file> <max> (O_NOFOLLOW, regular, one link, capped) for
+  the run-time files dnsmasq writes.
+- REAPER-USB-NOSUID (shared/defaults.c, rc/usb.c, httpd/web.c):
+  reaper_usb_nosuid (default 0, kept in the settings backup) adds
+  MS_NOSUID / nosuid to USB mounts.
+- REAPER-TM-NAME (libwebapi/webapi.c, rc/timemachine.c): the Time
+  Machine disk setting must be one folder name where it is saved and
+  where it is used; otherwise nothing starts and the log says why.
+- rc/rc.h: the new helpers' prototypes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/coovachilli/src/dhcp.c     |  42 ++-
+ release/src/router/httpd/data_arrays.c        |  24 ++
+ release/src/router/httpd/httpd.c              | 111 +++++-
+ .../router/httpd/sysdeps/web-broadcom-am.c    |  10 +-
+ release/src/router/httpd/web.c                |  49 ++-
+ release/src/router/libwebapi/webapi.c         |  15 +
+ release/src/router/rc/firewall.c              | 106 +++++-
+ release/src/router/rc/rc.h                    |   2 +
+ release/src/router/rc/rdnshc.c                |  45 ++-
+ release/src/router/rc/reaper_fw.c             |  61 +++-
+ release/src/router/rc/reaper_guest.c          |  64 +++-
+ release/src/router/rc/rwarden.c               |  36 +-
+ release/src/router/rc/services.c              |   1 +
+ release/src/router/rc/timemachine.c           |  31 +-
+ release/src/router/rc/usb.c                   |  13 +-
+ .../src/router/reaper_fwsim/reaper_fwsim.c    |   9 +-
+ release/src/router/rednsd/rednsd.c            |   6 +
+ release/src/router/rflogd/rflogd.c            |  33 +-
+ release/src/router/shared/defaults.c          |   1 +
+ release/src/router/shared/reaper_resv.c       | 322 ++++++++++++++----
+ release/src/router/wallguard/rstore.c         |  32 +-
+ release/src/router/wallguard/wallguard.sh     |   7 +-
+ 22 files changed, 895 insertions(+), 125 deletions(-)
+
+diff --git a/release/src/router/coovachilli/src/dhcp.c b/release/src/router/coovachilli/src/dhcp.c
+index de649de8ef..bcec7a4066 100644
+--- a/release/src/router/coovachilli/src/dhcp.c
++++ b/release/src/router/coovachilli/src/dhcp.c
+@@ -1701,14 +1701,16 @@ static size_t reaper_tcp_refuse(uint8_t *out, size_t olen, const uint8_t *seg, s
+  * owner's choice) - so no answer, no redirect, "No internet". A device that has not signed in now gets the
+  * portal's own address for every A lookup (TTL 0; a phone still holds on to it - see REAPER-STANDIN) and an empty answer for every
+  * other type; walled-garden names (uamdomain) still go to the real resolver. Nothing leaves the router before
+- * sign-in. Returns 0 = forward as before, 1 = answer with the portal address, 2 = answer with no records. */
++ * sign-in. Returns 0 = forward as before, 1 = answer with the portal address, 2 = answer with no records, 3 = drop. */
+ static int reaper_preauth_dns(int signed_in, int qtype, const char *q, char *const *doms, int ndoms)
+ {
+   size_t ql, dl;
+   int id;
+ 
+-  if (signed_in || qtype < 0 || !q || !*q)
++  if (signed_in)
+     return 0;
++  if (qtype < 0 || !q || !*q)
++    return 3;	/* REAPER-PREAUTH-ANYQ: a question that cannot be read plainly is dropped before sign-in, never forwarded */
+   ql = strlen(q);
+   for (id = 0; doms && id < ndoms && doms[id]; id++) {
+     dl = strlen(doms[id]);
+@@ -1761,6 +1763,23 @@ static size_t reaper_dns_qcopy(const uint8_t *rec, size_t len, uint8_t *out, siz
+   memcpy(out, rec, i);
+   return i;
+ }
++/* REAPER-PREAUTH-ANYQ (review 2026-11-30 D-2): which DNS query of a device the local answers below take. Stock took
++ * only a plain query (flags exactly RD, no answer / authority / additional record), and the pre-sign-in stand-in sits
++ * inside that test: a query with an EDNS OPT record (what most resolvers send by default) or the AD bit skipped it
++ * and was forwarded to the network's resolver before sign-in - a name-based tunnel without signing in. Now, for a
++ * device that has not signed in: a standard query with a question always takes the local path (its answer is built
++ * from the question alone; an OPT record is not echoed), and anything else - another opcode, no question - is not
++ * forwarded. A signed-in device is left to the stock test. Returns -1 = drop, 1 = take the local path, 0 = stock.
++ * flags in host order. */
++static int reaper_preauth_gate(int signed_in, unsigned int flags, unsigned int qdcount)
++{
++  if (signed_in)
++    return 0;
++  if ((flags & 0x8000) || (flags & 0x7800) || qdcount == 0)
++    return -1;
++  return 1;
++}
++
+ /* REAPER-PREAUTH-END */
+ 
+ static 
+@@ -1828,6 +1847,7 @@ int dhcp_dns(struct dhcp_conn_t *conn, uint8_t *pack,
+     int qmatch = -1;
+     int mod = -1;
+     int i;
++    int reaper_anyq = 0;	/* REAPER-PREAUTH-ANYQ */
+ 
+ #ifdef ENABLE_MDNS
+     struct pkt_udphdr_t *udph = pkt_udphdr(pack);
+@@ -1948,7 +1968,19 @@ int dhcp_dns(struct dhcp_conn_t *conn, uint8_t *pack,
+     }
+ #endif
+     
+-    if (isReq && 
++    /* REAPER-PREAUTH-ANYQ (review 2026-11-30 D-2): before sign-in every standard query takes the local path below, whatever
++     * its flags and record counts; anything else is not forwarded (see reaper_preauth_gate) */
++    if (isReq
++#ifdef ENABLE_MDNS
++	&& !isMDNS
++#endif
++	) {
++      reaper_anyq = reaper_preauth_gate(conn->authstate == DHCP_AUTH_PASS, flags, qdcount);
++      if (reaper_anyq < 0)
++	return 0;
++    }
++
++    if (isReq && (reaper_anyq > 0 || (
+ #ifdef ENABLE_MDNS
+ 	(flags  == 0x0100 || flags  == 0x0000) && 
+ #else
+@@ -1957,7 +1989,7 @@ int dhcp_dns(struct dhcp_conn_t *conn, uint8_t *pack,
+ 	qdcount >= 0x0001 &&
+ 	ancount == 0x0000 && 
+ 	nscount == 0x0000 &&
+-	arcount == 0x0000) {
++	arcount == 0x0000))) {
+       
+       char *hostname = _options.uamhostname;
+       char *aliasname = _options.uamaliasname;
+@@ -2065,6 +2097,8 @@ int dhcp_dns(struct dhcp_conn_t *conn, uint8_t *pack,
+ 	int pre = reaper_preauth_dns(conn->authstate == DHCP_AUTH_PASS,
+ 				     reaper_dns_qtype(dnsp->records, olen), (char *)q,
+ 				     _options.uamdomains, MAX_UAM_DOMAINS);
++	if (pre == 3)	/* REAPER-PREAUTH-ANYQ: an unreadable question before sign-in */
++	  return 0;
+ #ifdef ENABLE_UAMDOMAINFILE
+ 	if (pre && _options.uamdomainfile && garden_check_domainfile((char *)q) == 1)
+ 	  pre = 0;
+diff --git a/release/src/router/httpd/data_arrays.c b/release/src/router/httpd/data_arrays.c
+index f54931f3bb..2a4489abc3 100644
+--- a/release/src/router/httpd/data_arrays.c
++++ b/release/src/router/httpd/data_arrays.c
+@@ -138,10 +138,34 @@ static int rlease_seen(struct in_addr *ips, int n, struct in_addr a)
+ 	return 0;
+ }
+ 
++/* REAPER-LEASE-MACSHAPE (review 2026-11-30 B-4): the MAC field of a lease line went into the page's inline script
++ * with only its length checked - 17 bytes of anything ('"]];alert(1);;[["') ended the array and ran in the admin's
++ * browser. dnsmasq as built never writes such a field, so this took a compromised dnsmasq (it runs as nobody); a row is
++ * written now only for a MAC of the one shape: six hex pairs with colons. The neighbour pass goes through here too. */
++static int rlease_mac_ok(const char *m)
++{
++	int i;
++
++	if (!m || strlen(m) != 17)
++		return 0;
++	for (i = 0; i < 17; i++) {
++		char c = m[i];
++
++		if (i % 3 == 2) {
++			if (c != ':')
++				return 0;
++		} else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
++			return 0;
++	}
++	return 1;
++}
++
+ static int rlease_row(webs_t wp, long left, const char *mac, const char *ip, const char *lease_host, int vlan)
+ {
+ 	char host[RDN_NAME_MAX], name[RDN_NAME_MAX], host_esc[4 * RDN_NAME_MAX + 8], name_esc[4 * RDN_NAME_MAX + 8];
+ 
++	if (!rlease_mac_ok(mac))	/* REAPER-LEASE-MACSHAPE */
++		return 0;
+ 	rdn_hostname(mac, lease_host, host, sizeof(host));
+ 	rdn_admin_name(mac, name, sizeof(name));
+ 	lease_js_escape(host_esc, sizeof(host_esc), host);
+diff --git a/release/src/router/httpd/httpd.c b/release/src/router/httpd/httpd.c
+index 1616cc1192..dfef8c0d10 100644
+--- a/release/src/router/httpd/httpd.c
++++ b/release/src/router/httpd/httpd.c
+@@ -337,6 +337,92 @@ int check_alive_flag = 0;
+ const int int_1 = 1;
+ const struct linger linger = { 1, 0 };
+ 
++/* REAPER-HTTPD-POOL-BEGIN (review 2026-11-30 A-1)
++ * The pool holds up to MAX_CONN_ACCEPT accepted connections that have not sent a request yet. The stock loop stopped
++ * polling the listeners while the pool was full and ran its expiry pass only on a turn where some socket was
++ * readable - so MAX_CONN_ACCEPT connections that sent nothing were never closed and nobody else was accepted: one
++ * host could hold the web interface for as long as it liked, without a login. Now the expiry pass runs on every turn,
++ * the listeners are always polled, one peer holds at most REAPER_POOL_PER_PEER waiting connections, and when the
++ * pool is full the newcomer takes the place of the oldest waiting connection of the peer that holds the most.
++ * A peer is an IPv4 address (also when it arrives IPv4-mapped) or an IPv6 /64. */
++#define REAPER_POOL_PER_PEER	24
++
++static void reaper_pool_key(const usockaddr *u, unsigned char key[9])
++{
++	memset(key, 0, 9);
++	if (u->sa.sa_family == AF_INET) {
++		key[0] = 4;
++		memcpy(key + 1, &u->sa_in.sin_addr, 4);
++	}
++#ifdef RTCONFIG_IPV6
++	else if (u->sa.sa_family == AF_INET6) {
++		const unsigned char *a = u->sa_in6.sin6_addr.s6_addr;
++
++		if (IN6_IS_ADDR_V4MAPPED(&u->sa_in6.sin6_addr)) {
++			key[0] = 4;
++			memcpy(key + 1, a + 12, 4);
++		} else {
++			key[0] = 6;
++			memcpy(key + 1, a, 8);
++		}
++	}
++#endif
++}
++
++/* the waiting connection to close so that `newcomer` fits, or NULL when it fits as things are */
++static conn_item_t *reaper_pool_victim(conn_list_t *pool, const usockaddr *newcomer)
++{
++	unsigned char nk[9], ik[9], jk[9];
++	conn_item_t *item, *other, *oldest_same = NULL, *pick = NULL;
++	int same = 0, most = 0, n;
++
++	reaper_pool_key(newcomer, nk);
++	TAILQ_FOREACH(item, &pool->head, entry) {
++		reaper_pool_key(&item->usa, ik);
++		if (!memcmp(ik, nk, 9)) {
++			if (!oldest_same)
++				oldest_same = item;
++			same++;
++		}
++	}
++	if (same >= REAPER_POOL_PER_PEER)
++		return oldest_same;
++	if (pool->count < MAX_CONN_ACCEPT)
++		return NULL;
++	/* full: the oldest waiting connection of the peer that holds the most (the queue is in arrival order) */
++	TAILQ_FOREACH(item, &pool->head, entry) {
++		reaper_pool_key(&item->usa, ik);
++		n = 0;
++		TAILQ_FOREACH(other, &pool->head, entry) {
++			reaper_pool_key(&other->usa, jk);
++			if (!memcmp(ik, jk, 9))
++				n++;
++		}
++		if (n > most) {
++			most = n;
++			pick = item;
++		}
++	}
++	return pick;
++}
++
++/* close one waiting connection the way the expiry pass does (reset, no lingering) */
++static void reaper_pool_drop(conn_list_t *pool, fd_set *active, conn_item_t *item)
++{
++	FD_CLR(item->fd, active);
++	TAILQ_REMOVE(&pool->head, item, entry);
++	pool->count--;
++	setsockopt(item->fd, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger));
++	shutdown(item->fd, SHUT_RDWR);
++#ifdef RTCONFIG_HTTPS
++	if (item->fp)
++		fclose(item->fp);
++#endif
++	close(item->fd);
++	free(item);
++}
++/* REAPER-HTTPD-POOL-END */
++
+ void http_login(uaddr *uip, char *url);
+ void app_http_login(uaddr *uip);
+ void http_login_timeout(uaddr *u, char *cookies, int fromapp_flag);
+@@ -3888,7 +3974,8 @@ reload_cert:
+ 
+ 		memcpy(&rfds, &active_rfds, sizeof(rfds));
+ 		max_fd = -1;
+-		if (pool.count < MAX_CONN_ACCEPT) {
++		/* REAPER-HTTPD-POOL: the listeners are always polled - a full pool makes room in the accept block */
++		{
+ 			for (i = 0; i < ARRAY_SIZE(listen_fd); i++) {
+ 				if (listen_fd[i] < 0)
+ 					continue;
+@@ -3960,14 +4047,30 @@ reload_cert:
+ 			item->deadline = tv.tv_sec + MAX_CONN_TIMEOUT;
+ 			item->fp = NULL;	/* REAPER-MERLIN-B1-TLSIDLE */
+ 
++			/* REAPER-HTTPD-POOL: one peer at its limit, or a full pool - the newcomer takes the place of a waiting
++			 * connection. Its bit leaves this turn's read set too: a later accept may be handed the same number. */
++			{
++				conn_item_t *victim = reaper_pool_victim(&pool, &item->usa);
++
++				if (victim) {
++					static time_t pool_said;
++
++					if (tv.tv_sec - pool_said >= 60) {	/* said at most once a minute */
++						pool_said = tv.tv_sec;
++						logmessage("httpd", "connection pool: a waiting connection was closed to make room for a new one (%d waiting, at most %d from one address)",
++							   pool.count, REAPER_POOL_PER_PEER);
++					}
++					FD_CLR(victim->fd, &rfds);
++					reaper_pool_drop(&pool, &active_rfds, victim);
++				}
++			}
+ 			/* Add to active connections */
+ 			FD_SET(item->fd, &active_rfds);
+ 			TAILQ_INSERT_TAIL(&pool.head, item, entry);
+ 			pool.count++;
+ 		}
+-		/* Continue waiting over again */
+-		if (count == 0)
+-			continue;
++		/* REAPER-HTTPD-POOL: no early return to the wait on a quiet turn. The expiry pass below runs every time, or
++		 * connections that never send anything are never closed. */
+ 
+ 		/* Check and process pending or expired requests */
+ 		TAILQ_FOREACH_SAFE(item, &pool.head, entry, next) {
+diff --git a/release/src/router/httpd/sysdeps/web-broadcom-am.c b/release/src/router/httpd/sysdeps/web-broadcom-am.c
+index 4bcec2e9ed..36b78196d6 100644
+--- a/release/src/router/httpd/sysdeps/web-broadcom-am.c
++++ b/release/src/router/httpd/sysdeps/web-broadcom-am.c
+@@ -369,7 +369,7 @@ ej_wl_unit_status_array(int eid, webs_t wp, int argc, char_t **argv, int unit)
+ 	unsigned int flagentry;
+ 	int found, foundipv6 = 0, noclients = 0;
+ 	char rxrate[12], txrate[12];
+-	char rtx[64];	/* reaper 2026-11-27: the row's retry counters (REAPER-WLRETRY) */
++	char rtx[96];	/* reaper 2026-11-27: the row's retry counters (REAPER-WLRETRY) */
+ 	char ea[ETHER_ADDR_STR_LEN];
+ #ifdef RTCONFIG_MLO
+ 	char mld_mac[ETHER_ADDR_STR_LEN];
+@@ -769,11 +769,13 @@ sta_list:
+ 				 * the page turns them into percentages. Empty without SCB stats. */
+ #if (WL_STA_VER >= 4)
+ 				if (sta->flags & WL_STA_SCBSTATS)
+-					snprintf(rtx, sizeof(rtx), "\"%u\",\"%u\",\"%u\",\"%u\"",
+-						sta->tx_pkts_total, sta->tx_pkts_retries, sta->rx_ucast_pkts, sta->rx_pkts_retried);
++					/* reaper 2026-11-30 (owner, REAPER-WLDROP): a fifth - frames given up on after every retry failed */
++					snprintf(rtx, sizeof(rtx), "\"%u\",\"%u\",\"%u\",\"%u\",\"%u\"",
++						sta->tx_pkts_total, sta->tx_pkts_retries, sta->rx_ucast_pkts, sta->rx_pkts_retried,
++						sta->tx_pkts_retry_exhausted);
+ 				else
+ #endif
+-					strlcpy(rtx, "\"\",\"\",\"\",\"\"", sizeof(rtx));
++					strlcpy(rtx, "\"\",\"\",\"\",\"\",\"\"", sizeof(rtx));
+ 				if (subunit == 1)
+ 					ret += websWrite(wp, "\"\",\"\",\"%s\",%s],", nodemac, rtx);
+ 				else if (subunit == 0)	// identify Main BSS
+diff --git a/release/src/router/httpd/web.c b/release/src/router/httpd/web.c
+index 9eb8002cbf..2ed585a8b8 100644
+--- a/release/src/router/httpd/web.c
++++ b/release/src/router/httpd/web.c
+@@ -28510,6 +28510,7 @@ static const struct { const char *sect; const char *nv; size_t max; } rcfg_flags
+ 	{ "misc",   "reaper_ap_isolate_lan", 2 },	/* 2026-11-19: AP Isolation of the main network: 0 Wi-Fi only, 1 Wi-Fi and LAN ports */
+ 	{ "misc",   "reaper_sdn_defer", 2 },	/* 2026-11-20: Network page - hold the Wi-Fi restart until Apply (REAPER-SDN-DEFER) */
+ 	{ "misc",   "reaper_cbmode", 2 },	/* 2026-11-26: Administration > System > Accessibility, colour-blind mode (REAPER-CBMODE) */
++	{ "misc",   "reaper_usb_nosuid", 2 },	/* review 2026-11-30 (E-2): Administration > System > USB, no setuid on USB volumes (REAPER-USB-NOSUID) */
+ 	/* 2026-11-20 (REAPER-DUT-REDIR): Tweaks > the login redirect's address (checked in rcfg_put) */
+ 	{ "misc",   "reaper_dut_redir_proto", 6 }, { "misc",   "reaper_dut_redir_host", 64 },
+ 	{ "misc",   "reaper_dut_redir_port", 6 },
+@@ -29604,6 +29605,7 @@ static struct {
+ 	int sealed;
+ 	char kind[8];			/* "rbk" | "json" */
+ 	char pass[RBK_PASS_MAX + 2];
++	char admpw[132];			/* REAPER-RBK-RESTORE-PW: the admin password, for this request */
+ 	char shdr[RBK_SEAL_HDR_MAX];	/* magic + meta lines, byte-exact: the GCM additional data */
+ 	unsigned char salt[RBK_SEAL_SALT], iv[RBK_SEAL_IV];
+ 	long n, r, p, slen;		/* scrypt cost + plaintext length */
+@@ -29868,6 +29870,8 @@ do_reaper_restore_post(char *url, FILE *stream, int len, char *boundary)
+ 			rbk_mp_value(stream, &len, rbk_up.hid, sizeof(rbk_up.hid));
+ 		else if (strstr(buf, "name=\"pass\""))
+ 			rbk_mp_value(stream, &len, rbk_up.pass, sizeof(rbk_up.pass));
++		else if (strstr(buf, "name=\"admpw\""))	/* REAPER-RBK-RESTORE-PW */
++			rbk_mp_value(stream, &len, rbk_up.admpw, sizeof(rbk_up.admpw));
+ 	}
+ 	if (len <= 0) goto out;
+ 
+@@ -30053,6 +30057,15 @@ do_reaper_restore_cgi(char *url, FILE *stream)
+ 			goto done;
+ 		}
+ 	}
++	/* REAPER-RBK-RESTORE-PW (review 2026-11-30 E-1): the admin password, for THIS request, before a byte of the
++	 * upload is parsed or unsealed. A restore replaces the admin password and /jffs, so it is asked what every
++	 * export is asked (guard 2): a live session alone is not enough. Same counter and lock as the exports. */
++	{
++		int rpw = rbk_reauth(rbk_up.admpw, "full backup restore");
++		OPENSSL_cleanse(rbk_up.admpw, sizeof(rbk_up.admpw));
++		if (rpw == 2) RBK_FAIL("pwlock", "admin");
++		if (rpw != 0) RBK_FAIL("pw", "admin");
++	}
+ 	if (rbk_up.err) RBK_FAIL("file", "magic");
+ 	/* the outer model: a plain archive's meta, or a sealed one's header. A
+ 	 * sealed SETTINGS file is allowed to come from another model (the Reaper
+@@ -30271,6 +30284,7 @@ done:
+ 	unlink(RBK_UPLOAD_JFFS);
+ 	unlink(RBK_UPLOAD_SEAL);
+ 	OPENSSL_cleanse(rbk_up.pass, sizeof(rbk_up.pass));
++	OPENSSL_cleanse(rbk_up.admpw, sizeof(rbk_up.admpw));	/* REAPER-RBK-RESTORE-PW: also on a refusal before the check */
+ 	if (ok) {
+ 		/* mirror do_upload_cgi: get the reply out, then hand the CFG to the
+ 		 * stock restore path (jffs cfgs + nvram restore + commit + reboot) */
+@@ -38789,6 +38803,13 @@ struct mime_handler mime_handlers[] =
+ 	{ "images/New_ui/re.jpg", "image/jpeg", cache_long_object, do_html_post_and_get, do_CoBrand_img, NULL },
+ 	{ "images/New_ui/mb.jpg", "image/jpeg", cache_long_object, do_html_post_and_get, do_CoBrand_img, NULL },
+ #endif
++	/* REAPER-DUMP-PLAIN (review 2026-11-30 B-3): two pages whose whole body is one nvram_dump of a text file - the
++	 * release note fetched from the update server, the driver's wireless log - went out as text/html, raw, and .asp
++	 * pages are outside the cross-site refusal: a note holding markup ran as a page when a signed-in browser was sent
++	 * to it. As plain text it is shown, never run. The readers (Reaper_Firmware.asp, Reaper_WLog.asp) take the reply
++	 * as text already. Ahead of the catch-all rows below, which would match first otherwise. */
++	{ "release_note0.asp", "text/plain; charset=utf-8", no_cache_IE7, do_html_post_and_get, do_ej, do_auth },
++	{ "wl_log.asp", "text/plain; charset=utf-8", no_cache_IE7, do_html_post_and_get, do_ej, do_auth },
+ 	{ "**.xml", "text/xml", no_cache_IE7, do_html_post_and_get, do_ej, do_auth },
+ 	{ "**.htm*", "text/html", no_cache_IE7, do_html_post_and_get, do_ej, do_auth },
+ 	{ "**.asp*", "text/html", no_cache_IE7, do_html_post_and_get, do_ej, do_auth },
+@@ -38923,7 +38944,7 @@ struct mime_handler mime_handlers[] =
+ 	{ "upload_cert_key.cgi*", "text/html", no_cache_IE7, do_upload_cert_key, do_upload_cert_key_cgi, do_auth },
+ #endif
+ 	/* No auth, allow user to download root certificate in HTTP to HTTPS redirection page of AA sku. */
+-	{ "cert.crt", "application/x-x509-ca-cert", no_cache_IE7, NULL, do_download_cacert_cgi, NULL },
++	{ "cert.crt", "application/x-x509-ca-cert", no_cache_IE7, NULL, do_download_cacert_cgi, do_auth },	/* REAPER-CERT-AUTH (review 2026-11-30 A-2): sign-in first, as the three rows below (was the one certificate row served before sign-in) */
+ 
+ 	{ "cacert_key.tar", "application/x-tar", NULL, do_html_post_and_get, do_download_cacert_key_cgi, do_auth },
+ 	{ "cert_key.tar", "application/x-tar", NULL, do_html_post_and_get, do_download_cert_key_cgi, do_auth },
+@@ -45479,6 +45500,18 @@ char *get_fh_ap_ssid_by_unit(int unit)
+ 	return ssid;
+ }
+ 
++/* REAPER-CFGCL-ESC (review 2026-11-30 B-2): the strings a mesh node reports about itself - model and product names,
++ * firmware versions, territory code - were printed into this JSON reply with a bare %s. One '"' in a node's firmware
++ * text broke JSON.parse for the AiMesh page, the Firmware page's node list and both mesh counters, and a crafted value
++ * could add keys of its own to the node's record. Each goes through gk_json_esc() now ('"', '\', control bytes, '<',
++ * '>', '&'); the readers parse the reply as JSON, which gives the characters back. */
++static void reaper_cfgcl_kv(webs_t wp, const char *key, const char *val)
++{
++	websWrite(wp, "\"%s\":", key);
++	gk_json_esc(wp, val ? val : "");
++	websWrite(wp, ",");
++}
++
+ static int
+ ej_get_cfg_clientlist(int eid, webs_t wp, int argc, char **argv){
+ 
+@@ -46012,13 +46045,13 @@ ej_get_cfg_clientlist(int eid, webs_t wp, int argc, char **argv){
+ 
+ 		websWrite(wp, "{");
+ 		websWrite(wp, "\"alias\":\"%s\",", strlen(alias_conv_buf) ? alias_conv_buf : rmac_buf);
+-		websWrite(wp, "\"model_name\":\"%s\",", model_name_buf);
+-		websWrite(wp, "\"ui_model_name\":\"%s\",", ui_model_name_buf);
++		reaper_cfgcl_kv(wp, "model_name", model_name_buf);	/* REAPER-CFGCL-ESC */
++		reaper_cfgcl_kv(wp, "ui_model_name", ui_model_name_buf);	/* REAPER-CFGCL-ESC */
+ 		websWrite(wp, "\"icon_model_name\":\"%s\",", find_nickName_in_custom_clientlist(custom_clientlist, rmac_buf, icon_model_name_buf, sizeof(icon_model_name_buf)));
+-		websWrite(wp, "\"product_id\":\"%s\",", product_id_buf);
+-		websWrite(wp, "\"frs_model_name\":\"%s\",", frs_model_name_buf);
+-		websWrite(wp, "\"fwver\":\"%s\",", fwver_buf);
+-		websWrite(wp, "\"newfwver\":\"%s\",", newfwver_buf);
++		reaper_cfgcl_kv(wp, "product_id", product_id_buf);	/* REAPER-CFGCL-ESC */
++		reaper_cfgcl_kv(wp, "frs_model_name", frs_model_name_buf);	/* REAPER-CFGCL-ESC */
++		reaper_cfgcl_kv(wp, "fwver", fwver_buf);	/* REAPER-CFGCL-ESC */
++		reaper_cfgcl_kv(wp, "newfwver", newfwver_buf);	/* REAPER-CFGCL-ESC */
+ 		websWrite(wp, "\"ip\":\"%s\",", ip_buf);
+ 		websWrite(wp, "\"mac\":\"%s\",", rmac_buf);
+ 		websWrite(wp, "\"online\":\"%d\",", online);
+@@ -46056,7 +46089,7 @@ ej_get_cfg_clientlist(int eid, webs_t wp, int argc, char **argv){
+ 		websWrite(wp, "\"moca_status\":%s,", strlen(moca_status_buf) ? moca_status_buf : "{}");
+ 		websWrite(wp, "\"mlo_status\":%s,", strlen(mlo_status_buf) ? mlo_status_buf : "{}");
+ 		websWrite(wp, "\"band_num\":\"%d\",", bandNum);
+-		websWrite(wp, "\"tcode\":\"%s\",", strlen(tcode_buf) ? tcode_buf : "");
++		reaper_cfgcl_kv(wp, "tcode", tcode_buf);	/* REAPER-CFGCL-ESC */
+ 		websWrite(wp, "\"misc_info\":%s,", strlen(misc_info_buf) ? misc_info_buf : "{}");
+ 		websWrite(wp, "\"ap2g_fh\":\"%s\",", strcmp(ap2g_fh_buf, "00:00:00:00:00:00") ? ap2g_fh_buf : "");
+ 		websWrite(wp, "\"ap5g_fh\":\"%s\",", strcmp(ap5g_fh_buf, "00:00:00:00:00:00") ? ap5g_fh_buf : "");
+diff --git a/release/src/router/libwebapi/webapi.c b/release/src/router/libwebapi/webapi.c
+index 3da22e804d..c31cc9b8c7 100644
+--- a/release/src/router/libwebapi/webapi.c
++++ b/release/src/router/libwebapi/webapi.c
+@@ -1627,6 +1627,7 @@ static const char *const reaper_cmd_line[] = {
+ static const char *const reaper_one_line[] = {
+ 	"ddns_hostname_x", "lan_domain", "st_samba_workgroup", "filter_wllist", "filter_lwlist",
+ 	"url_rulelist", "keyword_rulelist", "tm_vol_size",
++	"tm_device_name",			/* REAPER-TM-NAME */
+ 	"ddns_username_x", "ddns_passwd_x",	/* review 2026-11-11 (D-8) */
+ 	NULL
+ };
+@@ -1675,6 +1676,18 @@ static int reaper_dotted_v4(const char *s)
+ 	}
+ 	return parts == 4;
+ }
++/* REAPER-TM-NAME (ASUS releases of 2026-11-17, item B7): tm_device_name names ONE folder under /tmp/mnt, the mounted
++ * partition Time Machine backs up to. rc builds paths and the file-server configuration from it, so a '/' or a
++ * "." / ".." name never belongs in it; 255 bytes is the longest file name. */
++static int reaper_mntname_ok(const char *s)
++{
++	size_t n = s ? strlen(s) : 0;
++
++	if (!n || n > 255 || strchr(s, '/'))
++		return 0;
++	return strcmp(s, ".") != 0 && strcmp(s, "..") != 0;
++}
++
+ static int reaper_in(const char *name, const char *const *list)
+ {
+ 	int i;
+@@ -1719,6 +1732,8 @@ int reaper_validate_apply_input_value(char *name, char *value)
+ 			return 0;
+ 		if (*value && strcmp(name, "lan_gateway") == 0 && !reaper_dotted_v4(value))	/* review 2026-11-11 (D-L1) */
+ 			return 0;
++		if (*value && strcmp(name, "tm_device_name") == 0 && !reaper_mntname_ok(value))	/* REAPER-TM-NAME */
++			return 0;
+ 	}
+ 	return validate_apply_input_value(name, value);
+ }
+diff --git a/release/src/router/rc/firewall.c b/release/src/router/rc/firewall.c
+index 88f2b7a484..9ab200af0d 100644
+--- a/release/src/router/rc/firewall.c
++++ b/release/src/router/rc/firewall.c
+@@ -3348,7 +3348,8 @@ start_default_filter(int lanunit)
+ 	fprintf(fp, "COMMIT\n\n");
+ 	fclose(fp);
+ 
+-	evalRet = eval("iptables-restore", "/tmp/filter.default");
++	/* REAPER-FW-CARRY (review 2026-11-30 C-3): the interim table too keeps the live Reaper chains */
++	evalRet = reaper_fw_carry_restore("iptables-restore", "/tmp/filter.default") ? eval("iptables-restore", "/tmp/filter.default") : 0;
+ 	rule_apply_checking("firewall", __LINE__, "/tmp/filter.default", evalRet);
+ 
+ #ifdef RTCONFIG_MULTILAN_CFG
+@@ -3409,7 +3410,7 @@ start_default_filter(int lanunit)
+ 	fprintf(fp, "COMMIT\n\n");
+ 	fclose(fp);
+ 
+-	evalRet = eval("ip6tables-restore", "/tmp/filter_ipv6.default");
++	evalRet = reaper_fw_carry_restore("ip6tables-restore", "/tmp/filter_ipv6.default") ? eval("ip6tables-restore", "/tmp/filter_ipv6.default") : 0;	/* REAPER-FW-CARRY */
+ 	rule_apply_checking("firewall", __LINE__, "/tmp/filter_ipv6.default", evalRet);
+ #endif
+ }
+@@ -5124,6 +5125,103 @@ static void reaper_restore_log_race(const char *path, int tries)
+ 			   basename((char *)path), tries, REAPER_RESTORE_RACE_TRIES);
+ }
+ 
++/* REAPER-FW-CARRY-BEGIN (review 2026-11-30 C-3)
++ * A firewall rebuild replaces the whole filter table twice: the interim table (filter.default), then the stock one
++ * (filter_rules). Both wiped every Reaper chain and both front jumps, and the layers came back only in the tail of
++ * the rebuild - measured on a router: Gatekeeper after 4.5 s, Warden after 8.2 s, the rules engine and guest
++ * isolation later still, while the stock accept rules were already live. A guest that kept trying got through to
++ * the router in that time; a held device had the Internet.
++ * The live chains of the layers that the tail is about to re-apply are now carried INSIDE the file that is loaded
++ * (their declarations right after "*filter", their rules and the front jumps right before COMMIT), so the table
++ * never goes live without them. The tail still re-applies every layer, so a carried rule lives only until then.
++ * A layer that is switched off is NOT carried - a rebuild still removes it. A file the kernel refuses with the
++ * chains inside is loaded again without them, exactly as before (one log line).
++ * Returns 0 when the table was loaded with the chains carried, non-zero when the caller must load `path` itself. */
++static const char reaper_fw_carry_sh[] =
++	"#!/bin/sh\n"
++	"# REAPER-FW-CARRY: $1 = iptables-save | ip6tables-save, $2 = the rules file about to be loaded, $3 = the file to\n"
++	"# write, $4 = the chain names to carry (a pattern). Exit 0 = $3 is $2 with the live chains inside it.\n"
++	"\"$1\" -t filter > \"$3.live\" 2>/dev/null || { rm -f \"$3.live\"; exit 1; }\n"
++	"awk -v pat=\"$4\" -v SF=\"$2\" '\n"
++	"FNR == NR { if (substr($0, 1, 1) == \":\") { split(substr($0, 2), a, \" \"); stock[a[1]] = 1 } next }\n"
++	"substr($0, 1, 1) == \":\" {\n"
++	"  split(substr($0, 2), a, \" \"); live[a[1]] = 1\n"
++	"  if (a[1] ~ (\"^(\" pat \")$\") && !(a[1] in stock)) { carry[a[1]] = 1; decl = decl \":\" a[1] \" - [0:0]\\n\"; if (a[1] !~ /^REAPER_HOOK/) nl++ }\n"
++	"  next }\n"
++	"$1 == \"-A\" && ($2 in carry) {\n"
++	"  t = \"\"; for (i = 3; i < NF; i++) if ($i == \"-j\" || $i == \"-g\") t = $(i + 1)\n"
++	"  if (t != \"\" && (t in live) && !(t in carry) && !(t in stock)) next\n"
++	"  rules = rules $0 \"\\n\"; next }\n"
++	"$1 == \"-A\" && NF == 4 && $3 == \"-j\" {\n"
++	"  if ($2 == \"INPUT\" && $4 == \"REAPER_HOOK\") hi = 1\n"
++	"  if ($2 == \"FORWARD\" && $4 == \"REAPER_HOOK_F\") hf = 1\n"
++	"  if ($2 == \"OUTPUT\" && $4 == \"REAPER_HOOK_O\") ho = 1 }\n"
++	"END {\n"
++	"  if (!nl) exit 3\n"
++	"  st = 0\n"
++	"  while ((getline line < SF) > 0) {\n"
++	"    if (st == 1 && line == \"COMMIT\") {\n"
++	"      printf \"%s\", rules\n"
++	"      if (hi && (\"REAPER_HOOK\" in carry)) print \"-I INPUT 1 -j REAPER_HOOK\"\n"
++	"      if (hf && (\"REAPER_HOOK_F\" in carry)) print \"-I FORWARD 1 -j REAPER_HOOK_F\"\n"
++	"      if (ho && (\"REAPER_HOOK_O\" in carry)) print \"-I OUTPUT 1 -j REAPER_HOOK_O\"\n"
++	"      st = 2 }\n"
++	"    print line\n"
++	"    if (st == 0 && line == \"*filter\") { printf \"%s\", decl; st = 1 }\n"
++	"  }\n"
++	"  if (st != 2) exit 4\n"
++	"}' \"$2\" \"$3.live\" > \"$3\"\n"
++	"r=$?\n"
++	"rm -f \"$3.live\"\n"
++	"[ \"$r\" = 0 ] || rm -f \"$3\"\n"
++	"exit $r\n";
++
++int reaper_fw_carry_restore(const char *bin, const char *path)
++{
++	const char *b = strrchr(path, '/');
++	char pat[256], out[64], live[72];
++	char *argv[3];
++	int v6, ret;
++	FILE *fp;
++
++	b = b ? b + 1 : path;
++	if (strcmp(b, "filter_rules") && strcmp(b, "filter_rules_ipv6") &&
++	    strcmp(b, "filter.default") && strcmp(b, "filter_ipv6.default"))
++		return 1;
++	v6 = !strncmp(bin, "ip6", 3);
++	/* the front chains and guest isolation (its script always runs in the tail and removes itself when no guest
++	 * network is left); the other layers only while they are on and have a script the tail will run */
++	strlcpy(pat, "REAPER_HOOK|REAPER_HOOK_F|REAPER_HOOK_O|REAPER_GU[IF]", sizeof(pat));
++	if (nvram_match("gk_enable", "1") && f_exists("/tmp/gk/apply.sh"))
++		strlcat(pat, "|REAPER_GK[A-Z0-9_]*", sizeof(pat));
++	if (nvram_match("rwarden_enable", "1") && f_exists("/tmp/rwarden/apply.sh"))
++		strlcat(pat, "|REAPER_WARDEN|RW_[A-Za-z0-9_]*", sizeof(pat));
++	if (nvram_match("reaper_fw_enable", "1") &&
++	    (f_exists("/tmp/reaper_fw/apply.sh") || f_exists("/tmp/reaper_fw/candidate.sh")))
++		strlcat(pat, "|REAPER_FW[A-Z0-9_]*", sizeof(pat));
++	reaper_secure_dir(REAPER_TMPDIR, 0700);
++	if ((fp = fopen(REAPER_TMPDIR "/fwcarry.sh", "w")) == NULL)
++		return 1;
++	fputs(reaper_fw_carry_sh, fp);
++	fclose(fp);
++	chmod(REAPER_TMPDIR "/fwcarry.sh", 0700);
++	snprintf(out, sizeof(out), REAPER_TMPDIR "/fwcarry.%s", v6 ? "6" : "4");
++	snprintf(live, sizeof(live), "%s.live", out);
++	ret = eval("sh", REAPER_TMPDIR "/fwcarry.sh", v6 ? "ip6tables-save" : "iptables-save", (char *)path, out, pat);
++	if (ret == 0) {
++		argv[0] = (char *)bin;
++		argv[1] = out;
++		argv[2] = NULL;
++		ret = _eval(argv, ">/dev/null", 0, NULL);
++		if (ret != 0)
++			logmessage("firewall", "%s: the table was refused with the Reaper chains carried inside it - loaded without them, they return when this rebuild ends", b);
++	}
++	unlink(out);
++	unlink(live);
++	return ret ? 1 : 0;
++}
++/* REAPER-FW-CARRY-END */
++
+ /* One restore of argv[1]. On a failure at the COMMIT line, re-run the identical
+  * file up to REAPER_RESTORE_RACE_TRIES times with a doubling pause; any other
+  * failure is final. msg holds the restore's last stderr; *tries how many runs. */
+@@ -5153,6 +5251,10 @@ static int reaper_restore_rules(const char *bin, const char *path, int caller_li
+ 	char *argv[3];
+ 	int ret, skipped = 0, lineno, tried_unsupported = 0, hoisted, onwork = 0, tries = 1;
+ 
++	/* REAPER-FW-CARRY (review 2026-11-30 C-3): the filter table is loaded with the live Reaper chains inside it */
++	if (reaper_fw_carry_restore(bin, path) == 0)
++		return 0;
++
+ 	argv[0] = (char *)bin;
+ 	argv[1] = (char *)path;
+ 	argv[2] = NULL;
+diff --git a/release/src/router/rc/rc.h b/release/src/router/rc/rc.h
+index d03e44db72..59f77da326 100644
+--- a/release/src/router/rc/rc.h
++++ b/release/src/router/rc/rc.h
+@@ -3153,6 +3153,8 @@ extern int reaper_rc_rest_has(const char *rest, const char *svc);	/* 2026-11-12:
+ extern const char *reaper_wl_rest;
+ extern void reaper_guest_gen(void);	/* 2026-11-12: guest isolation (rc/reaper_guest.c) */
+ extern void reaper_guest_nat_reassert(void);	/* 2026-11-14: guest DNS redirect back after a nat restore (rc/reaper_guest.c) */
++extern int reaper_fw_carry_restore(const char *bin, const char *path);	/* REAPER-FW-CARRY: the filter table loaded with the live Reaper chains inside it (rc/firewall.c) */
++extern void reaper_fw_nat_reassert(void);	/* REAPER-FW-NAT-REASSERT: the rules engine's nat chains back after a nat restore (rc/reaper_fw.c) */
+ extern void reaper_guest_apply(int have_lock);	/* 2026-11-12: guest-network requests always applied (rc/sdn.c) */
+ extern int reaper_guest_intranet(int sdn_idx);	/* 2026-11-13: Access Intranet on for this network (rc/reaper_guest.c) */
+ extern void reaper_guest_resv_follow(void);	/* 2026-11-19: chosen devices follow a reservation edit (rc/reaper_guest.c) */
+diff --git a/release/src/router/rc/rdnshc.c b/release/src/router/rc/rdnshc.c
+index 532d7f0e39..03e2164e01 100644
+--- a/release/src/router/rc/rdnshc.c
++++ b/release/src/router/rc/rdnshc.c
+@@ -274,18 +274,39 @@ static int dns_ask(const char *addr, int af, int port, const char *name, int tim
+ 		close(fd);
+ 		return -1;
+ 	}
+-	FD_ZERO(&rf);
+-	FD_SET(fd, &rf);
+-	tv.tv_sec = timeout_ms / 1000;
+-	tv.tv_usec = (timeout_ms % 1000) * 1000;
+-	do {
+-		r = select(fd + 1, &rf, NULL, NULL, &tv);
+-	} while (r < 0 && errno == EINTR && !g_stop);
+-	if (r > 0) {
+-		r = recv(fd, pkt, sizeof(pkt), 0);
+-		if (r >= 12 && pkt[0] == (id >> 8) && pkt[1] == (id & 0xff) && (pkt[2] & 0x80)) {
+-			rc = pkt[3] & 0x0f;
+-			if (ancount) *ancount = (pkt[6] << 8) | pkt[7];
++	/* REAPER-DNSHC-MATCH (review 2026-11-30 D-4): the whole timeout is waited out for OUR reply. A datagram with
++	 * another id, one that is no reply, or one that echoes another question is skipped, as dns_ask_many() does;
++	 * before, the first datagram decided, so one forged datagram with a wrong id read as silence and, after enough
++	 * of them, the admin's first DNS server was taken out of use. A reply that echoes no question (some servers
++	 * answer a refusal so) still counts by its id. A closed port (the socket reports an error) ends the wait. */
++	{
++		unsigned char rb[512];
++		struct timeval t0, tn;
++		long left = timeout_ms;
++
++		gettimeofday(&t0, NULL);
++		while (left > 0 && !g_stop) {
++			FD_ZERO(&rf);
++			FD_SET(fd, &rf);
++			tv.tv_sec = left / 1000;
++			tv.tv_usec = (left % 1000) * 1000;
++			r = select(fd + 1, &rf, NULL, NULL, &tv);
++			if (r < 0 && errno != EINTR)
++				break;
++			if (r > 0) {
++				r = recv(fd, rb, sizeof(rb), 0);
++				if (r < 0 && errno != EINTR && errno != EAGAIN)
++					break;
++				if (r >= 12 && rb[0] == (id >> 8) && rb[1] == (id & 0xff) && (rb[2] & 0x80) &&
++				    ((rb[4] == 0 && rb[5] == 0) ||
++				     (r >= len && rb[4] == 0 && rb[5] == 1 && !memcmp(rb + 12, pkt + 12, (size_t)len - 12)))) {
++					rc = rb[3] & 0x0f;
++					if (ancount) *ancount = (rb[6] << 8) | rb[7];
++					break;
++				}
++			}
++			gettimeofday(&tn, NULL);
++			left = (long)timeout_ms - ((long)(tn.tv_sec - t0.tv_sec) * 1000 + (long)(tn.tv_usec - t0.tv_usec) / 1000);
+ 		}
+ 	}
+ 	close(fd);
+diff --git a/release/src/router/rc/reaper_fw.c b/release/src/router/rc/reaper_fw.c
+index 5777fe638c..cbbc36f200 100644
+--- a/release/src/router/rc/reaper_fw.c
++++ b/release/src/router/rc/reaper_fw.c
+@@ -788,7 +788,15 @@ static int rfw_obj_set(const rfw_cfg_t *c, const char *name, int v6,
+ 	 *
+ 	 * Found by the generator harness on the Phase 2 work; the group case was
+ 	 * latent in Phase 1. */
+-	if (v6 && !strcmp(type, "mac")) return 0;
++	/* REAPER-FW-MAC6 (review 2026-11-30 C-2), supersedes the paragraph above: a hash:mac set has no address family
++	 * and ip6tables matches the very same set (the kernel accepts a set without a family from either stack; the
++	 * guest layer and Gatekeeper already match one from ip6tables). Returning nothing here left a rule or an
++	 * egress default keyed on a MAC object without its IPv6 half: the device's IPv6 traffic passed. Both
++	 * passes name the one set. */
++	if (!strcmp(type, "mac")) {
++		snprintf(out, ol, "%s%s", RFW_SET4, name);
++		return 1;
++	}
+ 
+ 	/* a MAC set only has meaning on the source side of an ingress path; the
+ 	 * emitter enforces that. Here it is just our own set. */
+@@ -1982,10 +1990,7 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 	 * stack has no set of its own to match. Rather than emit a match against a
+ 	 * set that was never created - which fails at load and leaves the operator
+ 	 * believing the rule is active - the rule is IPv4-only and says so. */
+-	if (v6 && sobj[0] && rfw_ref_is_mac(c, sobj)) {
+-		logmessage("reaper_fw", "rule %d: MAC source matches IPv4 only - no IPv6 rule generated", ridx);
+-		return;
+-	}
++	/* REAPER-FW-MAC6: a MAC source is emitted on the IPv6 pass too - rfw_obj_set() names the one hash:mac set. */
+ 
+ 	/* address objects -> set lists. A named reference that resolves to nothing
+ 	 * in this family means the rule simply does not apply here (e.g. a v4-only
+@@ -3870,3 +3875,49 @@ void reaper_fw_dryrun(void)
+ 		chmod(RFW_PREVIEW, 0600);           /* readable, deliberately NOT executable */
+ 	rfw_cfg_free(&c);
+ }
++
++/* REAPER-FW-NAT-REASSERT-BEGIN (review 2026-11-30 C-4)
++ * start_nat_rules() replaces the WHOLE nat table (iptables-restore), and the rules engine's nat chains go with it:
++ * REAPER_FWN and its PREROUTING hook (Service Intercept, redirects, forwards), REAPER_FWM, REAPER_FWHC. Only the
++ * guests' DNS redirect was put back there; the engine's chains came back when the periodic check noticed, so for
++ * minutes a device reached the service the admin had redirected. This puts them back at once.
++ *
++ * Not inline, and not by picking nat lines out of the script: the engine's nat rules lean on what the script sets up
++ * before them (its queue, its log wrappers, the hairpin values), so the live script is run as a whole - the same
++ * script the firewall tail runs, the armed candidate while a change waits for confirmation. It runs in a detached
++ * process UNDER the firewall lock: start_nat_rules() is also reached from inside start_firewall, which holds that
++ * lock and re-applies the engine in its own tail; the process then waits, finds the hook back and does nothing.
++ * Nothing runs when the engine is off or its script hooks no nat chain. */
++void reaper_fw_nat_reassert(void)
++{
++	pid_t p;
++
++	if (!nvram_match("reaper_fw_enable", "1"))
++		return;
++	if ((p = fork()) < 0)
++		return;
++	if (p > 0) {
++		waitpid(p, NULL, 0);
++		return;
++	}
++	if (fork() != 0)
++		_exit(0);
++	{
++		const char *live = (nvram_match("reaper_fw_armed", "1") && f_exists(RFW_CAND)) ? RFW_CAND : RFW_APPLY;
++		char cmd[160];
++		int lk;
++
++		setsid();
++		lk = file_lock("firewall");
++		snprintf(cmd, sizeof(cmd), "grep -q -- '-t nat -I PREROUTING -j " RFW_CHAIN_NAT "' %s 2>/dev/null", live);
++		if (f_exists(live) && reaper_script_ok(live) && system(cmd) == 0 &&
++		    system("iptables -t nat -C PREROUTING -j " RFW_CHAIN_NAT " 2>/dev/null") != 0) {
++			logmessage("reaper_fw", "the nat table was replaced - the rules engine's nat chains are put back");
++			snprintf(cmd, sizeof(cmd), "sh %s", live);
++			system(cmd);
++		}
++		file_unlock(lk);
++		_exit(0);
++	}
++}
++/* REAPER-FW-NAT-REASSERT-END */
+diff --git a/release/src/router/rc/reaper_guest.c b/release/src/router/rc/reaper_guest.c
+index 0ff68539f8..44abbb4bc7 100644
+--- a/release/src/router/rc/reaper_guest.c
++++ b/release/src/router/rc/reaper_guest.c
+@@ -14,8 +14,10 @@
+  * ACCEPT of this layer is its own chain REAPER_GUA (reaper 2026-11-19, "chosen devices" below), hooked LAST in the
+  * FORWARD front chain, after Gatekeeper and the rules engine. What GUI / GUF let through goes on to the stock rules
+  * (and the kill switch, Gatekeeper, the rules engine) exactly as before:
+- *   to the router   AiMesh, established flows, flows the router itself DNAT'd (Gatekeeper's waiting room, DNS
+- *                   redirects), DHCP, DNS to the network's own gateway, IPv6 neighbour discovery / MLD, and for a
++ *   to the router   established flows, flows the router itself redirected to DNS (port 53, Gatekeeper's
++ *                   sinkhole port) or to Gatekeeper's waiting room (port 80 asked for on port 80) - no other
++ *                   redirect (review 2026-11-30 C-6), DHCP, DNS to the network's own gateway, IPv6 neighbour
++ *                   discovery / MLD, and for a
+  *                   portal its sign-in ports on its own gateway - then DROP, on every router address
+  *   through it      out by a WAN interface or the bound VPN client only (only the VPN client while the kill switch
+  *                   is on - so the kill switch now also holds for a portal network and for IPv6), established
+@@ -53,6 +55,11 @@
+  *                   opens that one-way path: new connections in from that source, replies back to it. The engine's
+  *                   own ACCEPT still decides. Never from a WAN, a VPN client, a wildcard or another guest network;
+  *                   never into a portal. A guest-as-source policy stays held here (Rule Status says so)
++ *   AiMesh nodes    reaper 2026-12-01 (review 2026-11-30 C-1) REAPER-GUEST-NONODE-HDR: no exemption on a guest
++ *                   interface - the node set is MACs only and a guest can copy a node's MAC. A node MAC there meets
++ *                   the same rules as any guest; what the two DROPs take from one is counted and logged (rg_nodemac).
++ *                   The main network keeps the shared exemption (Gatekeeper, rules engine, Policy Routing, the
++ *                   encrypted-DNS block)
+  * Hooked by hook.sh (rc/reaper_hook.c) right after Warden; re-applied at every firewall build's tail and after every
+  * guest-network change. The main LAN (br0) and networks paired with the Main Network are never touched.
+  */
+@@ -65,6 +72,7 @@
+ #include "rc.h"
+ #include <shared.h>
+ #include "reaper_hook.h"
++#include <reaper_fwlog.h>
+ 
+ #define RG_DIR		"/tmp/rguest"
+ #define RG_APPLY	RG_DIR "/apply.sh"
+@@ -538,6 +546,29 @@ static void rg_policy_vpn(struct rg_net *g, const char *rl, const int rgw[5])
+ 	}
+ }
+ 
++/* REAPER-GUEST-DNATPORTS: Gatekeeper's DNS sinkhole port (rc/gatekeeper.c GK_SINK_PORT - keep the two equal; a lean
++ * test compares them) */
++#define RG_GK_SINK_PORT "5300"
++
++/* REAPER-GUEST-NONODE-HELPER (review 2026-11-30 C-1, owner 2026-12-01): a packet from an AiMesh node's MAC that the
++ * DROP right after these rules takes is counted (the first rule has no target: a counter only) and logged at most once
++ * a minute per rule (burst 3), prefix "REAPER-GUEST-NODEMAC:". No verdict - the DROP decides. The log rule takes its
++ * target from shared/reaper_fwlog.h like every rc log rule (rfl_sh_rule: NFLOG group 43 to the collector while it
++ * runs, else the limited LOG; picked when the script RUNS). The 1/min bucket sits in the command, so both forms are
++ * limited. Every argument stays inside the batch queue's character set (_rgq: no space, no quote - hence the prefix
++ * ends in ':'), so the rules load in the one commit. Counters: iptables -nvL REAPER_GUI / REAPER_GUF (and ip6tables);
++ * lines: the collector's logs in /tmp/reaper/fwlog/, or the System Log (fallback). The Firewall Log page does not list them. */
++#define RG_NODEMAC_LIMIT "-m limit --limit 1/min --limit-burst 3"
++#define RG_NODEMAC_PREFIX "REAPER-GUEST-NODEMAC:"
++static void rg_nodemac(FILE *f, const char *T, const char *C, const char *X)
++{
++	char cmd[192];
++
++	fprintf(f, "%s -A %s -i %s -m set --match-set " REAPER_AIMESH_SET " src\n", T, C, X);
++	snprintf(cmd, sizeof(cmd), "%s -A %s -i %s -m set --match-set " REAPER_AIMESH_SET " src " RG_NODEMAC_LIMIT, T, C, X);
++	rfl_sh_rule(f, cmd, RFL_G_REAPER, RG_NODEMAC_PREFIX, "");
++}
++
+ /* the rules of one interface X of guest network g, family v6 (0/1). bridge_only: X is a portal's bridge. */
+ static void rg_iface(FILE *f, const struct rg_net *g, const char *X, int v6, int bridge_only,
+ 		     char wan4[][IFNAMSIZ], int nw4, const char *wan6)
+@@ -549,8 +580,23 @@ static void rg_iface(FILE *f, const struct rg_net *g, const char *X, int v6, int
+ 	int vpn_only = g->killsw && g->vpnif[0];
+ 
+ 	/* ---- to the router ---- */
+-	fprintf(f, "%s -A REAPER_GUI -i %s -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n", T, X);
+-	fprintf(f, "%s -A REAPER_GUI -i %s -m conntrack --ctstate RELATED,ESTABLISHED,DNAT -j RETURN\n", T, X);
++	fprintf(f, "%s -A REAPER_GUI -i %s -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n", T, X);
++	/* REAPER-GUEST-DNATPORTS (review 2026-11-30 C-6): a connection the router redirected to itself passes only when
++	 * a guest needs it - DNS (port 53: DNS Director's rule for the network, the guests' own DNS redirect; Gatekeeper's
++	 * sinkhole port for a held device) and Gatekeeper's waiting room (port 80, and only what was asked for on port 80).
++	 * Before, ANY redirected connection was let through: with Web Access from WAN on, a guest reached the router's
++	 * login page through the WAN address (stock VSERVER + the stock "DNAT to the web port" accept). Any other redirect
++	 * that ends on the router - remote access, a port forward to the router itself, a rules-engine redirect of another
++	 * service - meets this chain's DROP from a guest network. Not on a closed interface (a portal's bridge, a portal's
++	 * IPv6): nothing is redirected there. */
++	if (!closed) {
++		fprintf(f, "%s -A REAPER_GUI -i %s -p udp --dport 53 -m conntrack --ctstate DNAT -j RETURN\n", T, X);
++		fprintf(f, "%s -A REAPER_GUI -i %s -p tcp --dport 53 -m conntrack --ctstate DNAT -j RETURN\n", T, X);
++		fprintf(f, "%s -A REAPER_GUI -i %s -p udp --dport " RG_GK_SINK_PORT " -m conntrack --ctstate DNAT -j RETURN\n", T, X);
++		fprintf(f, "%s -A REAPER_GUI -i %s -p tcp --dport " RG_GK_SINK_PORT " -m conntrack --ctstate DNAT -j RETURN\n", T, X);
++		if (!g->portal)
++			fprintf(f, "%s -A REAPER_GUI -i %s -p tcp --dport 80 -m conntrack --ctstate DNAT --ctorigdstport 80 -j RETURN\n", T, X);
++	}
+ 	if (v6)
+ 		for (k = 0; k < 8; k++)
+ 			fprintf(f, "%s -A REAPER_GUI -i %s -p ipv6-icmp --icmpv6-type %d -j RETURN\n", T, X,
+@@ -568,6 +614,12 @@ static void rg_iface(FILE *f, const struct rg_net *g, const char *X, int v6, int
+ 		if (!v6 && !g->portal && g->mdns)
+ 			fprintf(f, "%s -A REAPER_GUI -i %s -p udp --dport 5353 -j RETURN\n", T, X);
+ 	}
++	/* REAPER-GUEST-NONODE-GUI (review 2026-11-30 C-1, owner 2026-12-01): no AiMesh node exemption on a guest
++	 * interface. The node set (reaper_aimesh) holds MACs only, and a MAC is whatever the sender puts in its frames:
++	 * the RETURN that stood first in this chain let a guest that copied a node's MAC reach every router service. A
++	 * node manages itself over the main network; a node MAC here is a guest like any other. What this DROP takes from
++	 * one is counted and logged (rg_nodemac) - the reading that tells whether a real node ever needs more here. */
++	rg_nodemac(f, T, "REAPER_GUI", X);
+ 	fprintf(f, "%s -A REAPER_GUI -i %s -j DROP\n", T, X);
+ 
+ 	/* ---- through the router ---- */
+@@ -583,7 +635,6 @@ static void rg_iface(FILE *f, const struct rg_net *g, const char *X, int v6, int
+ 					outs[no++] = wan4[k];
+ 		}
+ 		fprintf(f, "%s -A REAPER_GUF -i %s -o %s -j RETURN\n", T, X, X);
+-		fprintf(f, "%s -A REAPER_GUF -i %s -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n", T, X);
+ 		/* 2026-11-14 (field reports, v3.7.7; owner): DNS Director's rule for this network can send its DNS to a resolver
+ 		 * on the main network (a Pi-hole, AdGuard Home). The router made that redirect (DNAT), the admin chose it, and
+ 		 * the stock FORWARD rule that accepts every redirected connection let it through before v3.7.7; this chain runs
+@@ -651,6 +702,9 @@ static void rg_iface(FILE *f, const struct rg_net *g, const char *X, int v6, int
+ 					fprintf(f, "%s -A REAPER_GUF -i %s -o %s -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n",
+ 						T, X, g->zp[k].a);
+ 	}
++	/* REAPER-GUEST-NONODE-GUF (C-1): no node exemption on the way through either - the RETURN that stood after the
++	 * network's own bridge took a copied node MAC past the WAN-only and kill-switch limits. Counted and logged as above */
++	rg_nodemac(f, T, "REAPER_GUF", X);
+ 	fprintf(f, "%s -A REAPER_GUF -i %s -j DROP\n", T, X);
+ 	if (!closed) {
+ 		fprintf(f, "%s -A REAPER_GUF -o %s -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n", T, X);
+diff --git a/release/src/router/rc/rwarden.c b/release/src/router/rc/rwarden.c
+index 3e39ff11d7..98c40eabe9 100644
+--- a/release/src/router/rc/rwarden.c
++++ b/release/src/router/rc/rwarden.c
+@@ -1270,8 +1270,23 @@ static void rw_gen_update(int warden)
+ 	  "# ingested token through these before ipset add. v4: 0/8 10/8 127/8\n"
+ 	  "# 169.254/16 172.16-31 192.168/16 100.64-127 (CGNAT) 224-255. v6:\n"
+ 	  "# unspecified/loopback, link-local fe80-febf, ULA fc/fd, multicast ff.\n"
+-	  "rw_f4() { grep -vE '^(0\\.|10\\.|127\\.|169\\.254\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.|22[4-9]\\.|2[34][0-9]\\.|25[0-5]\\.)'; }\n"
+-	  "rw_f6() { grep -viE '^(::|0{1,4}:|fe[89ab]|f[cd]|ff)'; }\n");
++	  "# REAPER-WARDEN-WIDE (review 2026-11-30 F-7): a range is dropped when it OVERLAPS a reserved range, not only when\n"
++	  "# its text starts inside one (192.0.0.0/8 holds 192.168.0.0/16, 100.0.0.0/8 the carrier-NAT range), and nothing wider\n"
++	  "# than /8 (IPv4) or /16 (IPv6) is taken: no feed and no country lists half of the Internet as one range.\n"
++	  "# (no ^ in these awk programs: busybox awk has it only with CONFIG_FEATURE_AWK_LIBM; p[] is a doubling table)\n"
++	  "rw_f4() { awk -F'[./]' 'BEGIN { p[0] = 1; for (i = 1; i <= 32; i++) p[i] = p[i - 1] * 2\n"
++	  "  n = split(\"0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/3\", r, \" \")\n"
++	  "  for (i = 1; i <= n; i++) { split(r[i], q, \"[./]\"); rs[i] = ((q[1] * 256 + q[2]) * 256 + q[3]) * 256 + q[4]; re[i] = rs[i] + p[32 - q[5]] - 1 } }\n"
++	  "  { l = ($5 == \"\") ? 32 : $5 + 0; if ($1 > 255 || $2 > 255 || $3 > 255 || $4 > 255 || l < 8 || l > 32) next\n"
++	  "    a = (($1 * 256 + $2) * 256 + $3) * 256 + $4; z = p[32 - l]; s = int(a / z) * z; e = s + z - 1\n"
++	  "    for (i = 1; i <= n; i++) if (s <= re[i] && e >= rs[i]) next\n"
++	  "    print }'; }\n"
++	  "rw_f6() { grep -viE '^(::|0{1,4}:|fe[89ab]|f[cd]|ff)' | awk -F/ '{ if ($2 != \"\" && $2 + 0 < 16) next; print }'; }\n"
++	  "# do the entries in these files add up to more than a threat list can honestly hold? IPv4: over 2^28 addresses\n"
++	  "# (1/16 of all of them; the widest shipped feed is about 2^24); IPv6: over 2^56 /64s\n"
++	  "rw_wide() { cat \"$@\" 2>/dev/null | awk -F/ 'BEGIN { p[0] = 1; for (i = 1; i <= 64; i++) p[i] = p[i - 1] * 2 }\n"
++	  "  { if ($1 ~ /:/) { l = ($2 == \"\") ? 128 : $2 + 0; if (l <= 64) w6 += p[64 - l] } else { l = ($2 == \"\") ? 32 : $2 + 0; if (l <= 32) w4 += p[32 - l] } }\n"
++	  "  END { exit !(w4 > p[28] || w6 > p[56]) }'; }\n");
+ 	if (!warden)
+ 		goto domains;
+ 	fprintf(f,
+@@ -1381,6 +1396,19 @@ static void rw_gen_update(int warden)
+ 	 * entry (restore aborts at the first syntax error even with -!) can
+ 	 * never cost the rest of the set. */
+ 	fprintf(f,
++	  "# REAPER-WARDEN-WIDE: a wrong or hostile feed must not be able to cut the network off from the Internet. Entries\n"
++	  "# that add up to too much are not loaded and the last good set stays; a set that is ALREADY that wide (loaded by an\n"
++	  "# earlier version, kept in the saved copy) is emptied.\n"
++	  "if rw_wide $NEW $NEW6; then\n"
++	  "  logger -t rwarden \"threat feeds: the entries add up to more than a threat list can hold - NOT loaded, the last good set stays\"\n"
++	  "  : > $NEW; : > $NEW6\n"
++	  "fi\n"
++	  "{ ipset save rw_threat 2>/dev/null; ipset save rw_threat6 2>/dev/null; } | awk '$1 == \"add\" { print $3 }' > $TMP.cur\n"
++	  "if rw_wide $TMP.cur; then\n"
++	  "  logger -t rwarden \"threat set in use covers more than a threat list can hold - emptied\"\n"
++	  "  ipset flush rw_threat 2>/dev/null; ipset flush rw_threat6 2>/dev/null\n"
++	  "fi\n"
++	  "rm -f $TMP.cur\n"
+ 	  "if [ -s $NEW ]; then\n"
+ 	  "  ipset create rw_threat_tmp hash:net maxelem " RW_THREAT_MAXELEM_S " -exist; ipset flush rw_threat_tmp\n"
+ 	  "  sort -u $NEW | sed 's/^/add rw_threat_tmp /' > $TMP.rst\n"
+@@ -2233,7 +2261,9 @@ static void rw_gen_dns(void)
+ 	  "  HL=0; grep -q '^reaper-hitlog=' \"$CONF\" 2>/dev/null && HL=1\n"
+ 	  "  N=$(cat \"$CNT\" 2>/dev/null); case \"$N\" in ''|*[!0-9]*) N=0;; esac\n"
+ 	  "  U=$(cat \"$UPD\" 2>/dev/null); case \"$U\" in ''|*[!0-9]*) U=0;; esac\n"
+-	  "  P=$(wc -l < \"$HF\" 2>/dev/null | tr -d ' '); case \"$P\" in ''|*[!0-9]*) P=0;; esac\n"
++	  /* REAPER-RUN-NOFOLLOW (review 2026-11-30 D-6): the hit log sits in dnsmasq's own folder - read through rstore,
++	   * never through a link or from a FIFO swapped in at the name */
++	  "  P=$(${RSTORE:-/usr/sbin/rstore} read \"$HF\" 1048576 2>/dev/null | wc -l | tr -d ' '); case \"$P\" in ''|*[!0-9]*) P=0;; esac\n"
+ 	  "  DD=0; [ \"$(_nv dnsfilter_enable_x)\" = 1 ] && [ \"$(_nv dnsfilter_mode)\" != 0 ] && DD=1\n"
+ 	  "  CAN=0; grep -q '^address=/use-application-dns.net/' /etc/dnsmasq.conf 2>/dev/null && CAN=1\n"
+ 	  "  # where the blocked-lookup history goes (Long-Term Storage): usb + volume name, jffs, or nothing\n"
+diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index 0ea2df9455..35f39b8b01 100644
+--- a/release/src/router/rc/services.c
++++ b/release/src/router/rc/services.c
+@@ -25678,6 +25678,7 @@ _dprintf("nat_rule: the nat rule file was not ready. wait %d seconds...\n", retr
+ #ifdef RTCONFIG_MULTILAN_CFG
+ 	reaper_guest_nat_reassert();	/* 2026-11-14: the restore took the guests' DNS redirect with it (rc/reaper_guest.c) */
+ #endif
++	reaper_fw_nat_reassert();	/* REAPER-FW-NAT-REASSERT (review 2026-11-30 C-4): and the rules engine's nat chains (rc/reaper_fw.c) */
+ 
+ #ifdef RTCONFIG_MULTIWAN_IF
+ 	int i;
+diff --git a/release/src/router/rc/timemachine.c b/release/src/router/rc/timemachine.c
+index f74ae27aa1..12231f7693 100644
+--- a/release/src/router/rc/timemachine.c
++++ b/release/src/router/rc/timemachine.c
+@@ -508,13 +508,26 @@ void clear_timemachine_tokeninfo()
+ 	fclose(fp);
+ }
+ 
++/* REAPER-TM-NAME (ASUS releases of 2026-11-17, item B7): the Time Machine disk setting names ONE folder under
++ * /tmp/mnt. Checked here, where it is used, because a setting can arrive by other roads than the page (a restored
++ * backup, a script). An empty name passes: the caller reports it as before. */
++static int reaper_tm_name_ok(const char *s)
++{
++	if (strlen(s) > 255 || strchr(s, '/') || strcmp(s, ".") == 0 || strcmp(s, "..") == 0)
++		return 0;
++	for (; *s; s++)
++		if ((unsigned char)*s < 0x20 || *s == 0x7f)
++			return 0;
++	return 1;
++}
++
+ int start_timemachine()
+ {
+ 	int ret = 0;
+-	char cnid_path[80];
+-	char backup_path[80];
++	char cnid_path[PATH_MAX];	/* REAPER-TM-NAME: was 80 / 80 / 100, filled by sprintf() from the disk name */
++	char backup_path[PATH_MAX];
+ 	//char token_path[80];
+-	char test_log[100];
++	char test_log[400];
+ 	char *mount_point_name;
+ 
+ 	char prefix[] = "usb_pathXXXXXXXXXXXXXXXXX_", tmp[100];
+@@ -555,6 +568,10 @@ int start_timemachine()
+ 		logmessage("Timemachine", "no device name to backup");
+ 		return -1;
+ 	}
++	if (!reaper_tm_name_ok(nvram_safe_get("tm_device_name"))) {	/* REAPER-TM-NAME */
++		logmessage("Timemachine", "the disk setting is not the name of a folder - not started");
++		return -1;
++	}
+ #if 1
+ 	if(nvram_match("tm_ui_setting", "1")){
+ 		logmessage("Timemachine", "User select disk start TimeMachine");
+@@ -567,7 +584,7 @@ int start_timemachine()
+ 		&& (nvram_match("tm_usb_path_pid",usb1_pid)) 
+ 		&& (nvram_match("tm_usb_path_serial",usb1_serial)))
+ 	{
+-		sprintf(test_log, "Time Machine interface1 change %s -> %s", nvram_safe_get("tm_device_name"),nvram_safe_get("tm_partition_num"));
++		snprintf(test_log, sizeof(test_log), "Time Machine interface1 change %s -> %s", nvram_safe_get("tm_device_name"),nvram_safe_get("tm_partition_num"));
+ 		mount_point_name = find_mountpoint(nvram_safe_get("tm_device_name"));
+ 		logmessage("Timemachine", test_log);
+ 	}
+@@ -576,7 +593,7 @@ int start_timemachine()
+ 		&& (nvram_match("tm_usb_path_pid",usb2_pid))
+ 		&& (nvram_match("tm_usb_path_serial",usb2_serial)))
+ 	{
+-		sprintf(test_log, "tm_device_name interface2 change %s -> %s", nvram_safe_get("tm_device_name"),nvram_safe_get("tm_partition_num"));
++		snprintf(test_log, sizeof(test_log), "tm_device_name interface2 change %s -> %s", nvram_safe_get("tm_device_name"),nvram_safe_get("tm_partition_num"));
+ 		mount_point_name = find_mountpoint(nvram_safe_get("tm_device_name"));
+ 		logmessage("Timemachine", test_log);
+ 	}else{
+@@ -614,8 +631,8 @@ int start_timemachine()
+ 	reaper_secure_dir(AVAHI_SERVICES_PATH, 0755);	/* review 2026-11-11 (C-3) */
+ 
+ 	// Create directory for use by cnid_metad and cnid_dbd daemon
+-	sprintf(cnid_path, "%s/%s", mount_point_name, CNID_DIR_NAME);
+-	sprintf(backup_path, "%s", mount_point_name);
++	snprintf(cnid_path, sizeof(cnid_path), "%s/%s", mount_point_name, CNID_DIR_NAME);
++	snprintf(backup_path, sizeof(backup_path), "%s", mount_point_name);
+ 
+ 	//Create token file
+ 	//sprintf(token_path, "%s/%s", mount_point_name, TIMEMACHINE_TOKEN_FILE);
+diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
+index 7ab69cbafb..a7dee8635a 100644
+--- a/release/src/router/rc/usb.c
++++ b/release/src/router/rc/usb.c
+@@ -1636,6 +1636,8 @@ int mount_r(char *mnt_dev, char *mnt_dir, char *_type)
+ 
+ 			if(nvram_invmatch("usb_hfs_opt", ""))
+ 				sprintf(options + strlen(options), "%s%s", options[0] ? "," : "", nvram_safe_get("usb_hfs_opt"));
++			if (nvram_match("reaper_usb_nosuid", "1"))	/* REAPER-USB-NOSUID: mount(8) turns it into the flag */
++				sprintf(options + strlen(options), ",nosuid" + (options[0] ? 0 : 1));
+ 		}
+ #ifdef RTCONFIG_USB_CDROM
+ 		else if(!strncmp(type, "udf", 3)){
+@@ -1664,6 +1666,13 @@ int mount_r(char *mnt_dev, char *mnt_dir, char *_type)
+ #endif
+ 
+ 		if (flags) {
++			/* REAPER-USB-NOSUID (review 2026-11-30 E-2): Administration > System > USB, off by default. On, a setuid bit
++			 * on a USB volume is not honoured, so a crafted ext disk cannot hand root to a process that already runs
++			 * on the box. Off by default because Entware installed on a USB disk relies on it (sudo). In force at the
++			 * next mount. The flag covers every mount(2) here (the ext family); the HFS+ branch passes "nosuid" to
++			 * mount(8), which turns it into the same flag. FAT, exFAT and NTFS carry no setuid bit. */
++			if (nvram_match("reaper_usb_nosuid", "1"))
++				flags |= MS_NOSUID;
+ 			if ((dir_made = mkdir_if_none(mnt_dir))) {
+ 				/* Create the flag file for remove the directory on dismount. */
+ 				snprintf(flagfn, sizeof(flagfn), "%s/.autocreated-dir", mnt_dir);
+@@ -1837,9 +1846,9 @@ int mount_r(char *mnt_dev, char *mnt_dir, char *_type)
+ 			if (ret != 0){ /* give it another try - guess fs */
+ 				TRACE_PT("give it another try - guess fs.\n");
+ #ifndef RTCONFIG_BCMARM
+-				ret = eval("mount", "-o", "noatime,nodev", mnt_dev, mnt_dir);
++				ret = eval("mount", "-o", nvram_match("reaper_usb_nosuid", "1") ? "noatime,nodev,nosuid" : "noatime,nodev", mnt_dev, mnt_dir);	/* REAPER-USB-NOSUID */
+ #else
+-				ret = eval("mount", "-o", "nodev", mnt_dev, mnt_dir);
++				ret = eval("mount", "-o", nvram_match("reaper_usb_nosuid", "1") ? "nodev,nosuid" : "nodev", mnt_dev, mnt_dir);	/* REAPER-USB-NOSUID */
+ #endif
+ 			}
+ 
+diff --git a/release/src/router/reaper_fwsim/reaper_fwsim.c b/release/src/router/reaper_fwsim/reaper_fwsim.c
+index a4b623dd2f..30e0b402c5 100644
+--- a/release/src/router/reaper_fwsim/reaper_fwsim.c
++++ b/release/src/router/reaper_fwsim/reaper_fwsim.c
+@@ -693,6 +693,8 @@ struct rule {
+ 	int has_set, set_neg, set_dir; char set[40];	/* dir 1 = src, 2 = dst */
+ 	int has_ct, ct_neg; unsigned ct;
+ 	int ctdir, ctdir_neg;		/* --ctdir: 1 ORIGINAL, 2 REPLY; the walked packet is ORIGINAL */
++	int has_codp, codp_lo, codp_hi, codp_neg;	/* --ctorigdstport (review 2026-11-30 C-6): the port the connection first
++						 * asked for, before any DNAT / REDIRECT */
+ 	int has_mark, mark_neg; unsigned mark, mark_mask;
+ 	int has_cmark, cmark_neg; unsigned cmark, cmark_mask;
+ 	int has_icmp, icmp_neg, icmp_type;
+@@ -891,6 +893,8 @@ static int parse_rule(struct fw *fw, struct table *t, char *line)
+ 		else if (!strcmp(o, "--match-set")) { snprintf(r->set, sizeof(r->set), "%s", NEXT()); r->has_set = 1; r->set_neg = neg;
+ 			{ const char *fl = (i + 1 < n) ? tok[++i] : "src"; r->set_dir = (fl[0] == 'd') ? 2 : 1; if (strchr(fl, ',')) set_depends(r, "set-dim"); } }
+ 		else if (!strcmp(o, "--state") || !strcmp(o, "--ctstate")) { r->ct = ct_flags(NEXT()); r->has_ct = 1; r->ct_neg = neg; }
++		/* review 2026-11-30 (C-6): guest isolation passes Gatekeeper's waiting room by the port first asked for */
++		else if (!strcmp(o, "--ctorigdstport")) { port_range(NEXT(), &r->codp_lo, &r->codp_hi); r->has_codp = 1; r->codp_neg = neg; }
+ 		else if (!strcmp(o, "--ctdir")) {
+ 			/* v3.2.4: REAPER_PBR opens with `--ctdir REPLY -j RETURN` */
+ 			const char *v = NEXT();
+@@ -986,6 +990,7 @@ struct pkt {
+ 	 * doubtful CONNMARK does not make a MARK expectation inconclusive. */
+ 	char unsure[64]; unsigned unsure_f;	/* %.20s@%.16s#%d = 49 with NUL */
+ 	int natted;
++	int odport;	/* --ctorigdstport: the destination port before the first translation (valid while natted) */
+ 	/* v1.12: every DNAT so far went from one of the router's own addresses to another of its own addresses,
+ 	   same port - the packet still reaches the router (a port forward of the WireGuard port to the LAN address) */
+ 	int self_dnat;
+@@ -1052,6 +1057,7 @@ static int rule_match(const struct rule *r, const struct pkt *p)
+ 	if (r->has_set) { m = set_test(r->set, r->set_dir == 2 ? &p->dst : &p->src); if (r->set_neg ? m : !m) return 0; }
+ 	if (r->has_ct) { m = (r->ct & p->ct) != 0; if (r->ct_neg ? m : !m) return 0; }
+ 	if (r->ctdir) { m = (r->ctdir == 1); if (r->ctdir_neg ? m : !m) return 0; }
++	if (r->has_codp) { m = in_range(p->natted ? p->odport : p->dport, r->codp_lo, r->codp_hi); if (r->codp_neg ? m : !m) return 0; }
+ 	if (r->has_mark) { m = ((p->mark & r->mark_mask) == (r->mark & r->mark_mask)); if (r->mark_neg ? m : !m) return 0; }
+ 	if (r->has_cmark) { m = ((p->cmark & r->cmark_mask) == (r->cmark & r->cmark_mask)); if (r->cmark_neg ? m : !m) return 0; }
+ 	if (r->has_icmp) { m = (p->proto == 1 || p->proto == 58) && p->icmp_type == r->icmp_type; if (r->icmp_neg ? m : !m) return 0; }
+@@ -1120,6 +1126,7 @@ static int apply_dnat(struct ctx *c, const struct rule *r)
+ 		/* v1.12 (field, GT-BE98): own address -> own address, same port, is still the router itself; the
+ 		   translation is kept in the verdict, only the ACCEPT expectation no longer counts it as a miss */
+ 		p->self_dnat = (!p->natted || p->self_dnat) && own_has(&before) && own_has(&p->dst) && bport == p->dport;
++		if (!p->natted) p->odport = bport;	/* --ctorigdstport */
+ 		p->ct |= CT_DNAT; p->natted = 1;
+ 		{ char d[48]; addr_str(&p->dst, d, sizeof(d)); snprintf(c->nat, sizeof(c->nat), "%s:%d", d, p->dport); }
+ 	}
+@@ -1509,7 +1516,7 @@ static void eval_shape(struct witness *w)
+ /* an unconditional rule: nothing but the target */
+ static int r_isplain(const struct rule *r)
+ {
+-	return !r->has_src && !r->has_dst && !r->in[0] && !r->out[0] && r->proto < 0 && !r->has_mac && !r->has_set && !r->has_ct && !r->ctdir &&
++	return !r->has_src && !r->has_dst && !r->in[0] && !r->out[0] && r->proto < 0 && !r->has_mac && !r->has_set && !r->has_ct && !r->ctdir && !r->has_codp &&
+ 	       !r->has_mark && !r->has_cmark && !r->has_dpt && !r->has_spt && !r->nmp && !r->depends[0];
+ }
+ 
+diff --git a/release/src/router/rednsd/rednsd.c b/release/src/router/rednsd/rednsd.c
+index 6326956c5b..15d0a8b932 100644
+--- a/release/src/router/rednsd/rednsd.c
++++ b/release/src/router/rednsd/rednsd.c
+@@ -765,6 +765,12 @@ size_t add_client_opt(unsigned char *m, size_t len, size_t cap, const sockaddr_u
+ 		} else
+ 			i += 4 + l;
+ 	}
++	/* REAPER-EDNS-TRAIL (review 2026-11-30 D-1): the walk must end exactly at the end of the option data. With
++	 * 1-3 bytes left over our option would be appended BEHIND them, and dnsmasq, which walks the same data from
++	 * the front, would stop at the leftover bytes and never find it: the query would be judged as the router's
++	 * own and our option would travel on to the upstream server. Such a query is refused. */
++	if ((unsigned)i != (unsigned)rdlen)
++		return 0;
+ 	/* then insert ours at the end of the OPT RDATA */
+ 	if (len + olen > cap || rdlen + olen > 0xffff)
+ 		return 0;
+diff --git a/release/src/router/rflogd/rflogd.c b/release/src/router/rflogd/rflogd.c
+index 0fef17b9f2..3c96c4549e 100644
+--- a/release/src/router/rflogd/rflogd.c
++++ b/release/src/router/rflogd/rflogd.c
+@@ -1210,6 +1210,35 @@ static void rfl_conf_load(void)
+ 		rfl_conf_parse(&C, t);
+ }
+ 
++/* REAPER-RFLOGD-KERNEL-BEGIN (review 2026-11-30 D-3)
++ * Netlink lets a process that holds CAP_NET_ADMIN send to another process's port (only NETLINK_USERSOCK is open to
++ * everybody), and recv() did not ask who sent: a forged NFULNL_MSG_PACKET from such a process (dnsmasq keeps the
++ * capability) became a firewall-log line - false evidence, or noise that pushed real lines out of the ring. Every
++ * read takes the sender's address now and keeps a message only when the kernel sent it (port id 0); anything else
++ * is dropped and counted, and the first one is logged. Returns what recvfrom() returns for the first message the
++ * kernel sent, or -1 with errno (EAGAIN with MSG_DONTWAIT when only forged ones were waiting). */
++static unsigned long long n_notkernel;
++
++static ssize_t rfl_recv_kernel(int fd, void *buf, size_t len, int flags)
++{
++	struct sockaddr_nl from;
++	socklen_t fl;
++	ssize_t r;
++
++	for (;;) {
++		memset(&from, 0, sizeof(from));
++		fl = sizeof(from);
++		r = recvfrom(fd, buf, len, flags, (struct sockaddr *)&from, &fl);
++		if (r < 0)
++			return r;
++		if (fl >= (socklen_t)sizeof(from) && from.nl_family == AF_NETLINK && from.nl_pid == 0)
++			return r;
++		if (n_notkernel++ == 0)
++			syslog(LOG_WARNING, "dropped a message that did not come from the kernel (sender port %u)", (unsigned)from.nl_pid);
++	}
++}
++/* REAPER-RFLOGD-KERNEL-END */
++
+ /* bind one group; 0 ok, else the errno the kernel answered (EBUSY: someone else owns the group) */
+ static int rfl_bind(int gi)
+ {
+@@ -1235,7 +1264,7 @@ static int rfl_bind(int gi)
+ 		close(fd);
+ 		return EIO;
+ 	}
+-	n = recv(fd, r, sizeof(r), 0);
++	n = rfl_recv_kernel(fd, r, sizeof(r), 0);	/* REAPER-RFLOGD-KERNEL */
+ 	if (n >= (ssize_t)NLMSG_HDRLEN) {
+ 		struct nlmsghdr *h = (struct nlmsghdr *)r;
+ 		if (h->nlmsg_type == NLMSG_ERROR && n >= (ssize_t)(NLMSG_HDRLEN + sizeof(struct nlmsgerr))) {
+@@ -1357,7 +1386,7 @@ int main(void)
+ 				if (!(pf[i].revents & (POLLIN | POLLERR)))
+ 					continue;
+ 				for (;;) {
+-					ssize_t r = recv(sock[i], rb, sizeof(rb), MSG_DONTWAIT);
++					ssize_t r = rfl_recv_kernel(sock[i], rb, sizeof(rb), MSG_DONTWAIT);	/* REAPER-RFLOGD-KERNEL */
+ 					if (r < 0) {
+ 						if (errno == ENOBUFS) {
+ 							/* the kernel dropped at least one batch for this socket; the sequence gap
+diff --git a/release/src/router/shared/defaults.c b/release/src/router/shared/defaults.c
+index 941962a854..861d61f48f 100644
+--- a/release/src/router/shared/defaults.c
++++ b/release/src/router/shared/defaults.c
+@@ -3202,6 +3202,7 @@ struct nvram_tuple router_defaults[] = {
+ 	{ "reaper_sdn_defer", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "reaper_app_allow", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* REAPER-APP-OPTIN 2026-11-28: Administration > System - let the ASUS Router app past the cross-site checks, main network only; off */
+ 	{ "reaper_cbmode", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* REAPER-CBMODE 2026-11-26 (owner): Administration > System > Accessibility, colour-blind mode; off */
++	{ "reaper_usb_nosuid", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* REAPER-USB-NOSUID (review 2026-11-30 E-2): Administration > System > USB, no setuid on USB volumes; off */
+ 	/* review 2026-11-11 (A-C1): the driver's wait for a radio to answer one call, in ms (rc/services.c
+ 	 * reaper_dhd_ioto_apply). 0 = OFF = the driver's own 5000; the Tweaks page has the switch (2000-5000, 3000 recommended) */
+ 	{ "reaper_dhd_ioto", "0", CKN_STR8, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+diff --git a/release/src/router/shared/reaper_resv.c b/release/src/router/shared/reaper_resv.c
+index 336ac21f05..e414f125ad 100644
+--- a/release/src/router/shared/reaper_resv.c
++++ b/release/src/router/shared/reaper_resv.c
+@@ -29,6 +29,7 @@
+ #include <time.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
++#include <dirent.h>
+ 
+ #ifndef REAPER_RESV_HOSTTEST
+ #include <bcmnvram.h>
+@@ -37,7 +38,7 @@
+ #ifndef REAPER_RESV_CONF
+ #define REAPER_RESV_CONF	"/etc/dnsmasq.conf"	/* the main network's generated config */
+ #endif
+-#define RESV_FILES_MAX	8		/* host files followed */
++#define RESV_FILES_MAX	32		/* host files followed (each file of a folder counts) - REAPER-RESV-DNSMASQ */
+ #define RESV_FILE_CAP	(256 * 1024)	/* bytes read of one host file */
+ #define RESV_ENT_MAX	512		/* entries kept (the Devices table holds 512) */
+ #define RESV_TTL	3		/* seconds reaper_resv_ext() answers from its last read */
+@@ -120,25 +121,54 @@ static int resv_name_ok(const char *s, size_t n)
+ 	return 1;
+ }
+ 
+-/* One line of a dhcp-hostsfile (the value of a dhcp-host option):
+- *   [<hwaddr>][,id:<client_id>|*][,set:<tag>][,tag:<tag>][,<ipaddr>][,<hostname>][,<lease_time>][,ignore]
+- * 1 when the line gives a MAC a fixed IPv4 address (mac upper-case, ip canonical, name "" when it has none);
+- * 0 for anything else - a comment, "ignore", a line without both, an IPv6-only line. The first MAC, the first
+- * address and the first name on the line are the ones kept. */
+-int reaper_resv_parse_line(const char *line, char mac[18], char ip[16], char *name, size_t nn)
++/* REAPER-RESV-DNSMASQ (review 2026-11-30 D-5): read the way dnsmasq reads. Before, this read less than dnsmasq from
++ * the same config and files, so a device dnsmasq binds could read as not bound: a NUL byte ended a whole file (dnsmasq
++ * reads on, line by line), only the first MAC of a line counted (dnsmasq binds the address to each of them),
++ * dhcp-hostsdir= and a folder given to dhcp-hostsfile= were not followed, a path ended at its first blank, and the
++ * dhcp-host= lines an admin adds to the config (dnsmasq.conf.add) were not read. Each now counts as dnsmasq counts it.
++ * Still not followed: conf-file= / conf-dir= (the guide says so). The router's own dhcp-host lines stay out - rc
++ * writes them with the MAC repeated as a set: tag (rc/services.c), and the own list is read from nvram. */
++
++/* a '#' starts a comment at the start of a line or after a blank, as in dnsmasq's read_file(); cut it off there */
++static void resv_uncomment(char *s)
++{
++	char *p;
++	int white = 1;
++
++	for (p = s; *p; p++) {
++		if (*p == ' ' || *p == '\t' || *p == '\r') {
++			white = 1;
++			continue;
++		}
++		if (white && *p == '#') {
++			*p = 0;
++			return;
++		}
++		white = 0;
++	}
++}
++
++/* One dhcp-host value (a line of a dhcp-hostsfile, or what follows "dhcp-host=" in the config):
++ *   [<hwaddr>[,<hwaddr>...]][,id:<client_id>|*][,set:<tag>][,tag:<tag>][,<ipaddr>][,<hostname>][,<lease_time>][,ignore]
++ * Returns the number of MACs kept in macs (at most maxm; upper-case), with the first IPv4 address in ip (canonical)
++ * and the first host name in name ("" when none); 0 when the line binds nothing - a comment, "ignore", no MAC, no
++ * IPv4 address (an IPv6-only line). *own (may be NULL) = 1 when a set: tag repeats one of the MACs: the form rc
++ * writes for the router's own list. */
++static int resv_parse(const char *line, char macs[][18], int maxm, char ip[16], char *name, size_t nn, int *own)
+ {
+-	char buf[512], *p, *tok, *e;
++	char buf[512], tags[4][24], *p, *tok, *e, m[18];
+ 	size_t l;
+-	int have_mac = 0, have_ip = 0, have_name = 0;
++	int nm = 0, nt = 0, have_ip = 0, have_name = 0, i, k;
+ 
+-	mac[0] = ip[0] = 0;
++	ip[0] = 0;
+ 	if (name && nn)
+ 		name[0] = 0;
++	if (own)
++		*own = 0;
+ 	if (!line)
+ 		return 0;
+ 	snprintf(buf, sizeof(buf), "%s", line);
+-	if ((p = strchr(buf, '#')) != NULL)	/* a comment runs to the end of the line */
+-		*p = 0;
++	resv_uncomment(buf);
+ 	for (tok = buf; tok; tok = p) {
+ 		if ((p = strchr(tok, ',')) != NULL)
+ 			*p++ = 0;
+@@ -151,14 +181,21 @@ int reaper_resv_parse_line(const char *line, char mac[18], char ip[16], char *na
+ 		if (l == 0)
+ 			continue;
+ 		if (!strcasecmp(tok, "ignore")) {	/* dnsmasq never answers this client: not a reservation */
+-			have_mac = have_ip = 0;
++			nm = 0;
+ 			break;
+ 		}
+-		if (!strncasecmp(tok, "set:", 4) || !strncasecmp(tok, "tag:", 4) || !strncasecmp(tok, "net:", 4) ||
+-		    !strncasecmp(tok, "id:", 3) || tok[0] == '[')
++		if (!strncasecmp(tok, "set:", 4)) {
++			if (nt < 4 && l - 4 < sizeof(tags[0]))
++				memcpy(tags[nt++], tok + 4, l - 3);
+ 			continue;
+-		if (!have_mac && resv_mac(tok, l, mac)) {
+-			have_mac = 1;
++		}
++		if (!strncasecmp(tok, "tag:", 4) || !strncasecmp(tok, "net:", 4) || !strncasecmp(tok, "id:", 3) || tok[0] == '[')
++			continue;
++		if (resv_mac(tok, l, m)) {
++			if (nm < maxm) {
++				memcpy(macs[nm], m, 18);
++				nm++;
++			}
+ 			continue;
+ 		}
+ 		if (!have_ip && resv_ip4(tok, l, ip)) {
+@@ -172,12 +209,32 @@ int reaper_resv_parse_line(const char *line, char mac[18], char ip[16], char *na
+ 			have_name = 1;
+ 		}
+ 	}
+-	if (!have_mac || !have_ip) {
+-		mac[0] = ip[0] = 0;
++	if (!nm || !have_ip) {
++		ip[0] = 0;
+ 		if (name && nn)
+ 			name[0] = 0;
+ 		return 0;
+ 	}
++	if (own)
++		for (k = 0; k < nt && !*own; k++)
++			for (i = 0; i < nm; i++)
++				if (!strcasecmp(tags[k], macs[i])) {
++					*own = 1;
++					break;
++				}
++	return nm;
++}
++
++/* 1 when the line gives a MAC a fixed IPv4 address (mac upper-case, ip canonical, name "" when it has none), 0 for
++ * anything else. The first MAC, the first address and the first name on the line are the ones returned. */
++int reaper_resv_parse_line(const char *line, char mac[18], char ip[16], char *name, size_t nn)
++{
++	char m[1][18];
++
++	mac[0] = 0;
++	if (!resv_parse(line, m, 1, ip, name, nn, NULL))
++		return 0;
++	memcpy(mac, m[0], 18);
+ 	return 1;
+ }
+ 
+@@ -196,8 +253,9 @@ int reaper_resv_has(const char *list, const char *mac)
+ 	return 0;
+ }
+ 
+-/* a regular file's text, at most cap bytes; NULL when it is absent, not a regular file or unreadable */
+-static char *resv_slurp(const char *path, size_t cap)
++/* a regular file's bytes, at most cap, with *len set to their number (a NUL byte inside does not end it); NULL when
++ * it is absent, not a regular file or unreadable */
++static char *resv_slurp(const char *path, size_t cap, size_t *len)
+ {
+ 	struct stat st;
+ 	char *b;
+@@ -205,6 +263,7 @@ static char *resv_slurp(const char *path, size_t cap)
+ 	ssize_t r;
+ 	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+ 
++	*len = 0;
+ 	if (fd < 0)
+ 		return NULL;
+ 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !(b = malloc(cap + 1))) {
+@@ -215,68 +274,205 @@ static char *resv_slurp(const char *path, size_t cap)
+ 		got += (size_t)r;
+ 	close(fd);
+ 	b[got] = 0;
++	*len = got;
+ 	return b;
+ }
+ 
+-/* The fixed addresses the host files named in the dnsmasq config `conf` give, as "<MAC>IP>>name" records (the
+- * dhcp_staticlist form, DNS field empty), one record per MAC, the first one found. malloc'd; "" when there is
+- * none; NULL only when memory ran out. */
++/* the next line of b[0..n) from *pos: *ln = its start; returns its length up to its first NUL byte (what dnsmasq's
++ * line reader keeps of such a line), -1 when no line is left. *pos moves past the newline. */
++static long resv_next_line(const char *b, size_t n, size_t *pos, const char **ln)
++{
++	size_t s = *pos, e, z;
++
++	if (s >= n)
++		return -1;
++	for (e = s; e < n && b[e] != '\n'; e++)
++		;
++	*pos = e < n ? e + 1 : n;
++	for (z = s; z < e && b[z]; z++)
++		;
++	*ln = b + s;
++	return (long)(z - s);
++}
++
++/* p onto the list of host files, once */
++static void resv_add_file(char files[][256], int *nf, const char *p)
++{
++	size_t l = strlen(p);
++	int i;
++
++	if (*nf >= RESV_FILES_MAX || l >= 256)
++		return;
++	for (i = 0; i < *nf; i++)
++		if (!strcmp(files[i], p))
++			return;
++	memcpy(files[*nf], p, l + 1);
++	(*nf)++;
++}
++
++/* the names dnsmasq passes over in a folder: dot files, '~' backups, "#...#" */
++static int resv_skip_name(const char *n)
++{
++	size_t l = strlen(n);
++
++	return l == 0 || n[0] == '.' || n[l - 1] == '~' || (n[0] == '#' && n[l - 1] == '#');
++}
++
++static int resv_cmp(const void *a, const void *b)
++{
++	return strcmp((const char *)a, (const char *)b);
++}
++
++/* a host-file path onto the list - a folder as each file in it, in name order (dnsmasq reads a folder given to
++ * dhcp-hostsfile= that way, and dhcp-hostsdir= is always one). dir_only: anything but a folder is passed over. */
++static void resv_add_path(char files[][256], int *nf, const char *path, int dir_only)
++{
++	struct stat st;
++
++	if (*path != '/' || strlen(path) >= 256 || stat(path, &st) != 0)
++		return;		/* an absolute path that is there */
++	if (S_ISDIR(st.st_mode)) {
++		char names[RESV_FILES_MAX][128];
++		struct dirent *de;
++		DIR *d = opendir(path);
++		int nn = 0, k;
++
++		if (!d)
++			return;
++		while (nn < RESV_FILES_MAX && (de = readdir(d)) != NULL) {
++			size_t dl = strlen(de->d_name);
++
++			if (!resv_skip_name(de->d_name) && dl < sizeof(names[0])) {
++				memcpy(names[nn], de->d_name, dl + 1);
++				nn++;
++			}
++		}
++		closedir(d);
++		qsort(names, (size_t)nn, sizeof(names[0]), resv_cmp);
++		for (k = 0; k < nn; k++) {
++			char full[256];
++
++			if ((size_t)snprintf(full, sizeof(full), "%s/%s", path, names[k]) < sizeof(full))
++				resv_add_file(files, nf, full);
++		}
++		return;
++	}
++	if (!dir_only)
++		resv_add_file(files, nf, path);
++}
++
++/* one config line: 1 dhcp-hostsfile, 2 dhcp-hostsdir, 3 dhcp-host, 0 anything else; *val = its value, trimmed (blanks
++ * around '=' allowed, a comment cut off, the value running to the end of the line - dnsmasq's rules) */
++static int resv_conf_opt(char *l, char **val)
++{
++	char *p, *e, *k;
++
++	resv_uncomment(l);
++	for (k = l; *k == ' ' || *k == '\t'; k++)
++		;
++	e = k + strlen(k);
++	while (e > k && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
++		*--e = 0;
++	if (!(p = strchr(k, '=')))
++		return 0;
++	for (*val = p + 1; **val == ' ' || **val == '\t'; (*val)++)
++		;
++	for (e = p; e > k && (e[-1] == ' ' || e[-1] == '\t'); e--)
++		;
++	*e = 0;
++	if (!strcmp(k, "dhcp-hostsfile"))
++		return 1;
++	if (!strcmp(k, "dhcp-hostsdir"))
++		return 2;
++	if (!strcmp(k, "dhcp-host"))
++		return 3;
++	return 0;
++}
++
++/* the records of one dhcp-host value onto *out ("<MAC>IP>>name"; the first record of a MAC is kept), one per MAC;
++ * from_conf: a line of the config itself, where the router's own lines are passed over. -1 = out of memory. */
++static int resv_add_value(char **out, size_t *cap, size_t *len, int *n, const char *v, int from_conf)
++{
++	char macs[8][18], ip[16], name[64], rec[120];
++	int nm, own = 0, i;
++
++	if (!(nm = resv_parse(v, macs, 8, ip, name, sizeof(name), &own)) || (from_conf && own))
++		return 0;
++	for (i = 0; i < nm && *n < RESV_ENT_MAX; i++) {
++		size_t rl;
++
++		if (reaper_resv_has(*out, macs[i]))
++			continue;
++		rl = (size_t)snprintf(rec, sizeof(rec), "<%s>%s>>%s", macs[i], ip, name);
++		if (rl >= sizeof(rec))
++			continue;
++		if (*len + rl + 1 > *cap) {
++			char *t = realloc(*out, *cap * 2 + rl);
++
++			if (!t)
++				return -1;
++			*out = t;
++			*cap = *cap * 2 + rl;
++		}
++		memcpy(*out + *len, rec, rl + 1);
++		*len += rl;
++		(*n)++;
++	}
++	return 0;
++}
++
++/* The fixed addresses the dnsmasq config `conf` gives from outside the router's own list - its dhcp-host lines and
++ * the host files and folders it names - as "<MAC>IP>>name" records (the dhcp_staticlist form, DNS field empty), one
++ * record per MAC, the first one found. malloc'd; "" when there is none; NULL only when memory ran out. */
+ char *reaper_resv_ext_from(const char *conf)
+ {
+-	char files[RESV_FILES_MAX][256], *c, *line, *sv = NULL, *out;
+-	size_t cap = 256, len = 0;
++	char files[RESV_FILES_MAX][256], *c, *out;
++	const char *ln;
++	size_t cap = 256, len = 0, clen = 0, pos = 0;
++	long ll;
+ 	int nf = 0, i, n = 0;
+ 
+ 	if (!(out = malloc(cap)))
+ 		return NULL;
+ 	out[0] = 0;
+-	if (!conf || !(c = resv_slurp(conf, RESV_FILE_CAP)))
++	if (!conf || !(c = resv_slurp(conf, RESV_FILE_CAP, &clen)))
+ 		return out;
+-	for (line = strtok_r(c, "\n", &sv); line && nf < RESV_FILES_MAX; line = strtok_r(NULL, "\n", &sv)) {
+-		const char *p = line, *e;
++	while ((ll = resv_next_line(c, clen, &pos, &ln)) >= 0) {
++		char l[512], *v = NULL;
++		int kind;
+ 
+-		while (*p == ' ' || *p == '\t')
+-			p++;
+-		if (strncmp(p, "dhcp-hostsfile=", 15) != 0)
++		if ((size_t)ll >= sizeof(l))
+ 			continue;
+-		p += 15;
+-		for (e = p; *e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '#'; e++)
+-			;
+-		if (*p != '/' || (size_t)(e - p) >= sizeof(files[0]))
+-			continue;	/* an absolute path only */
+-		memcpy(files[nf], p, (size_t)(e - p));
+-		files[nf][e - p] = 0;
+-		for (i = 0; i < nf && strcmp(files[i], files[nf]); i++)
+-			;
+-		if (i == nf)
+-			nf++;
++		memcpy(l, ln, (size_t)ll);
++		l[ll] = 0;
++		kind = resv_conf_opt(l, &v);
++		if (kind == 3 && n < RESV_ENT_MAX && resv_add_value(&out, &cap, &len, &n, v, 1) < 0) {
++			free(c);
++			free(out);
++			return NULL;
++		}
++		if (kind == 1 || kind == 2)
++			resv_add_path(files, &nf, v, kind == 2);
+ 	}
+ 	free(c);
+ 	for (i = 0; i < nf && n < RESV_ENT_MAX; i++) {
+-		char *f = resv_slurp(files[i], RESV_FILE_CAP);
++		size_t fl = 0, fp = 0;
++		char *f = resv_slurp(files[i], RESV_FILE_CAP, &fl);
+ 
+-		sv = NULL;
+-		for (line = f ? strtok_r(f, "\n", &sv) : NULL; line && n < RESV_ENT_MAX; line = strtok_r(NULL, "\n", &sv)) {
+-			char mac[18], ip[16], name[64], rec[120];
+-			size_t rl;
++		if (!f)
++			continue;
++		while (n < RESV_ENT_MAX && (ll = resv_next_line(f, fl, &fp, &ln)) >= 0) {
++			char l[512];
+ 
+-			if (!reaper_resv_parse_line(line, mac, ip, name, sizeof(name)) || reaper_resv_has(out, mac))
++			if ((size_t)ll >= sizeof(l))
+ 				continue;
+-			rl = (size_t)snprintf(rec, sizeof(rec), "<%s>%s>>%s", mac, ip, name);
+-			if (len + rl + 1 > cap) {
+-				char *t = realloc(out, cap * 2 + rl);
+-
+-				if (!t) {
+-					free(f);
+-					free(out);
+-					return NULL;
+-				}
+-				out = t;
+-				cap = cap * 2 + rl;
++			memcpy(l, ln, (size_t)ll);
++			l[ll] = 0;
++			if (resv_add_value(&out, &cap, &len, &n, l, 0) < 0) {
++				free(f);
++				free(out);
++				return NULL;
+ 			}
+-			memcpy(out + len, rec, rl + 1);
+-			len += rl;
+-			n++;
+ 		}
+ 		free(f);
+ 	}
+diff --git a/release/src/router/wallguard/rstore.c b/release/src/router/wallguard/rstore.c
+index 1c6c62c040..646c57fc0b 100644
+--- a/release/src/router/wallguard/rstore.c
++++ b/release/src/router/wallguard/rstore.c
+@@ -14,6 +14,7 @@
+  *   rstore stamp  <base> <name> <text>
+  *   rstore ring   <base> <sub|-> <name> <max-lines>      data on stdin; keeps the last max-lines
+  *   rstore rmtree <base> <sub|-> <name>                  an incident-dump folder and its files
++ *   rstore read   <file> <max-bytes>                     a daemon's run-time file to stdout, never through a link (D-6)
+  * <base> is what rstore_dir printed: /jffs/reaper or /tmp/mnt/<volume>/.reaper. Exit 0 = done.
+  */
+ #define _GNU_SOURCE	/* the *at() calls and O_NOFOLLOW, before the first system header */
+@@ -27,6 +28,33 @@ static long long num(const char *s)
+ 	return (*s && !*e && v >= 0) ? v : -1;
+ }
+ 
++/* REAPER-RUN-NOFOLLOW (review 2026-11-30 D-6): read one file that an unprivileged daemon writes, in a folder that
++ * daemon owns (Wallguard's run/, Dreadwatch's hit log), to stdout - at most max bytes. A test-then-read in the shell
++ * leaves a gap: the name can be swapped for a link (root then reads another file) or a FIFO (the reader hangs). Opened
++ * here without following a link and without blocking; only a regular file with one link is read. Exit 0 = read. */
++static int rs_read(const char *path, long long max)
++{
++	struct stat st;
++	char buf[8192];
++	long long left = max;
++	ssize_t r;
++	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
++
++	if (fd < 0)
++		return 1;
++	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
++		close(fd);
++		return 1;
++	}
++	while (left > 0 && (r = read(fd, buf, left < (long long)sizeof(buf) ? (size_t)left : sizeof(buf))) > 0) {
++		if (fwrite(buf, 1, (size_t)r, stdout) != (size_t)r)
++			break;
++		left -= r;
++	}
++	close(fd);
++	return fflush(stdout) == 0 ? 0 : 1;
++}
++
+ int main(int argc, char **argv)
+ {
+ 	const char *op = argc > 1 ? argv[1] : "";
+@@ -45,6 +73,8 @@ int main(int argc, char **argv)
+ 		return rstore_ring(argv[2], argv[3], argv[4], (long)num(argv[5]), 0) ? 1 : 0;
+ 	if (!strcmp(op, "rmtree") && argc == 5)
+ 		return rstore_rmtree(argv[2], argv[3], argv[4]) ? 1 : 0;
+-	fputs("usage: rstore append|put|get|prune|stamp|ring|rmtree <base> ... (see the source)\n", stderr);
++	if (!strcmp(op, "read") && argc == 4 && num(argv[3]) > 0)	/* REAPER-RUN-NOFOLLOW */
++		return rs_read(argv[2], num(argv[3]));
++	fputs("usage: rstore append|put|get|prune|stamp|ring|rmtree <base> ... | read <file> <max-bytes> (see the source)\n", stderr);
+ 	return 2;
+ }
+diff --git a/release/src/router/wallguard/wallguard.sh b/release/src/router/wallguard/wallguard.sh
+index a46f25e4ab..113be469e4 100644
+--- a/release/src/router/wallguard/wallguard.sh
++++ b/release/src/router/wallguard/wallguard.sh
+@@ -215,7 +215,10 @@ feed_ok() {
+ }
+ 
+ # cat what dnsmasq left in $RUN, but only a regular file - never through a symlink
+-run_cat() { for f in "$@"; do [ -f "$f" ] && [ ! -L "$f" ] && cat "$f"; done; }
++# REAPER-RUN-NOFOLLOW (review 2026-11-30 D-6): through rstore, which opens without following a link and without
++# blocking and reads a regular file with one link only - a link or FIFO swapped in after a test here is refused,
++# never read (a FIFO used to hang the reader)
++run_cat() { for f in "$@"; do "$RS" read "$f" 4194304 2>/dev/null; done; }
+ 
+ # wait for an exclusive lock on fd $1 for at most $2 seconds. The router's busybox 1.25 flock knows only
+ # -s -x -u -n (metal 2026-10-26: a 300 s wait asked of flock itself failed at once, so EVERY table build was "skipped" and
+@@ -797,7 +800,7 @@ instances() {
+     [ -f "$f" ] && [ ! -L "$f" ] || continue
+     p=${f##*.}
+     case "$p" in *[!0-9]*|'') continue ;; esac
+-    if [ -d "/proc/$p" ]; then cat "$f"; else rm -f "$f"; fi
++    if [ -d "/proc/$p" ]; then "$RS" read "$f" 65536 2>/dev/null; else rm -f "$f"; fi	# REAPER-RUN-NOFOLLOW
+   done | awk '$2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ { q += $2; b += $3; c += $4 } END { printf "%d %d %d", q, b, c }'
+ }
+ 
+-- 
+2.25.1
+

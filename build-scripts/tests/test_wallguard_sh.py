@@ -49,6 +49,9 @@ try:
     SC = os.path.join(work, "wallguardc")
     b = subprocess.run([CC, "-O2", "-o", SC, os.path.join(SRC, "wallguard", "wallguardc.c")], capture_output=True, text=True)
     check("wallguardc builds", b.returncode == 0, b.stderr[-300:])
+    # REAPER-RUN-NOFOLLOW (review 2026-11-30 D-6): the script reads dnsmasq's run files through `rstore read`
+    RS0 = os.path.join(work, "rstore0")
+    check("rstore builds for the host (the run-file reader)", build_rstore(RS0, work, work))
     r = subprocess.run(["sh", "-n", SH_FILE], capture_output=True, text=True)
     check("wallguard.sh passes sh -n", r.returncode == 0, r.stderr)
     if BB:
@@ -86,7 +89,7 @@ try:
         tag = "sh" if shell == "sh" else "ash"
         D, J = os.path.join(work, tag, "d"), os.path.join(work, tag, "j")
         os.makedirs(D); os.makedirs(J)
-        env = dict(os.environ, WALLGUARD_DIR=D, WALLGUARD_JFFS=J, WALLGUARDC=SCW, PATH=bindir + ":" + os.environ["PATH"], LC_ALL="C")
+        env = dict(os.environ, WALLGUARD_DIR=D, WALLGUARD_JFFS=J, WALLGUARDC=SCW, PATH=bindir + ":" + os.environ["PATH"], LC_ALL="C", RSTORE=RS0)
         def run(*a):
             cmd = (["sh", SH_FILE] if shell == "sh" else [BB, "ash", SH_FILE]) + list(a)
             return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
@@ -305,6 +308,23 @@ try:
         open(os.path.join(RUN, "live"), "w").write("%d 192.168.50.10 1 s www.google.com\n" % now)
         lv2 = json.loads(run("live").stdout)
         check("[%s] live: the safe-search verdict 's' is shown" % tag, [x["v"] for x in lv2["rows"]] == ["s"], lv2)
+        # REAPER-RUN-NOFOLLOW (review 2026-11-30 D-6): a link, a FIFO or a hard link at the name is refused, never read
+        lv_src = os.path.join(work, tag + "-live-src"); open(lv_src, "w").write("%d 192.168.50.10 1 b linked.example\n" % now)
+        os.remove(os.path.join(RUN, "live")); os.symlink(lv_src, os.path.join(RUN, "live"))
+        lv3 = json.loads(run("live").stdout)
+        check("[%s] D-6 live: a link at the name is not followed" % tag, lv3["rows"] == [], lv3)
+        os.remove(os.path.join(RUN, "live")); os.mkfifo(os.path.join(RUN, "live"))
+        t0 = time.time(); r3 = run("live"); dt3 = time.time() - t0
+        check("[%s] D-6 live: a FIFO at the name does not hang the reader" % tag, dt3 < 5 and json.loads(r3.stdout)["rows"] == [], (dt3, r3.stdout[:200]))
+        os.remove(os.path.join(RUN, "live"))
+        try:
+            os.link(lv_src, os.path.join(RUN, "live")); hl = True
+        except OSError:
+            hl = False
+        if hl:
+            lv4 = json.loads(run("live").stdout)
+            check("[%s] D-6 live: a file with two names (a hard link) is not read" % tag, lv4["rows"] == [], lv4)
+            os.remove(os.path.join(RUN, "live"))
         open(os.path.join(D, "feeds"), "w").write("2 one https://test/one.txt p\n")
 
         # review 2026-10-21: what reaches root from dnsmasq's run/ or a rewritten feeds file
@@ -400,7 +420,8 @@ try:
         # X-1 (release review 2026-10-25): a USB disk that is slow or hung never holds up the page's stats (httpd waits for
         # it) nor the next fold - the records are queued and one detached writer appends them
         slow = os.path.join(work, tag, "rstore-slow")
-        open(slow, "w").write("#!/bin/sh\nsleep 3\nexec %s \"$@\"\n" % rsx); os.chmod(slow, 0o755)
+        # (a slow USB disk slows the store writes; `rstore read` of dnsmasq's run files in RAM is not the disk - D-6)
+        open(slow, "w").write("#!/bin/sh\ncase \"$1\" in read) exec %s \"$@\";; esac\nsleep 3\nexec %s \"$@\"\n" % (rsx, rsx)); os.chmod(slow, 0o755)
         env["RSTORE"] = slow
         open(os.path.join(RUN, "hits"), "w").write("%d 192.168.50.10 4 q - slow.example\n" % now)
         t0 = time.time(); r1 = run("stats"); open(os.path.join(RUN, "hits"), "w").write("%d 192.168.50.10 4 q - next.example\n" % now)

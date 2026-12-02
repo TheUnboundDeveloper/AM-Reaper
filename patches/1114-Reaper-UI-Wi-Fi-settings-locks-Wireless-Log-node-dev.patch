@@ -1,0 +1,728 @@
+From fe56f385536bbc3d908545f4381b8699f157c91d Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Wed, 2 Dec 2026 09:33:33 -0500
+Subject: [PATCH] Reaper UI: Wi-Fi settings locks, Wireless Log node devices
+ and drops, review fixes
+
+- Reaper_WiFiSettings.asp (REAPER-PLOCK): pFloor() follows rc's rule
+  (the box OR a stored puncturing setting); a row that cannot be used
+  but holds a stored setting is parked (stored mode + Disable, posted
+  on the live path); the Minimum width box is display-locked on while
+  puncturing is set (_noHeal); Apply lists a touched setting a later
+  change locked (RWFP_146). REAPER-PLOCK-SLICE keeps a puncturing slice
+  across a bandwidth change; REAPER-PLOCK-FLOORPOST posts the box when
+  the admin touched it.
+- Reaper_WLog.asp: REAPER-WLDROP "dropped N%" from 0.1% (RLOG_110/111);
+  REAPER-WLOG-NODES a card per AiMesh node from the get_clientlist
+  reply (every 30 s), a box per band, deduplicated against the radio
+  rows, included in the count (RLOG_112).
+- Reaper_AiMesh.asp: REAPER-AIMESH-ROOTQ grades the router row by
+  link_internet (green / red, Connected / Disconnected; green outside
+  router and WISP modes), selected row neutral grey; REAPER-AIMESH-PLAIN
+  plain() parses with DOMParser and every site is rep(plain(...)).
+- Reaper_Backup.asp (REAPER-RBK-RESTORE-PW): a restore asks for the
+  admin password through the reauth pre-check and sends it.
+- Reaper_System.asp (REAPER-USB-NOSUID): the No setuid on USB disks
+  switch in the USB panel (RADM_87 / RADM_88).
+- js/https_redirect/https_redirect.js (REAPER-CERT-AUTH): the login
+  hint no longer offers the certificate link.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/www/Reaper_AiMesh.asp      | 61 +++++++-----
+ release/src/router/www/Reaper_Backup.asp      | 18 +++-
+ release/src/router/www/Reaper_System.asp      |  9 +-
+ release/src/router/www/Reaper_WLog.asp        | 98 +++++++++++++++++--
+ .../src/router/www/Reaper_WiFiSettings.asp    | 83 +++++++++++++---
+ .../www/js/https_redirect/https_redirect.js   |  4 +-
+ 6 files changed, 218 insertions(+), 55 deletions(-)
+
+diff --git a/release/src/router/www/Reaper_AiMesh.asp b/release/src/router/www/Reaper_AiMesh.asp
+index 78068e697d..0ff1be69f4 100644
+--- a/release/src/router/www/Reaper_AiMesh.asp
++++ b/release/src/router/www/Reaper_AiMesh.asp
+@@ -64,8 +64,9 @@
+   transition:border-color .15s,background .15s,box-shadow .15s}
+ .node.kid::before{content:"";position:absolute;left:-17px;top:-10px;width:12px;height:calc(50% + 10px);border-left:1px solid rgba(236,231,219,.16);border-bottom:1px solid rgba(236,231,219,.16);border-bottom-left-radius:8px;pointer-events:none}
+ .node:hover{border-color:var(--line2);background:rgba(255,255,255,.035)}
+-.node.sel{border-color:rgba(var(--cb-acc-rgb,225,6,0),.55);background:rgba(var(--cb-acc-rgb,225,6,0),.07);box-shadow:0 8px 24px -14px rgba(0,0,0,.9)}
+-.node.q-root{border-left-color:var(--crimson)}
++/* REAPER-AIMESH-ROOTQ (2026-11-30, field): the selection mark is neutral - red is the legend's Disconnected. The
++   router's bar is graded like the others (rootClass()), never a fixed colour. */
++.node.sel{border-color:rgba(236,231,219,.34);background:rgba(255,255,255,.045);box-shadow:0 8px 24px -14px rgba(0,0,0,.9)}
+ .node.q-great{border-left-color:var(--jade)} .node.q-ok{border-left-color:var(--jade)} .node.q-weak{border-left-color:var(--amber)}
+ .node.q-disc,.node.offline{border-left-color:var(--cb-alert,var(--crimson))}
+ .node.offline{opacity:.72}
+@@ -318,7 +319,7 @@ var NV = {
+ var LIVE = {
+   amas_eap_bhmode: <% nvram_get_js("amas_eap_bhmode"); %>, led_val: <% nvram_get_js("led_val"); %>,
+   single_led_night_mode: <% nvram_get_js("single_led_night_mode"); %>, mld_enable: <% nvram_get_js("mld_enable"); %>,
+-  smart_connect_x: <% nvram_get_js("smart_connect_x"); %>,
++  smart_connect_x: <% nvram_get_js("smart_connect_x"); %>, link_internet: <% nvram_get_js("link_internet"); %>,
+   sta_binding_list: U('<% nvram_char_to_ascii("", "sta_binding_list"); %>'),
+   led_sched: U('<% nvram_char_to_ascii("", "led_sched"); %>')
+ };
+@@ -339,7 +340,10 @@ function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.cla
+ function clear(n){ while (n.firstChild) n.removeChild(n.firstChild); return n; }
+ function add(p){ var i; for (i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
+ /* a dictionary text that carries markup (a link, a line break): keep the words */
+-function plain(s){ var d = document.createElement('div'); d.innerHTML = String(s).replace(/<br\s*\/?>/gi, '\n'); return d.textContent; }
++/* REAPER-AIMESH-PLAIN (review 2026-11-30 B-1): dictionary text with markup -> words. Parsed in an INERT document
++   (nothing in it loads or runs), and a name is substituted AFTER the parse - rep(plain(text), {...}) - never before:
++   a node reports its own model name, and text parsed as live HTML runs with the admin's rights. */
++function plain(s){ var d = new DOMParser().parseFromString('<body>' + String(s).replace(/<br\s*\/?>/gi, '\n'), 'text/html'); return d.body ? d.body.textContent : ''; }
+ function rep(s, map){ var k; s = String(s); for (k in map) if (Object.prototype.hasOwnProperty.call(map, k)) s = s.split(k).join(map[k]); return s; }
+ function has(o, k){ return !!o && Object.prototype.hasOwnProperty.call(o, k); }
+ 
+@@ -579,8 +583,13 @@ function quality(n){
+   rssiGrade(n.rssi5g, '5 GHz', '5GHz');
+   return r;
+ }
++/* REAPER-AIMESH-ROOTQ (2026-11-30, field): the router has no uplink to grade - its health is its Internet connection
++   (link_internet 2 = connected, the value the WAN LEDs and Dual WAN use) in router / WISP mode. In the other modes the
++   router has no WAN of its own here, and the page answering means it is up. */
++function rootUp(){ return !is('rt', 'wisp') || LIVE.link_internet === '2'; }
++function rootClass(){ return rootUp() ? 'q-great' : 'q-disc'; }
+ function qClass(n){
+-  if (n.mac === CAP) return 'q-root';                              /* the router has no uplink to grade */
++  if (n.mac === CAP) return rootClass();
+   if (!isOnline(n)) return 'q-disc';
+   var k = quality(n).quality; return k > 1 ? 'q-great' : k === 1 ? 'q-weak' : 'q-disc';
+ }
+@@ -648,7 +657,7 @@ var SIG = {};
+ function changed(key, v){ var s = JSON.stringify(v); if (SIG[key] === s) return false; SIG[key] = s; return true; }
+ function paintTree(){
+   var box, rows;
+-  if (!changed('tree', [D.cfg, D.cli, D.bind, reconFlag, LIVE.amas_eap_bhmode])) return;        /* the selection mark is select()'s */
++  if (!changed('tree', [D.cfg, D.cli, D.bind, reconFlag, LIVE.amas_eap_bhmode, LIVE.link_internet])) return;        /* the selection mark is select()'s */
+   box = clear(q('tree')); rows = treeRows();
+   allEth = true; noSupport = {};
+   rows.forEach(function(r){
+@@ -663,6 +672,8 @@ function paintTree(){
+     noSupport[n.mac] = featureGaps(n);
+     if (noSupport[n.mac].length) b.appendChild(el('span', 'warnf', '!'));
+     nm.appendChild(b); nm.appendChild(el('span', '', locOf(n).text));
++    /* REAPER-AIMESH-ROOTQ: the router's pill says what its bar says (Internet connected / disconnected) */
++    if (n.mac === CAP && is('rt', 'wisp')) ln.appendChild(el('div', 'qw ' + rootClass(), rootUp() ? `<#Connected#>` : `<#Disconnected#>`));
+     if (n.mac !== CAP){
+       if (!wiredPath(rePath(n))) allEth = false;                                   /* stock: any member not on a wired path, online or not */
+       ln.appendChild(el('div', 'qw ' + qClass(n), isOnline(n) ? pathWord(n) + ' / ' + quality(n).text : (reconFlag !== '' && (reconFlag === 'all' || reconFlag === n.mac) ? '...' : QT.disc)));
+@@ -761,7 +772,7 @@ function paintSub(force){
+ /* ---------- refresh: one request for the members, the clients and the values a write changes ---------- */
+ var busy = false, again = false, timer = null, lateT = null, loaded = false;
+ var HOOKS = ['get_cfg_clientlist()', 'get_clientlist()', 'get_clientlist_from_json_database()', 'nvram_char_to_ascii(sta_binding_list,sta_binding_list)',
+-  'nvram_char_to_ascii(led_sched,led_sched)', 'nvram_get(amas_eap_bhmode)', 'nvram_get(led_val)', 'nvram_get(single_led_night_mode)', 'nvram_get(mld_enable)', 'nvram_get(smart_connect_x)'];
++  'nvram_char_to_ascii(led_sched,led_sched)', 'nvram_get(amas_eap_bhmode)', 'nvram_get(led_val)', 'nvram_get(single_led_night_mode)', 'nvram_get(mld_enable)', 'nvram_get(smart_connect_x)', 'nvram_get(link_internet)'];
+ function refresh(done){
+   if (busy){ again = true; if (done) waiters.push(done); return; }
+   busy = true;
+@@ -771,7 +782,7 @@ function refresh(done){
+     if (d && Array.isArray(d.get_cfg_clientlist)){
+       D.cfg = d.get_cfg_clientlist.filter(function(n){ return n && typeof n.mac === 'string'; });
+       CAP = D.cfg.length ? D.cfg[0].mac : '';
+-      ['amas_eap_bhmode', 'led_val', 'single_led_night_mode', 'mld_enable', 'smart_connect_x'].forEach(function(key){ if (typeof d[key] === 'string') LIVE[key] = d[key]; });
++      ['amas_eap_bhmode', 'led_val', 'single_led_night_mode', 'mld_enable', 'smart_connect_x', 'link_internet'].forEach(function(key){ if (typeof d[key] === 'string') LIVE[key] = d[key]; });
+       if (typeof d.sta_binding_list === 'string') LIVE.sta_binding_list = U(d.sta_binding_list);
+       if (typeof d.led_sched === 'string') LIVE.led_sched = U(d.led_sched);
+       D.bind = parseBind(LIVE.sta_binding_list);
+@@ -971,7 +982,7 @@ function paintClients(n){
+         x.type = 'button'; x.addEventListener('click', function(){ bindClick(c, n); });
+         if (other){
+           o = nodeBy(c.bind);
+-          acts.insertBefore(el('span', 'clnote', plain(rep(`<#AiMesh_Device_Bound_To_Specific_Node01#>`, {'#MODELNAME': o ? label(o) : c.bind}) + ' ' + `<#AiMesh_Device_Bound_To_Specific_Node02#>`)), acts.firstChild);
++          acts.insertBefore(el('span', 'clnote', rep(plain(`<#AiMesh_Device_Bound_To_Specific_Node01#>`), {'#MODELNAME': o ? label(o) : c.bind}) + plain(' ' + `<#AiMesh_Device_Bound_To_Specific_Node02#>`)), acts.firstChild);
+         }
+         acts.appendChild(x);
+       }
+@@ -990,13 +1001,13 @@ function paintClients(n){
+ function reconnectClient(c, n){
+   var t, d, name = cname(c);
+   apply({device_list: n.mac.toUpperCase(), client_mac: c.mac.toUpperCase(), action_mode: 'force_roaming'});      /* W3 */
+-  d = dlg({lines: [plain(rep(`<#AiMesh_Client_Reconnect#>`, {'#CLIENTNAME': name}))], ok: null, onCancel: function(){ clearTimeout(t); }});
++  d = dlg({lines: [rep(plain(`<#AiMesh_Client_Reconnect#>`), {'#CLIENTNAME': name})], ok: null, onCancel: function(){ clearTimeout(t); }});
+   d.box.classList.add('busy');
+   t = setTimeout(function(){
+     refresh(function(){
+       var now = D.cli[c.mac], host = now && now.online ? nodeBy(now.pap) : null, text;
+       if (dlgNow !== d) return;
+-      text = host ? plain(rep(`<#AiMesh_Client_Reconnect_Result#>`, {'#CLIENTNAME': name, '#MODELNAME': modelName(host), '#LOCATION': locOf(host).text}))
++      text = host ? rep(plain(`<#AiMesh_Client_Reconnect_Result#>`), {'#CLIENTNAME': name, '#MODELNAME': modelName(host), '#LOCATION': locOf(host).text})
+                   : plain(`<#Clientlist_OffLine_Hint#>`) + ' ' + name;
+       dlg({lines: [text], cancel: null, onOk: function(){ if (host) select(host.mac); refresh(); }});
+     });
+@@ -1024,8 +1035,8 @@ function bindClick(c, n){
+   var o, name = cname(c);
+   if (c.bind !== ''){                                                              /* D2: unbind */
+     o = nodeBy(c.bind);
+-    ask(plain(rep(`<#AiMesh_Client_Unbind#>` + ' ' + `<#AiMesh_confirm_msg0#>`, o ? {'#CLIENTNAME': name, '#MODELNAME': modelName(o), '#LOCATION': locOf(o).text}
+-                                                                                 : {'#CLIENTNAME': name, '#MODELNAME': c.bind, '(#LOCATION)': ''})), function(){
++    ask(rep(plain(`<#AiMesh_Client_Unbind#>` + ' ' + `<#AiMesh_confirm_msg0#>`), o ? {'#CLIENTNAME': name, '#MODELNAME': modelName(o), '#LOCATION': locOf(o).text}
++                                                                                 : {'#CLIENTNAME': name, '#MODELNAME': c.bind, '(#LOCATION)': ''}), function(){
+       bindRemove(c.mac);
+       bindWrite(function(){ later(3000); });
+     });
+@@ -1095,7 +1106,7 @@ function bindChoose(c, n){
+     add(lab, add(el('span', 'radtxt'), el('b', '', modelName(m)), el('span', '', locOf(m).text + (okay ? '' : ' (' + plain(`<#AiMesh_Not_Support_Binding#>`) + ')'))));
+     body.appendChild(lab);
+   }
+-  d = dlg({lines: [plain(rep(`<#AiMesh_Client_Select_Node_Bind#>`, {'#CLIENTNAME': name})),
++  d = dlg({lines: [rep(plain(`<#AiMesh_Client_Select_Node_Bind#>`), {'#CLIENTNAME': name}),
+                    bad.length ? '* ' + plain(`<#AiMesh_Device_Not_Support_Binding01#>` + ' ' + `<#AiMesh_Device_Not_Support_Binding02#>`) : ''],
+            body: body, cancel: `<#CTL_Cancel#>`, keep: true, onCancel: stop, onOk: function(){
+     if (!target) return;
+@@ -1305,7 +1316,7 @@ function portCard(n, box, gen){
+         var lines = [plain(`<#Port_Status_Notice_Title1#>` + ' ' + `<#Port_Status_Notice_Title2#>`)];
+         slow.forEach(function(p){ lines.push('- ' + ((p.ui_display !== undefined && p.ui_display !== '') ? p.ui_display : p.special + ' (' + p.pname + ')')); });
+         lines.push(plain(`<#Things_To_Check#>`) + ' :');
+-        lines.push('1. ' + plain(rep(`<#Port_Status_Notice_Replace_ETH_Cable#>`, {'#ETHCABLE': 'Cat 5e'})));
++        lines.push('1. ' + rep(plain(`<#Port_Status_Notice_Replace_ETH_Cable#>`), {'#ETHCABLE': 'Cat 5e'}));
+         lines.push('2. ' + plain(`<#Port_Status_Notice_Check_Item1#>`)); lines.push('3. ' + plain(`<#Port_Status_Notice_Check_Item2#>`));
+         lines.push('4. ' + plain(`<#Port_Status_Notice_Check_Item3#>`)); lines.push('5. ' + plain(`<#Port_Status_Notice_Check_Item4#>`));
+         info(lines);
+@@ -1560,17 +1571,17 @@ function connPrioRow(n, box){
+     var want = sel.value;
+     if (want === prev) return;
+     sel.value = prev;                                                              /* shown again only once confirmed (D12) */
+-    ask(plain(rep(`<#AiMesh_PB_Lose_Conn_Hint#>` + ' ' + `<#AiMesh_PB_Apply_Rule01#>`, {'%@': label(n)})), function(){
++    ask(rep(plain(`<#AiMesh_PB_Lose_Conn_Hint#>` + ' ' + `<#AiMesh_PB_Apply_Rule01#>`), {'%@': label(n)}), function(){
+       sel.value = want; prev = want;
+       cfgSet(n.mac, {amas_ethernet: want}, function(j){ if (j !== null) later(1000); });           /* W7 */
+     });
+   });
+   function kind(k, title, desc){ if (kinds[k]){ lines.push(title + ': ' + desc); } }
+   kind('auto', `<#Auto#>`, plain(`<#AiMesh_Node_ConnPrio_Auto_Desc#>`));
+-  kind('eth', plain(`<#AiMesh_Node_ConnPrio_Eth_First_Title#>`), plain(rep(`<#AiMesh_BackhaulConnPrio_eth_desc#>` + ' ' + `<#AiMesh_BackhaulConnPrio_eth_desc01#>`, {'#CONNTYPE': `<#wan_ethernet#>`})));
++  kind('eth', plain(`<#AiMesh_Node_ConnPrio_Eth_First_Title#>`), rep(plain(`<#AiMesh_BackhaulConnPrio_eth_desc#>` + ' ' + `<#AiMesh_BackhaulConnPrio_eth_desc01#>`), {'#CONNTYPE': `<#wan_ethernet#>`}));
+   kind('wifi', plain(`<#AiMesh_Node_ConnPrio_WiFi_First_Title#>`), plain(`<#AiMesh_BackhaulConnPrio_wifi_desc#>`));
+-  kind('plc', plain(`<#AiMesh_Node_ConnPrio_PL_First_Title#>`), plain(rep(`<#AiMesh_BackhaulConnPrio_eth_desc#>` + ' ' + `<#AiMesh_BackhaulConnPrio_eth_desc01#>`, {'#CONNTYPE': `<#Powerline#>`})));
+-  kind('moca', 'MoCA first', plain(rep(`<#AiMesh_BackhaulConnPrio_eth_desc#>` + ' ' + `<#AiMesh_BackhaulConnPrio_eth_desc01#>`, {'#CONNTYPE': 'MoCA ' + `<#Status_Ports#>`})));
++  kind('plc', plain(`<#AiMesh_Node_ConnPrio_PL_First_Title#>`), rep(plain(`<#AiMesh_BackhaulConnPrio_eth_desc#>` + ' ' + `<#AiMesh_BackhaulConnPrio_eth_desc01#>`), {'#CONNTYPE': `<#Powerline#>`}));
++  kind('moca', 'MoCA first', rep(plain(`<#AiMesh_BackhaulConnPrio_eth_desc#>` + ' ' + `<#AiMesh_BackhaulConnPrio_eth_desc01#>`), {'#CONNTYPE': 'MoCA ' + `<#Status_Ports#>`}));
+   lines.push('* ' + plain(`<#AiMesh_Node_ConnPrio_Feature_Hint01#>` + ' ' + `<#AiMesh_Node_ConnPrio_Feature_Hint02#>`));
+   if (eap) lines.push('* ' + plain(`<#AiMesh_Node_ConnPrio_EAP_Enabled01#>` + ' ' + `<#AiMesh_Node_ConnPrio_EAP_Enabled02#>`));
+   i = mrow(box, `<#AiMesh_BackhaulConnPrio#>`, sel);
+@@ -1586,7 +1597,7 @@ function prefInfo(n){
+ function prefChoose(n){
+   var P = prefInfo(n), body = el('div', 'radlist'), target = P.exist ? nodeBy(P.mac) : null, d, on1 = [], off1 = [];
+   if (sup('amas_eap') && EAP_ON()){
+-    info([plain(rep(`<#AiMesh_EAP_Enable_Hint01#>`, {'#MODELNAME': label(n)})), plain(`<#AiMesh_EAP_Enable_Hint02#>` + `<#AiMesh_EAP_Enable_Hint03#>`)]); return;
++    info([rep(plain(`<#AiMesh_EAP_Enable_Hint01#>`), {'#MODELNAME': label(n)}), plain(`<#AiMesh_EAP_Enable_Hint02#>` + `<#AiMesh_EAP_Enable_Hint03#>`)]); return;
+   }
+   function rowFor(m){
+     var lab = el('label', 'rad'), r = el('input');
+@@ -1600,14 +1611,14 @@ function prefChoose(n){
+   rowFor(null);
+   D.cfg.forEach(function(m){ if (m.mac !== n.mac) (m.online === '0' ? off1 : on1).push(m); });
+   on1.concat(off1).forEach(rowFor);
+-  d = dlg({lines: [plain(rep(`<#AiMesh_Prefer_AP_Select_node#>`, {'#MODELNAME': label(n)})), (P.mac !== '' && !P.exist) ? '* ' + plain(`<#AiMesh_PB_AP_Removed#>`) : ''],
++  d = dlg({lines: [rep(plain(`<#AiMesh_Prefer_AP_Select_node#>`), {'#MODELNAME': label(n)}), (P.mac !== '' && !P.exist) ? '* ' + plain(`<#AiMesh_PB_AP_Removed#>`) : ''],
+            body: body, cancel: `<#CTL_Cancel#>`, keep: true, onOk: function(){
+     var mac = target ? target.mac.toUpperCase() : '', up = function(k){ return target && target[k] ? '<' + String(target[k]).toUpperCase() : ''; };
+     function done(j){
+       if (j !== null) later(1000);
+       if (dlgNow !== d) return;
+       info(mac === '' ? [plain(`<#Main_alert_proceeding_desc3#>`) + '!', plain(`<#AiMesh_PB_AP_Auto#>`)]
+-                      : [plain(`<#Main_alert_proceeding_desc3#>`) + '!', plain(rep(`<#AiMesh_PB_Lose_Conn_Hint#>` + ' ' + `<#AiMesh_PB_Apply_Rule01#>` + ' ' + `<#AiMesh_PB_Apply_Rule02#>`, {'%@': label(n), '#MODELNAME': label(n)}))]);
++                      : [plain(`<#Main_alert_proceeding_desc3#>`) + '!', rep(plain(`<#AiMesh_PB_Lose_Conn_Hint#>` + ' ' + `<#AiMesh_PB_Apply_Rule01#>` + ' ' + `<#AiMesh_PB_Apply_Rule02#>`), {'%@': label(n), '#MODELNAME': label(n)})]);
+     }
+     d.box.classList.add('busy'); d.ok.disabled = true;
+     if (caps(n).prefer_node_apply) apply({target_bssid: mac, re_mac: n.mac.toUpperCase(), action_mode: 'prefer_node_apply'}, done);
+@@ -2086,7 +2097,7 @@ function addNode(){
+     if (s.cfg_ready !== '1'){ info(plain(`<#usb_initializing#>`)); return; }
+     max = parseInt(s.cfg_re_maxnum, 10); cnt = parseInt(s.cfg_recount, 10);
+     if (cnt >= max){                                                               /* D22 */
+-      info([plain(`<#AiMesh_Unable_Add_Nodes#>`), plain(rep(`<#AiMesh_Limit_RE_Maximum#>` + ' ' + `<#AiMesh_Reached_Maximum#>`, {'#RE_MAXNUM': max})), plain(`<#AiMesh_Want_Add_Node_Hint#>`)]);
++      info([plain(`<#AiMesh_Unable_Add_Nodes#>`), rep(plain(`<#AiMesh_Limit_RE_Maximum#>` + ' ' + `<#AiMesh_Reached_Maximum#>`), {'#RE_MAXNUM': max}), plain(`<#AiMesh_Want_Add_Node_Hint#>`)]);
+       return;
+     }
+     a = {timers: [], gen: 0, pick: null, post: {}, body: el('div', 'anbody'), acts: el('div', 'aacts')};
+@@ -2117,7 +2128,7 @@ function optimise(n){                                          /* n = a member,
+     reconFlag = all ? 'all' : n.mac;
+     apply(obj);
+     overlay(all ? plain(`<#AiMesh_Optimization_Loading_All01#>` + ' ' + `<#AiMesh_Optimization_Loading_All02#>` + ' ' + `<#QIS_autoMAC_desc2#>`)
+-                : plain(rep(`<#AiMesh_Optimization_Loading_Each_Node#>`, {'#MODELNAME': modelName(n)}) + ' ' + `<#QIS_autoMAC_desc2#>`), 5, function(){
++                : rep(plain(`<#AiMesh_Optimization_Loading_Each_Node#>`), {'#MODELNAME': modelName(n)}) + plain(' ' + `<#QIS_autoMAC_desc2#>`), 5, function(){
+       refresh();
+       reconT = setInterval(function(){
+         if (ticks >= 10){ reconFlag = ''; clearInterval(reconT); reconT = null; }
+@@ -2244,7 +2255,7 @@ function paintSys(force){
+   mrow(box, `<#AiMesh_System_Reset_Default#>`, btn(`<#AiMesh_System_Reset_Default#>`, function(){                 /* SD7 */
+     var gap = lacks('manual_reset_default'), lines;
+     if (gap === '') lines = [plain(`<#AiMesh_System_Reset_Default_Hint#>` + `<#AiMesh_A_Few_Minutes_Complete#>`), plain(`<#Setting_factorydefault_hint2#>`)];
+-    else lines = [plain(rep(`<#AiMesh_System_Reset_Default_Hint01#>`, {'#MINUTES': Math.ceil(NV.reboot / 60)})), plain(`<#Setting_factorydefault_hint2#>`),
++    else lines = [rep(plain(`<#AiMesh_System_Reset_Default_Hint01#>`), {'#MINUTES': Math.ceil(NV.reboot / 60)}), plain(`<#Setting_factorydefault_hint2#>`),
+                   '* ' + plain(`<#AiMesh_System_Not_Support_Feature_Nodes#>`) + ' ' + plain(`<#AiMesh_System_Manually_Reset_Node#>`) + ' ' + gap];
+     if (NV.lan_ip !== NV.lan_ip_def) lines.push('* ' + plain(`<#Setting_factorydefault_iphint#>`).replace('192.168.1.1', NV.lan_ip_def));
+     dlg({lines: lines, cancel: `<#CTL_Cancel#>`, onOk: function(){
+diff --git a/release/src/router/www/Reaper_Backup.asp b/release/src/router/www/Reaper_Backup.asp
+index 94cd09eb6b..87f696d496 100644
+--- a/release/src/router/www/Reaper_Backup.asp
++++ b/release/src/router/www/Reaper_Backup.asp
+@@ -383,12 +383,22 @@ function pendingComplete(){
+    Shared by the full backup and (v3.0.6) the same-model settings import,
+    which rebuilds a .rbk in memory. `f` is a File or Blob; statId names the
+    card whose status line reports. */
++/* REAPER-RBK-RESTORE-PW (review 2026-11-30 E-1): every restore asks for the admin password, as every export does.
++   The server checks it again before it reads the file - this prompt is the UX, that check is the gate. */
+ function rbkSend(f, statId, pass){
++  if(busy) return;
++  askAuth({ title: `<#RBKP_39#>`, admin: 1, okLabel: `<#CTL_restore#>` }, function(a){
++    if(!a) return;
++    reauth(a.admpw, statId, function(ok){ if(ok) rbkSendNow(f, statId, pass, a.admpw); }, `<#Wrong_current_password#>`);
++  });
++}
++function rbkSendNow(f, statId, pass, admpw){
+   if(busy) return;
+   busy = 1;
+   setStat(statId, `<#RBSY_1#>`, '');	/* 2026-11-13: busy feedback */
+   var fd = new FormData();
+   fd.append('http_id', HID);
++  fd.append('admpw', admpw || '');
+   if(pass) fd.append('pass', pass);   /* v3.0.8: a sealed archive's passphrase, checked server-side */
+   fd.append('file', f, 'restore.rbk');
+   var p = new XMLHttpRequest();
+@@ -398,8 +408,8 @@ function rbkSend(f, statId, pass){
+     if(!r || !r.ok){
+       busy = 0;
+       var ek = r && r.ek;
+-      var em = ek === 'model' ? `<#RBKP_8#>` : ek === 'jffs' ? `<#RBKP_9#>` : ek === 'seal' ? `<#RBKP_46#>` : ek === 'file' ? `<#RBKP_12#>` : `<#RBKP_14#>`;
+-      if(r && r.ec && ek !== 'seal') em += ' [' + r.ec + ']';
++      var em = ek === 'pwlock' ? `<#RBKP_44#>` : ek === 'pw' ? `<#Wrong_current_password#>` : ek === 'model' ? `<#RBKP_8#>` : ek === 'jffs' ? `<#RBKP_9#>` : ek === 'seal' ? `<#RBKP_46#>` : ek === 'file' ? `<#RBKP_12#>` : `<#RBKP_14#>`;
++      if(r && r.ec && ek !== 'seal' && ek !== 'pw' && ek !== 'pwlock') em += ' [' + r.ec + ']';
+       setStat(statId, em, 'err');
+       return;
+     }
+@@ -458,14 +468,14 @@ function askAuth(opts, cb){
+ /* the server checks the admin password before a download starts, so a wrong
+    one is a message here and not a one-line file in Downloads. The download
+    handler checks it again - this call is the UX, that check is the gate. */
+-function reauth(admpw, statId, cb){
++function reauth(admpw, statId, cb, wrong){
+   var x = new XMLHttpRequest();
+   x.open('POST', '/reaper_cfg.cgi', true);
+   x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+   x.onloadend = function(){
+     var r = null; try{ r = JSON.parse(x.responseText); }catch(e){}
+     if(r && r.ok){ cb(true); return; }
+-    setStat(statId, (r && r.ek === 'pwlock') ? `<#RBKP_44#>` : `<#RBKP_43#>`, 'err');
++    setStat(statId, (r && r.ek === 'pwlock') ? `<#RBKP_44#>` : (wrong || `<#RBKP_43#>`), 'err');
+     cb(false);
+   };
+   x.send('action=reauth&http_id=' + encodeURIComponent(HID) + '&admpw=' + encodeURIComponent(admpw));
+diff --git a/release/src/router/www/Reaper_System.asp b/release/src/router/www/Reaper_System.asp
+index 780c3e5837..81fd05015d 100644
+--- a/release/src/router/www/Reaper_System.asp
++++ b/release/src/router/www/Reaper_System.asp
+@@ -247,6 +247,8 @@ table.classes{max-width:760px}
+     <div class="frow"><div class="fl"><#usb_HDD_Hibernation#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_usb_idle_enable"><span class="track"></span></label></div></div>
+     <div class="frow" id="r_usbidle_t"><div class="fl"><#RADM_50#></div><div class="fc"><input type="text" class="short mono" id="i_usb_idle_timeout" maxlength="4"><span class="unit">s</span></div></div>
+     <div class="frow" id="r_usbidle_x"><div class="fl"><#RADM_51#></div><div class="fc days" id="usbexcl"></div></div>
++    <!-- REAPER-USB-NOSUID (review 2026-11-30 E-2): off by default; in force at the next mount -->
++    <div class="frow" id="r_usbnosuid"><div class="fl"><#RADM_87#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_reaper_usb_nosuid"><span class="track"></span></label></div><div class="fh"><#RADM_88#></div></div>
+   </div>
+ </div>
+ 
+@@ -353,11 +355,12 @@ var NV = {
+   jffs2_scripts: <% nvram_get_js("jffs2_scripts"); %>, nat_redirect_enable: <% nvram_get_js("nat_redirect_enable"); %>, captcha_enable: <% nvram_get_js("captcha_enable"); %>,
+   http_username: U('<% nvram_char_to_ascii("","http_username"); %>'),
+   reaper_cbmode: <% nvram_get_js("reaper_cbmode"); %>,
++  reaper_usb_nosuid: <% nvram_get_js("reaper_usb_nosuid"); %>,
+   reaper_app_allow: <% nvram_get_js("reaper_app_allow"); %>
+ };
+ /* an empty nvram value means the default; compare against what the control shows for it, or every Apply
+    would re-post the default and restart its service */
+-(function(){ var D = {AllLED: '1', sshd_pass: '1', usb_usb3: '1', turbo_mode: '0', pwrsave_mode: '0', reboot_schedule_type: '0', usb_idle_timeout: '300'}, k;
++(function(){ var D = {AllLED: '1', sshd_pass: '1', usb_usb3: '1', turbo_mode: '0', pwrsave_mode: '0', reboot_schedule_type: '0', usb_idle_timeout: '300', reaper_usb_nosuid: '0'}, k;
+   for (k in D) if (NV[k] === '') NV[k] = D[k]; })();
+ 
+ /* the stock time-zone table (value, label); copied from Advanced_System_Content.asp at build time */
+@@ -727,11 +730,13 @@ section('p_usb', 'hw', function(){
+   q('usbexcl').innerHTML = h;
+   show('r_usb3', sup('usb3')); q('s_usb_usb3').value = NV.usb_usb3;
+   usbSync();
++  setChk('t_reaper_usb_nosuid', isOn(NV.reaper_usb_nosuid));	/* REAPER-USB-NOSUID */
+ }, function(c){
+   if (!sup('hdspindown')) return;
+   c.usb_idle_enable = chk('t_usb_idle_enable'); c.usb_idle_timeout = q('i_usb_idle_timeout').value.trim();
+   c.usb_idle_exclude = Array.prototype.map.call(q('usbexcl').querySelectorAll('input:checked'), function(x){ return x.getAttribute('data-l'); }).join('');
+   if (sup('usb3')) c.usb_usb3 = q('s_usb_usb3').value;
++  c.reaper_usb_nosuid = chk('t_reaper_usb_nosuid');	/* saved only: in force at the next mount, no service */
+ });
+ function usbSync(){ var on = q('t_usb_idle_enable').checked; show('r_usbidle_t', on); show('r_usbidle_x', on); }
+ 
+@@ -839,7 +844,7 @@ var FIELD_CTL = {captcha_enable: 't_captcha', misc_http_x: 't_misc_http_x', enab
+   sshd_pass: 't_sshd_pass', sshd_forwarding: 't_sshd_forwarding', ntpd_enable: 't_ntpd_enable', ntpd_server_redir: 't_ntpd_server_redir',
+   dns_probe: 't_dns_probe', wandog_enable: 't_wandog_enable', AllLED: 't_AllLED', plc_sleep_enabled: 't_plc_sleep_enabled',
+   usb_idle_enable: 't_usb_idle_enable', reboot_schedule_enable: 't_reboot_schedule_enable', jffs2_scripts: 't_jffs2_scripts',
+-  nat_redirect_enable: 't_nat_redirect_enable', reaper_cbmode: 't_reaper_cbmode', reaper_app_allow: 't_reaper_app_allow'};
++  nat_redirect_enable: 't_nat_redirect_enable', reaper_cbmode: 't_reaper_cbmode', reaper_app_allow: 't_reaper_app_allow', reaper_usb_nosuid: 't_reaper_usb_nosuid'};
+ function dirty(){ var changed; try { changed = diff(collect()); } catch (e) { return; } rp.dirtyMark(changed, FIELD_TAB); }
+ 
+ /* ---------- validate: returns '' or the message; the offending field's tab opens and the row is marked ---------- */
+diff --git a/release/src/router/www/Reaper_WLog.asp b/release/src/router/www/Reaper_WLog.asp
+index f33967819c..9e18956f18 100644
+--- a/release/src/router/www/Reaper_WLog.asp
++++ b/release/src/router/www/Reaper_WLog.asp
+@@ -16,7 +16,8 @@
+        dfs_statusarrayN = [state, "N s", cleared chanspec]   (DFS regulatory domains only)
+        wificlientsN = [[MAC, IPv4, hostname, IPv6, RSSI, rx Mbps, tx Mbps, connected, NSS, PHY, BW, flags,
+                         network ("" main / "Main BSS" / guest SSID), VLAN, AiMesh node (its LAN MAC, for a backhaul station; 2026-11-07),
+-                        tx frames, tx retries, rx unicast frames, rx frames with the retry bit (2026-11-27, REAPER-WLRETRY)], ..., "-1"]
++                        tx frames, tx retries, rx unicast frames, rx frames with the retry bit (2026-11-27, REAPER-WLRETRY),
++                        tx frames given up on after every retry (2026-11-30, REAPER-WLDROP)], ..., "-1"]
+      A radio that is off emits nothing. Bands come from wlN_nband (2 = 2.4, 1 = 5, 4 = 6 GHz), not the unit
+      number. The stock refresh endpoint also ran the closed driver-log dump (wl_log.asp) every time into a
+      variable nothing read; here that dump runs only when "Driver details" is opened.
+@@ -29,7 +30,11 @@
+      2026-10-30 (field, GT-BE98): the layout above holds once the main network is a Guest Network Pro MAINFH profile
+      (sdn_rl carries MAINFH rows). A box without them keeps the main network on the primary wlN (named by wlN_ssid)
+      and its other networks from wlN.1 up - there the page had titled the guest network as the main one, called the
+-     next network a guest and filed the main network's clients under the backhaul. -->
++     next network a guest and filed the main network's clients under the backhaul.
++     2026-12-01 (owner, REAPER-WLOG-NODES): a card per AiMesh node after the radios, one box per band. The radios
++     are the router's own, so a device on a node was never listed (the dashboard counted 16, this page 8). From
++     the live list the names already read (get_clientlist: amesh_papMac = the node, isWL = the band, rssi = what
++     the node reports); the node does not send link rate or connected time. -->
+ <link rel="stylesheet" href="/reaper/rp.css">
+ <style>
+ .bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+@@ -43,6 +48,7 @@
+ .rtab td{padding:7px 8px;border-bottom:1px solid var(--line-soft);color:var(--bone-dim);vertical-align:top}
+ .rtab td.mono{font-family:var(--mono);white-space:nowrap}
+ .rtab td .sub2{display:block;color:var(--steel);font-size:11.5px;font-family:var(--mono)}
++.rtab td .sub2.drop{color:var(--amber)}
+ /* 2026-10-28 (field report): the name keeps a readable width and wraps between words; a single long name
+    still breaks rather than widening the table */
+ .rtab td.name{min-width:9em;word-break:normal;overflow-wrap:anywhere}
+@@ -146,9 +152,41 @@ function nameOf(mac, ip, lease, node){
+   return n || (lease && lease !== '*' ? lease : '');
+ }
+ function names(){
+-  if (Date.now() - NAMES_AT < 60000) return;
++  if (Date.now() - NAMES_AT < 30000) return;
+   NAMES_AT = Date.now();
+-  try { ReaperNames.refresh(CUSTOM_CL, function(){ draw(); }); } catch (e) {}
++  /* REAPER-WLOG-NODES: the same reply carries the live list - the node devices come from it (every 30 s) */
++  try { ReaperNames.refresh(CUSTOM_CL, function(cl){ if (cl) NODECL = nodeClients(cl); draw(); }); } catch (e) {}
++}
++/* 2026-12-01 (owner, REAPER-WLOG-NODES): the devices on each AiMesh node. The radios on this page are the router's
++   own; a device on a node never shows there. The live list (get_clientlist, read with the names) marks a device on a
++   node with amesh_papMac = the node's MAC and isWL = its band (1 2.4 GHz, 2 5 GHz, 3 5 GHz-2, 4 6 GHz, 5 6 GHz-2); its
++   rssi is what the node reports (cfg_server's clientlist.json), its address the router's lease. The node sends no link
++   rate or connected time: empty, or 0, shows "-". The node's model and address: cfg_device_list (<model>ip>mac>...). */
++var LANMAC = String(<% nvram_get_js("lan_hwaddr"); %>).toUpperCase();
++var NODE_MODEL = {}, NODE_IP = {}, NODE_ORDER = [], NODECL = null;	/* NODECL: null until the first live list */
++var MACRE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
++U('<% nvram_char_to_ascii("","cfg_device_list"); %>').split('<').forEach(function(r){
++  var f = r.split('>'), m = String(f[2] || '').toUpperCase();
++  if (f.length < 3 || !MACRE.test(m) || m === LANMAC || NODE_MODEL.hasOwnProperty(m)) return;
++  NODE_MODEL[m] = f[0] || ''; NODE_IP[m] = f[1] || ''; NODE_ORDER.push(m);
++});
++var WLBAND = {'1': '2.4 GHz', '2': '5 GHz', '3': '5 GHz-2', '4': '6 GHz', '5': '6 GHz-2'};
++function nz(s){ s = String(s == null ? '' : s).trim(); return /^0*(\.0*)?$/.test(s) ? '' : s; }
++/* live list -> {node MAC: [device, ...]}: online wireless devices on a node other than this router; a mesh member is
++   not a device */
++function nodeClients(cl){
++  var by = {}, ml = cl && Array.isArray(cl.maclist) ? cl.maclist : [], i, c, m, pap, b, v;
++  for (i = 0; i < ml.length; i++){
++    c = cl[ml[i]];
++    if (!c || typeof c !== 'object' || typeof c.mac !== 'string') continue;
++    m = c.mac.toUpperCase(); pap = String(c.amesh_papMac || '').toUpperCase(); b = WLBAND[String(c.isWL)];
++    if (!MACRE.test(m) || c.amesh_isReClient !== '1' || !MACRE.test(pap) || pap === LANMAC || !b || c.amesh_isRe === '1') continue;
++    if (c.isOnline !== undefined && c.isOnline !== '1') continue;
++    v = parseInt(c.rssi, 10);
++    (by[pap] = by[pap] || []).push({mac: m, ip: String(c.ip || ''), band: b, rssi: v < 0 ? v : NaN,
++      rx: nz(c.curRx), tx: nz(c.curTx), rate: parseInt(nz(c.curTx), 10) || 0, conn: nz(c.wlConnectTime), time: secs(nz(c.wlConnectTime))});
++  }
++  return by;
+ }
+ var SORT = {k: 'rssi', dir: -1}, timer = null, DATA = null;
+ try { var s = JSON.parse(localStorage.getItem('rwlog_sort') || 'null'); if (s && s.k) SORT = s; } catch (e) {}
+@@ -178,12 +216,15 @@ function secs(t){ var m = /(\d+):(\d+):(\d+)/.exec(t || ''); return m ? (+m[1])
+ function txPct(sent, retr){ sent = parseInt(sent, 10); retr = parseInt(retr, 10); return isNaN(sent) || isNaN(retr) || sent + retr <= 0 ? NaN : 100 * retr / (sent + retr); }
+ function rxPct(got, retr){ got = parseInt(got, 10); retr = parseInt(retr, 10); return isNaN(got) || isNaN(retr) || got <= 0 ? NaN : Math.min(100, 100 * retr / got); }
+ function pctTxt(v){ return isNaN(v) ? '-' : (v < 10 ? v.toFixed(1) : Math.round(v)) + '%'; }
++/* 2026-11-30 (owner, REAPER-WLDROP): frames the router gave up on - every retry failed - as a share of the frames it
++   sent. The retry share does not say whether the traffic arrived in the end; this does. NaN = no counter. */
++function dropPct(sent, lost){ sent = parseInt(sent, 10); lost = parseInt(lost, 10); return isNaN(sent) || isNaN(lost) || sent <= 0 ? NaN : Math.min(100, 100 * lost / sent); }
+ function clients(list){
+   return (list || []).filter(function(r){ return r && typeof r === 'object' && r.length >= 12; }).map(function(r){
+     return {mac: r[0], ip: r[1], name: nameOf(r[0], r[1], r[2], r[14]), ip6: r[3], rssi: parseInt(r[4], 10), rx: r[5], tx: r[6], rate: parseInt(r[6], 10) || 0,
+       conn: String(r[7] || '').trim(), time: secs(r[7]), phy: [r[8] ? r[8] + 'x' : '', r[9], r[10]].filter(Boolean).join(' '), flags: r[11],
+       tag: r[12] || '', vlan: r[13] && r[13] !== '0' ? r[13] : '', node: r[14] || '',	/* 2026-11-07: the AiMesh node of a backhaul station */
+-      rtx: txPct(r[15], r[16]), rrx: rxPct(r[17], r[18])};
++      rtx: txPct(r[15], r[16]), rrx: rxPct(r[17], r[18]), drop: dropPct(r[15], r[19])};
+   }).map(function(c){ c.retry = isNaN(c.rtx) ? -1 : c.rtx; return c; });	/* sorts by the Tx share; no counters sort last */
+ }
+ /* the networks of radio i, keyed by the client tag: the main network first (shown even with no clients), the other
+@@ -259,6 +300,7 @@ function netHtml(n, col, cmp){
+     h += '<tr><td class="name">' + hx(r.name || '-') + '</td><td class="mono">' + (r.ip ? hx(r.ip) : r.node ? '<span class="tag">' + hx(`<#AiMesh_Node#>`) + '</span>' : '-') + v6lines(r.ip6) +
+       '</td><td class="mono">' + hx(r.mac) + '</td><td class="mono">' + hx(isNaN(r.rssi) ? '?' : r.rssi + ' dBm') + '</td><td class="mono">' + hx((r.rx || '-') + ' / ' + (r.tx || '-')) +
+       '</td><td class="mono">' + hx(pctTxt(r.rrx) + ' / ' + pctTxt(r.rtx)) +
++      (r.drop >= 0.1 ? '<span class="sub2 drop">' + hx(`<#RLOG_110#>` + ' ' + pctTxt(r.drop)) + '</span>' : '') +
+       '</td><td class="mono">' + hx(r.conn || '-') + '</td><td class="mono">' + hx(r.phy || '-') + '</td><td class="mono">' + hx(r.flags || '') + '</td></tr>';
+   });
+   return h + '</tbody></table></div></div>';
+@@ -274,16 +316,56 @@ function radioHtml(i, label, d, f, list){
+   if (!ns.length) return h + '<div class="empty">' + hx(`<#RLOG_84#>`) + '</div></div>';
+   return h + ns.map(function(n){ return netHtml(n, col, cmp); }).join('') + '</div>';
+ }
++/* REAPER-WLOG-NODES: a node's card - your name for the node (its model when it has none; both when they differ), its
++   address and MAC, then one box per band. Columns: the radio table's own, less what the node does not report
++   (retries, link, flags) */
++var NCOLS = COLS.filter(function(c){ return /^(name|ip|mac|rssi|rate|time)$/.test(c.k); });
++var BORDER = ['1', '2', '3', '4', '5'].map(function(k){ return WLBAND[k]; });
++function nodeTitle(m){
++  var n = ReaperNames.byMac(m, ''), mo = NODE_MODEL[m] || '';
++  return n ? (mo && mo !== n ? n + ' (' + mo + ')' : n) : (mo || m);
++}
++function nodeHtml(m, list){
++  var col = NCOLS.filter(function(c){ return c.k === SORT.k; })[0] || NCOLS[3], cmp = rp.cmp(col.t), by = {}, bands = [];
++  var h = '<div class="panel"><h2>' + hx(`<#AiMesh_Node#>` + ': ' + nodeTitle(m)) + '</h2><div class="kv">' +
++    [[`<#RLOG_51#>`, NODE_IP[m]], [`<#RLOG_52#>`, m]].map(function(x){ return '<div><div class="k">' + hx(x[0]) + '</div><div class="v">' + hx(x[1] || '-') + '</div></div>'; }).join('') + '</div>';
++  if (!list.length) return h + '<div class="empty">' + hx(`<#RLOG_84#>`) + '</div></div>';
++  list.forEach(function(c){ c.name = nameOf(c.mac, c.ip, '', ''); if (!by[c.band]){ by[c.band] = []; bands.push(c.band); } by[c.band].push(c); });
++  bands.sort(function(a, b){ return BORDER.indexOf(a) - BORDER.indexOf(b); });
++  bands.forEach(function(b){
++    var rows = by[b];
++    rows.sort(function(x, y){ return SORT.dir * cmp(x[col.k], y[col.k]) || rp.cmp('ip')(x.ip, y.ip); });
++    h += '<div class="net"><h3>' + hx(b) + '<span class="cnt">' + rows.length + ' ' + hx(`<#RLOG_86#>`) + '</span></h3><div class="tw"><table class="rtab"><thead><tr>' +
++      NCOLS.map(function(c){ return '<th data-k="' + c.k + '"' + (c.k === col.k ? ' class="on"' : '') + '>' + hx(c.h) +
++        '<span class="dir">' + (c.k === col.k ? (SORT.dir > 0 ? '&#9650;' : '&#9660;') : '') + '</span></th>'; }).join('') + '</tr></thead><tbody>';
++    rows.forEach(function(r){
++      h += '<tr><td class="name">' + hx(r.name || '-') + '</td><td class="mono">' + (r.ip ? hx(r.ip) : '-') + '</td><td class="mono">' + hx(r.mac) +
++        '</td><td class="mono">' + hx(isNaN(r.rssi) ? '-' : r.rssi + ' dBm') + '</td><td class="mono">' + hx((r.rx || '-') + ' / ' + (r.tx || '-')) +
++        '</td><td class="mono">' + hx(r.conn || '-') + '</td></tr>';
++    });
++    h += '</tbody></table></div></div>';
++  });
++  return h + '</div>';
++}
+ function draw(){
+   if (!DATA) return;
+-  var names = bandNames(), h = '', total = 0, i;
++  var names = bandNames(), h = '', total = 0, i, seen = {}, nn = 0, nodes = [];
+   for (i = 0; i < IFN.length && i < 4; i++){
+     var list = clients(DATA.c[i]); total += list.length;
++    list.forEach(function(c){ seen[String(c.mac).toUpperCase()] = 1; });	/* REAPER-WLOG-NODES: listed by a radio here */
+     h += radioHtml(i, names[i], DATA.d[i], DATA.f[i], list);
+   }
+-  h += '<div class="legend">' + hx(`<#RLOG_85#>`) + '</div><div class="legend">' + hx(`<#RLOG_109#>`) + '</div>';
++  /* REAPER-WLOG-NODES: a card per AiMesh node after the radios - the nodes cfg_device_list names, then any other node
++     the live list places a device on; a device a radio here lists is not repeated; none before the first live list */
++  if (NODECL) nodes = NODE_ORDER.concat(Object.keys(NODECL).filter(function(m){ return NODE_ORDER.indexOf(m) < 0; }));
++  nodes.forEach(function(m){
++    var l = (NODECL[m] || []).filter(function(c){ return !seen[c.mac]; });
++    nn += l.length; h += nodeHtml(m, l);
++  });
++  h += '<div class="legend">' + hx(`<#RLOG_85#>`) + '</div><div class="legend">' + hx(`<#RLOG_109#>`) + '</div><div class="legend">' + hx(`<#RLOG_111#>`) + '</div>';
++  if (nodes.length) h += '<div class="legend">' + hx(`<#RLOG_112#>`) + '</div>';
+   q('radios').innerHTML = h;
+-  q('count').textContent = total + ' ' + `<#RLOG_86#>`;
++  q('count').textContent = (total + nn) + ' ' + `<#RLOG_86#>`;
+ }
+ function load(){
+   names();
+diff --git a/release/src/router/www/Reaper_WiFiSettings.asp b/release/src/router/www/Reaper_WiFiSettings.asp
+index f937e6cb7b..d7a03516d3 100644
+--- a/release/src/router/www/Reaper_WiFiSettings.asp
++++ b/release/src/router/www/Reaper_WiFiSettings.asp
+@@ -72,6 +72,7 @@ a{color:var(--ice)}
+ .cell{min-width:0;display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:4px;position:relative}
+ .cell.locked .ctl{opacity:.42;pointer-events:none}
+ .cell.dim .ctl{opacity:.55}
++.cell.parked .csel{border-style:dashed}
+ .na{color:#43474b;text-align:center;font-size:16px;user-select:none}
+ .selwrap{position:relative;width:100%}
+ .sel{width:100%;appearance:none;font-family:var(--body);font-size:12.5px;color:var(--bone);
+@@ -474,7 +475,19 @@ a{color:var(--ice)}
+      (the picker then stays at 80 MHz or wider). The width is then whatever the radio runs now:
+      the watcher's report, else the applier's live chanspec, else a stored Follow pattern's own
+      width. Follow lists that width's slices; Dynamic follows the radio by itself. */
+-  function pFloor(u){ return curVal(u,"bw")==="0"&&composeChanspec(u)==="0"&&curVal(u,"bwfloor")==="1"; }
++  /* REAPER-PLOCK (2026-11-30, field): rc keeps the minimum width while puncturing is set, whatever the box says
++     (rc/reaper_bwfloor.c configured(), owner 2026-10-16). The page asked for the box alone, so with the box off a
++     stored Dynamic or Follow setting sat in a locked row: the router still ran it and it could not be switched off
++     here. The page now uses the router's rule. floorBox() is the box's own value, read past the display lock
++     syncLocks() puts on it while puncturing is set. */
++  function floorBox(u){ var el=q(u,"bwfloor"); return el?(el._forced?String(el._parked):getVal(el)):nv(u,"bwfloor"); }
++  function pFloor(u){ return curVal(u,"bw")==="0"&&composeChanspec(u)==="0"&&(floorBox(u)==="1"||nv(u,"punct")!==""); }
++  /* is the puncturing row usable for radio u now (he = the wireless mode allows Wi-Fi 6/7)? lock = no; park = no,
++     but a setting is stored - the row then offers that setting and Off, never a dead end */
++  function pLockState(u,he){
++    var pg=pGeo(u), pOK=(nv(u,"11be")==="1")&&he, pWide=(+pg.w>=80)||pFloor(u), lock=!pOK||!pWide;
++    return {pg:pg,pOK:pOK,lock:lock,park:lock&&nv(u,"punct")!==""};
++  }
+   function pLiveW(u){
+     var f=String(nv(u,"bwfloor_st")||"").split("|"); if(f[0]==="armed"&&+f[1]>=20) return String(+f[1]);
+     var lw=parseChanspec(nv(u,"punct_cs")).w; if(+lw>=20) return lw;
+@@ -504,6 +517,7 @@ a{color:var(--ice)}
+     });
+     return o;
+   }
++  var PMLAB={off:`<#WLANConfig11b_WirelessCtrl_buttonname#>`,fixed:`<#RWFP_88#>`,follow:`<#RWFP_89#>`,dynamic:`<#RWFP_113#>`};
+   function pmodeOptions(u){
+     var o=[["off",`<#WLANConfig11b_WirelessCtrl_buttonname#>`]];
+     if(composeChanspec(u)!=="0") o.push(["fixed",`<#RWFP_88#>`]);
+@@ -527,7 +541,10 @@ a{color:var(--ice)}
+      already skips a pattern it cannot use and says why) */
+   function composePunct(u){
+     var pm=q(u,"@pmode"), ps=q(u,"@pslice");
+-    if(!pm||pm._hardLock) return nv(u,"punct");
++    if(!pm) return nv(u,"punct");
++    /* REAPER-PLOCK: a stored setting the row cannot use now stays as it is - or goes: Off is always offered */
++    if(pm._park) return String(pm.value)==="off"?"":nv(u,"punct");
++    if(pm._hardLock) return nv(u,"punct");
+     var m=String(pm.value);
+     if(m==="dynamic"){
+       var pd=q(u,"@pdyn"), sr=q(u,"@psrc"), gn=q(u,"@pgain"), hd=q(u,"@phold");
+@@ -751,7 +768,7 @@ a{color:var(--ice)}
+      signal (owner 2026-09-20); the reason lives in the locked cell's hover title (owner, later that
+      day: "build the hover reason for locked settings"). */
+   function HE_OK(m){ return m==="0"||m==="8"||m==="9"; }
+-  var WHY={mlo:`<#RWFP_67#>`,radio:`<#RWFP_68#>`,he:`<#RWFP_69#>`,ofdma:`<#RWFP_70#>`,legacy:`<#RWFP_71#>`,legacyOnly:`<#RWFP_72#>`,wmeOn:`<#RWFP_73#>`,mu:`<#RWFP_74#>`,ampdu:`<#RWFP_75#>`,wme:`<#RWFP_76#>`,auto:`<#RWFP_77#>`,bt:`<#RWFP_78#>`,range:`<#RWFP_79#>`,ext:`<#RWFP_80#>`,bwauto:`<#RWFP_81#>`,b11:`<#RWFP_82#>`,acs:`<#RWFP_49#>`,eht:`<#RWFP_91#>`,pwide:`<#RWFP_92#>`,poff:`<#RWFP_93#>`,pdyn:`<#RWFP_114#>`,pnotdyn:`<#RWFP_115#>`,floorch:`<#RWFP_123#>`};
++  var WHY={mlo:`<#RWFP_67#>`,radio:`<#RWFP_68#>`,he:`<#RWFP_69#>`,ofdma:`<#RWFP_70#>`,legacy:`<#RWFP_71#>`,legacyOnly:`<#RWFP_72#>`,wmeOn:`<#RWFP_73#>`,mu:`<#RWFP_74#>`,ampdu:`<#RWFP_75#>`,wme:`<#RWFP_76#>`,auto:`<#RWFP_77#>`,bt:`<#RWFP_78#>`,range:`<#RWFP_79#>`,ext:`<#RWFP_80#>`,bwauto:`<#RWFP_81#>`,b11:`<#RWFP_82#>`,acs:`<#RWFP_49#>`,eht:`<#RWFP_91#>`,pwide:`<#RWFP_92#>`,poff:`<#RWFP_93#>`,pdyn:`<#RWFP_114#>`,pnotdyn:`<#RWFP_115#>`,floorch:`<#RWFP_123#>`,pfloor:`<#RWFP_144#>`,ppark:`<#RWFP_145#>`};
+   function setHardLock(el,locked,force,why){
+     if(!el) return;
+     var w=el.closest(".numwrap")||el.closest(".selwrap")||el.closest(".ctl"), cell=el.closest(".cell");
+@@ -845,29 +862,48 @@ a{color:var(--ice)}
+        resets the slice to None: the old slice named channels of the old block. */
+     var pm=q(u,"@pmode"), ps=q(u,"@pslice");
+     if(pm){
+-      var pg=pGeo(u), pOK=(nv(u,"11be")==="1")&&he, pWide=(+pg.w>=80)||pFloor(u);
+-      if(String(pm.value)==="fixed"&&pg.cs==="0") pm.value=pg.w?"follow":"off";
+-      var po=pmodeOptions(u), posig=po.map(function(o){ return o[0]; }).join("|");
++      /* REAPER-PLOCK (2026-11-30): a row that cannot be used now but holds a stored setting is PARKED, not locked -
++         it offers that setting and Off, so what the router still has can always be removed from here */
++      var pls=pLockState(u,he), pg=pls.pg, pOK=pls.pOK, pPark=pls.park, pSt=pParse(nv(u,"punct"));
++      if(!pPark&&String(pm.value)==="fixed"&&pg.cs==="0") pm.value=pg.w?"follow":"off";
++      var po=pPark?[[pSt.mode,PMLAB[pSt.mode]],["off",PMLAB.off]]:pmodeOptions(u), posig=(pPark?"park:":"")+po.map(function(o){ return o[0]; }).join("|");
+       if(pm.getAttribute("data-sig")!==posig){ pm.setAttribute("data-sig",posig); rebuildOptions(pm,po); }
+-      setHardLock(pm,!pOK||!pWide,undefined,!pOK?WHY.eht:WHY.pwide);
++      setHardLock(pm,pls.lock&&!pPark,undefined,!pOK?WHY.eht:WHY.pwide);
++      pm._park=pPark;
++      var pcell=pm.closest(".cell"); if(pcell){ pcell.classList.toggle("parked",pPark); if(pPark) pcell.title=(!pOK?WHY.eht:WHY.pwide)+" "+WHY.ppark; }
++      var pmL=pm._hardLock||pPark;
+       if(ps){
+         var pmv=String(pm.value), sl=psliceOptions(u);
+         var ssig=pmv+"|"+(pmv==="fixed"?pg.cs:pg.w)+"|"+sl.map(function(o){ return o[0]; }).join("|");
+         var prevSig=ps.getAttribute("data-sig");
+         if(prevSig!==ssig){
+           var wasFixedCs=prevSig&&prevSig.split("|")[0]==="fixed"&&pmv==="fixed"&&prevSig.split("|")[1]!==pg.cs;
++          /* REAPER-PLOCK-SLICE (review 2026-11-30 B-5): a list that cannot hold the slice (the row parked on a narrower
++             width, a channel with no 80 MHz block) must not lose it. The slice is remembered and put back when a
++             later list offers it again: a bandwidth round trip used to leave None here, and the next Apply deleted
++             the stored pattern. A slice picked by hand, or a Fixed block that moved, forgets it. */
++          var pwant=(ps._want!==undefined)?ps._want:String(ps.value);
++          if(!ps._wantHook){ ps._wantHook=true; ps.addEventListener("change",function(){ ps._want=undefined; }); }
+           ps.setAttribute("data-sig",ssig); rebuildOptions(ps,sl);
+-          if(wasFixedCs){ ps.value="0x0"; var sw=ps.closest(".selwrap"); if(sw&&sw._sync) sw._sync(); }
++          if(wasFixedCs){ ps._want=undefined; ps.value="0x0"; }
++          else if(sl.some(function(o){ return o[0]===pwant; })){ ps._want=undefined; ps.value=pwant; }
++          else ps._want=pwant;
++          var sw=ps.closest(".selwrap"); if(sw&&sw._sync) sw._sync();
+         }
+-        setHardLock(ps,pm._hardLock||pmv==="off"||pmv==="dynamic",undefined,pm._hardLock?(!pOK?WHY.eht:WHY.pwide):(pmv==="dynamic"?WHY.pdyn:WHY.poff));
++        setHardLock(ps,pmL||pmv==="off"||pmv==="dynamic",undefined,pmL?(!pOK?WHY.eht:WHY.pwide):(pmv==="dynamic"?WHY.pdyn:WHY.poff));
+       }
+       /* the Dynamic rows live only in Dynamic mode; the numeric ones show the preset's own value
+          as a placeholder so a blank field reads as what it means */
+-      var isDyn=(String(pm.value)==="dynamic"&&!pm._hardLock), pre=q(u,"@pdyn"), prv=pre?String(pre.value):"c";
+-      ["@pdyn","@psrc","@pgain","@phold"].forEach(function(k){ setHardLock(q(u,k),!isDyn,undefined,pm._hardLock?(!pOK?WHY.eht:WHY.pwide):WHY.pnotdyn); });
++      var isDyn=(String(pm.value)==="dynamic"&&!pmL), pre=q(u,"@pdyn"), prv=pre?String(pre.value):"c";
++      ["@pdyn","@psrc","@pgain","@phold"].forEach(function(k){ setHardLock(q(u,k),!isDyn,undefined,pmL?(!pOK?WHY.eht:WHY.pwide):WHY.pnotdyn); });
+       var PGAIN={c:"20",b:"15",a:"10"}, PHOLD={c:"300",b:"180",a:"60"}, gi=q(u,"@pgain"), hi=q(u,"@phold");
+       if(gi) gi.placeholder=PGAIN[prv]||""; if(hi) hi.placeholder=PHOLD[prv]||"";
+     }
++    /* REAPER-PLOCK: while puncturing is set the router keeps the minimum width itself. The box shows that and is
++       not written (a display lock, _noHeal: Apply never posts it), so its own value is back when puncturing goes off */
++    var fb=q(u,"bwfloor");
++    if(fb&&bw==="0"&&ch==="0"){ var pOn=composePunct(u)!==""; setHardLock(fb,pOn,pOn?"1":undefined,WHY.pfloor); fb._noHeal=pOn; }
++    else if(fb) fb._noHeal=false;   /* REAPER-PLOCK-FLOORPOST (review 2026-11-30 B-6): the flag never outlives its reason */
+   }
+   var chgN=document.getElementById("chgN"), btn=document.getElementById("applyAll");
+   function chanDirty(u){ return composeChanspec(u)!==nv(u,"chanspec"); }
+@@ -899,7 +935,7 @@ a{color:var(--ice)}
+     if(t){
+       var nm=t.getAttribute("data-name"), u=+nm.slice(2).split("_")[0];
+       if(t._hardLock) return;
+-      var on=t.classList.toggle("on");
++      var on=t.classList.toggle("on"); t._touched=true;
+       /* MLO guard (stock check_mlo_status parity): a radio that is ON in nvram cannot be
+          switched off while MLO is enabled - MLO is turned off on its own tab first */
+       if(!on && MLO_ON && t._base==="1" && nm.slice(-6)==="_radio"){
+@@ -916,7 +952,7 @@ a{color:var(--ice)}
+     closeMenu();
+   });
+   document.addEventListener("change",function(e){
+-    var el=e.target;
++    var el=e.target; el._touched=true;   /* REAPER-PLOCK: the admin changed this one (see the Apply check) */
+     if(el.classList.contains("rssiOn")){
+       var wrap=el.closest(".togrow").querySelector(".rssiNum"), inp=wrap.querySelector("input");
+       if(el.value==="0"){ inp.value="0"; wrap.hidden=true; } else { if(inp.value==="0"||inp.value==="") inp.value="-70"; wrap.hidden=false; }
+@@ -938,7 +974,7 @@ a{color:var(--ice)}
+     if(k==="rateset") syncPreambleLock(el);
+     syncLocks(u); recount();
+   });
+-  document.addEventListener("input",function(e){ if(e.target.classList.contains("num")) recount(); });
++  document.addEventListener("input",function(e){ if(e.target.classList.contains("num")){ e.target._touched=true; recount(); } });
+   /* the menu is position:fixed, so a PAGE scroll must close it (it would float away from its
+      button) - but a scroll INSIDE the menu (a long channel list) is the user reading it */
+   window.addEventListener("scroll",function(e){ if(openMenu&&(e.target instanceof Node)&&e.target!==document&&openMenu.contains(e.target)) return; closeMenu(); },true);
+@@ -1031,6 +1067,17 @@ a{color:var(--ice)}
+     });
+     if(bad){ bad.focus(); bad.closest(".cell").classList.add("dirty");
+       alert(`<#RWFP_37#> `+bad.getAttribute("data-name")+` (`+bad.getAttribute("data-min")+` <#RWFP_38#> `+bad.getAttribute("data-max")+`).`); return; }
++    /* REAPER-PLOCK (2026-11-30): a setting the admin changed and another change then locked is not saved - a locked
++       control keeps what is stored. Name it before anything is sent, instead of saving half of what was asked. */
++    var lost=[];
++    document.querySelectorAll("[data-name]").forEach(function(el){
++      if(!el._touched||!el._hardLock||el._noHeal||el.closest("[hidden]")) return;
++      var cur=el._forced?String(el._parked):getVal(el);
++      if(cur===el._base) return;
++      var row=el.closest(".row"), cell=el.closest(".cell"), rn=row?row.querySelector(".rl-name"):null, bd=cell?cell.getAttribute("data-band"):"";
++      lost.push((rn?rn.textContent:el.getAttribute("data-name"))+(bd?" ("+bd+")":""));
++    });
++    if(lost.length && !confirm(`<#RWFP_146#>`+"\n\n"+lost.join("\n"))) return;
+     /* AiMesh parity (stock applyRule -> AiMesh_confirm_msg("Wireless_Radio")) */
+     if(AMESH_CAP){
+       var radioOff=false;
+@@ -1071,13 +1118,19 @@ a{color:var(--ice)}
+     RADIOS.forEach(function(r){ if(!q(r.unit,"@pmode")) return; var pv=composePunct(r.unit); if(pv!==nv(r.unit,"punct")) add(r.ifn+"_punct",pv); });
+     /* v3.3.1: interference mitigation rides the same live path (rc/reaper_punct.c mitigation pass) */
+     RADIOS.forEach(function(r){ var el=q(r.unit,"rmit"); if(!el||el.closest("[hidden]")) return; var v=getVal(el); if(v!==el._base) add(r.ifn+"_rmit",v); });
++    /* REAPER-PLOCK-FLOORPOST (review 2026-11-30 B-6): the Minimum width box is display-locked at on while puncturing
++       is set, and a locked control is not posted - so a box the admin had just switched (the page's own way to
++       open the puncturing row) was never saved, and nothing said so. Its OWN value is posted when the admin
++       touched it. The router keeps the width while puncturing is set either way, so it rides this live path. */
++    RADIOS.forEach(function(r){ var fb=q(r.unit,"bwfloor"); if(!fb||!fb._noHeal||!fb._forced||!fb._touched||fb.closest("[hidden]")) return;
++      var own=String(fb._parked); if(own!==fb._base) add(fb.getAttribute("data-name"),own); });
+     if(n===0) return;
+     var punctOnly=(nOther===0);
+     /* derived heals ride along with a real apply, never on their own: a value a rule FORCES
+        (WMM on outside Legacy, MU-MIMO from OFDMA, TX bursting off under pre-emptive BT, explicit
+        beamforming under MU-MIMO, scheduler off under MLO) is written when nvram disagrees */
+     if(!punctOnly) document.querySelectorAll("[data-name]").forEach(function(el){
+-      if(el.closest("[hidden]")||!el._hardLock||!el._forced) return;
++      if(el.closest("[hidden]")||!el._hardLock||!el._forced||el._noHeal) return;
+       var nm=el.getAttribute("data-name"); if(/_@(chan|ext|range|pmode|pslice|pdyn|psrc|pgain|phold)$/.test(nm)) return;
+       var v=getVal(el); if(v!==el._base) add(nm,v);
+     });
+diff --git a/release/src/router/www/js/https_redirect/https_redirect.js b/release/src/router/www/js/https_redirect/https_redirect.js
+index 6fdde18e81..8b71309b53 100644
+--- a/release/src/router/www/js/https_redirect/https_redirect.js
++++ b/release/src/router/www/js/https_redirect/https_redirect.js
+@@ -51,7 +51,9 @@ function Get_Component_Https_Redirect(){
+ 	$("<div>").addClass("logo_desc").appendTo($logo_block).html("Welcome to ASUS Router");
+ 
+ 	var $desc_block = $("<div>").addClass("desc_block").appendTo($content_container);
+-	$desc_block.html(`<#HTTPS_Redirect_Desc#><#HTTPS_Redirect_Desc2#>`);
++	/* REAPER-CERT-AUTH (review 2026-11-30 A-2): the second sentence offered cert.crt for download before sign-in - a root
++	 * certificate fetched over plain HTTP. The download asks for sign-in now (Administration > System > export) */
++	$desc_block.html(`<#HTTPS_Redirect_Desc#>`);
+ 
+ 	var $https_desc_link = $("<div>").addClass("https_desc_link").appendTo($content_container);
+ 	$("<span>").html("<#Click_to_Continue#>").appendTo($https_desc_link);
+-- 
+2.25.1
+

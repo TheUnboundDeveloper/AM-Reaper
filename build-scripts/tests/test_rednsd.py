@@ -643,6 +643,16 @@ int main(int argc, char **argv) {
       T(!memcmp(m + 36, "\0\12\0\10cookie!!", 12) && m[48] == 0xff && m[49] == 0x78 && m[52] == 1 && m[53] == 192); }
     /* garbage is refused, not forwarded */
     T(add_client_opt(m, 14, sizeof(m), &a, &added) == 0);
+    /* review 2026-11-30 D-1 (REAPER-EDNS-TRAIL): 1-3 bytes left over after the last option - the walk does not end at
+       the end of the option data, our option would land behind them where dnsmasq does not find it: refused */
+    { unsigned char opt[] = { 0,0,41, 4,0xd0, 0,0,0,0, 0,12, 0,10,0,8,'c','o','o','k','i','e','!','!' };
+      int k;
+      for (k = 0; k <= 3; k++) {
+        n = 12; memset(m, 0, sizeof(m)); m[5] = 1; memcpy(m + 12, "\2ok\4test\0\0\1\0\1", 13); n += 13;
+        m[11] = 1; memcpy(m + 25, opt, sizeof(opt)); m[25 + 10] = 12 + k; memset(m + 25 + sizeof(opt), 0x3c, k);
+        n = add_client_opt(m, 25 + sizeof(opt) + k, sizeof(m), &a, &added);
+        if (k == 0) T(n == 25 + sizeof(opt) + 9 && msg_scan(m, n, &mi) == 0); else T(n == 0);
+      } }
     /* listen lines: the protocol and the wan flag, in either order; a DoT line reads as it always did */
     { FILE *f = fopen(argv[2], "w"); struct cfg *k = calloc(1, sizeof(*k));
       fputs("listen 192.168.50.1 853\nlisten 192.168.50.1 443 doh\nlisten 203.0.113.9 853 wan\n"

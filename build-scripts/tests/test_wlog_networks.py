@@ -21,6 +21,9 @@ Same day, the reporter's screenshot: on a box whose main network is not yet a MA
 rows) the main network is the primary wlN and the others start at wlN.1 - the page had titled the guest as main,
 called the IoT network a guest and filed the main network's clients under the backhaul. The layout now follows
 MIGRATED; the cases below cover both, plus a scheduled network that is off.
+2026-12-01 (owner, REAPER-WLOG-NODES): a card per AiMesh node after the radios (the dashboard counted 16 devices, the
+page 8 - a device on a node was never listed). The node parser, nodeClients() and nodeTitle() run under node with
+node data shaped like the owner's; the packs carry RLOG_112 in line lockstep.
 """
 import json, os, re, shutil, subprocess, sys, tempfile
 
@@ -220,10 +223,14 @@ elif not node:
 # sent, their retransmissions, unicast frames received, those with the retry bit; empty without SCB stats) and the
 # page shows Rx / Tx retries as a share of the frames. Tx is of every transmission (first tries + retries) because
 # the driver counts each retransmission - retries alone can pass the frames sent.
-check("httpd: the four retry counters follow the node field; four empty fields without SCB stats",
-      'sta->tx_pkts_total, sta->tx_pkts_retries, sta->rx_ucast_pkts, sta->rx_pkts_retried);' in WB
-      and '"\\"%u\\",\\"%u\\",\\"%u\\",\\"%u\\""' in WB and 'strlcpy(rtx, "\\"\\",\\"\\",\\"\\",\\"\\"", sizeof(rtx));' in WB
-      and '#if (WL_STA_VER >= 4)' in WB)
+# 2026-11-30 (owner, REAPER-WLDROP): a fifth counter, the frames given up on after every retry failed
+# (tx_pkts_retry_exhausted). On the owner's mesh backhaul the retry share read 80% while 30% of the frames never
+# arrived - the share alone does not say that. Five 10-digit fields need more than the old 64-byte buffer.
+check("httpd: five counters follow the node field (retries x4 + frames given up on); five empty fields without SCB stats",
+      'sta->tx_pkts_total, sta->tx_pkts_retries, sta->rx_ucast_pkts, sta->rx_pkts_retried,' in WB
+      and 'sta->tx_pkts_retry_exhausted);' in WB
+      and '"\\"%u\\",\\"%u\\",\\"%u\\",\\"%u\\",\\"%u\\""' in WB and 'strlcpy(rtx, "\\"\\",\\"\\",\\"\\",\\"\\",\\"\\"", sizeof(rtx));' in WB
+      and '#if (WL_STA_VER >= 4)' in WB and 'char rtx[96];' in WB)
 check("page: Rx / Tx retries column (sorts by the Tx share, worst first) and its legend line, keys in every pack",
       "{k: 'retry', h: `<#RLOG_108#>`, t: 'num'}" in W and "rtx: txPct(r[15], r[16]), rrx: rxPct(r[17], r[18])" in W
       and "hx(pctTxt(r.rrx) + ' / ' + pctTxt(r.rtx))" in W and "`<#RLOG_109#>`" in W
@@ -244,6 +251,101 @@ console.log(JSON.stringify(c.map(function(x){ return pctTxt(rxPct(x[2], x[3])) +
     except ValueError: got = None
     check("retry shares: lab rows 21% / 51% and 2.2% / 11%; no counters or no frames = '-'; Rx capped at 100%",
           got == ["21% / 51%", "2.2% / 11%", "- / -", "- / -", "100% / 0.0%"], got or r.stderr[-200:])
+check("page: the dropped share under the retry shares (from 0.1%), its legend line, both keys in every pack",
+      "rtx: txPct(r[15], r[16]), rrx: rxPct(r[17], r[18]), drop: dropPct(r[15], r[19])};" in W
+      and "(r.drop >= 0.1 ? '<span class=\"sub2 drop\">' + hx(`<#RLOG_110#>` + ' ' + pctTxt(r.drop)) + '</span>' : '') +" in W
+      and "<div class=\"legend\">' + hx(`<#RLOG_111#>`) + '</div>';" in W and ".rtab td .sub2.drop{color:var(--amber)}" in W
+      and all(re.search(r"^RLOG_110=.+$", open(os.path.join(www, p), encoding="utf-8").read(), re.M)
+              and re.search(r"^RLOG_111=.+$", open(os.path.join(www, p), encoding="utf-8").read(), re.M)
+              for p in os.listdir(www) if p.endswith(".dict") and p != "temp.dict"))
+dx = [m.group(0) for m in re.finditer(r"^function (dropPct|pctTxt)\(.*$", W, re.M)]
+check("dropped helper found", len(dx) == 2, len(dx))
+if node and len(dx) == 2:
+    fd, jp = tempfile.mkstemp(suffix=".js"); os.close(fd)
+    open(jp, "w", encoding="utf-8").write("\n".join(dx) + r"""
+var c = [['139137','40088'], ['13126','0'], ['100000','40'], ['', ''], ['0','0'], ['10','25'], ['5000', undefined]];
+console.log(JSON.stringify(c.map(function(x){ var d = dropPct(x[0], x[1]); return pctTxt(d) + (d >= 0.1 ? ' shown' : ''); })));
+""")
+    r = subprocess.run([node, jp], capture_output=True, text=True); os.unlink(jp)
+    try: got = json.loads(r.stdout)
+    except ValueError: got = None
+    check("dropped share: the owner's backhaul row reads 29%; none or under 0.1% is not shown; no counter (an older row) = '-'; capped at 100%",
+          got == ["29% shown", "0.0%", "0.0%", "-", "-", "100% shown", "-"], got or r.stderr[-200:])
+# 2026-12-01 (owner, REAPER-WLOG-NODES): the dashboard counted 16 devices and this page 8 - the radios here are the
+# router's own, so a device on an AiMesh node never showed. A card per node after the radios, one box per band, from the
+# live list the names already read (get_clientlist: amesh_papMac = the node, isWL = the band, rssi = what the node
+# reports). The node sends no link rate or connected time ("-"). The node's model / address: cfg_device_list.
+check("nodes: the live list feeds the node cards (the names' own request, every 30 s); node table from cfg_device_list",
+      "ReaperNames.refresh(CUSTOM_CL, function(cl){ if (cl) NODECL = nodeClients(cl); draw(); });" in W
+      and "if (Date.now() - NAMES_AT < 30000) return;" in W
+      and "U('<% nvram_char_to_ascii(\"\",\"cfg_device_list\"); %>')" in W and 'nvram_get_js("lan_hwaddr")' in W)
+check("nodes: cards after the radios, none before the first live list; a device a radio lists is not repeated; the "
+      "count includes node devices; the legend line only with nodes",
+      "list.forEach(function(c){ seen[String(c.mac).toUpperCase()] = 1; });" in W
+      and "if (NODECL) nodes = NODE_ORDER.concat(" in W
+      and "var l = (NODECL[m] || []).filter(function(c){ return !seen[c.mac]; });" in W
+      and "q('count').textContent = (total + nn) + ' ' + `<#RLOG_86#>`;" in W
+      and "if (nodes.length) h += '<div class=\"legend\">' + hx(`<#RLOG_112#>`) + '</div>';" in W)
+nh = re.search(r"\nfunction nodeHtml\(m, list\)\{.*?\n\}\n", W, re.S)
+check("nodeHtml() found", nh is not None)
+if nh:
+    raw = re.findall(r"\+ (?:r|x|c)\.(?!length\b|k\b)\w+|\+ (?:r|x)\[\d\]|\+ NODE_\w+\[", nh.group(0))
+    check("nodes: every value a node or the live list supplies goes through hx() (no raw cell text)",
+          not raw and "hx(`<#AiMesh_Node#>` + ': ' + nodeTitle(m))" in nh.group(0) and "(r.ip ? hx(r.ip) : '-')" in nh.group(0), raw)
+    check("nodes: the stock tokens for the title / address / MAC / empty / band count (every pack carries them)",
+          all(t in nh.group(0) for t in ("`<#AiMesh_Node#>`", "`<#RLOG_51#>`", "`<#RLOG_52#>`", "`<#RLOG_84#>`", "`<#RLOG_86#>`")))
+lock = []
+for p in packs:
+    L = open(os.path.join(www, p), encoding="utf-8").read().split("\n")
+    i1 = [i for i, s in enumerate(L) if s.startswith("RLOG_111=")]; i2 = [i for i, s in enumerate(L) if s.startswith("RLOG_112=")]
+    if len(i1) != 1 or len(i2) != 1 or i2[0] != i1[0] + 1 or len(L[i2[0]]) < 30: lock.append(p)
+check("RLOG_112 in all 25 packs, on the line right after RLOG_111 (packs stay in line lockstep)", len(packs) == 25 and not lock, lock[:6])
+nb = re.search(r"\nvar NODE_MODEL = .*?\n\}\);\n", W, re.S)
+nc = re.search(r"\nvar MACRE = [^\n]*\n", W)
+nf = re.search(r"\nvar WLBAND = .*?\n  return by;\n\}\n", W, re.S)
+nt = re.search(r"\nfunction nodeTitle\(m\)\{.*?\n\}\n", W, re.S)
+sc = re.search(r"^function secs\(.*$", W, re.M)
+check("node helpers found (cfg_device_list parser, MACRE, nodeClients, nodeTitle, secs)", all((nb, nc, nf, nt, sc)))
+if node and all((nb, nc, nf, nt, sc)):
+    parser = re.sub(r"U\('<% nvram_char_to_ascii\(\"\",\"cfg_device_list\"\); %>'\)", "CFGDL", nb.group(0))
+    NJS = ("var LANMAC = '00:00:5E:00:53:F0';\n" + nc.group(0) + sc.group(0) + "\n"
+           "var CFGDL = '<RT-AX58U>192.0.2.202>00:00:5E:00:53:10>0<RT-BE96U>192.0.2.1>00:00:5e:00:53:f0>1<junk<RP-BE58>192.0.2.9>00:00:5e:00:53:10>1';\n"
+           + parser + nf.group(0) + nt.group(0) + r"""
+var P = '00:00:5E:00:53:10';
+function d(mac, o){ var r = {mac: mac, ip: '', isWL: '2', rssi: '', amesh_isReClient: '1', amesh_papMac: P, isOnline: '1', curTx: '', curRx: '', wlConnectTime: ''}; for (var k in o) r[k] = o[k]; return r; }
+var L = [d('00:00:5E:00:53:A1', {ip: '192.0.2.8', isWL: '1', rssi: '-51'}),
+  d('00:00:5E:00:53:A2', {ip: '192.0.2.109', rssi: '0', curTx: '0', curRx: '0.0'}),
+  d('00:00:5e:00:53:a3', {ip: '192.0.2.36', isWL: '4', rssi: '-73', curTx: '433', curRx: '650', wlConnectTime: '01:02:03'}),
+  d('00:00:5E:00:53:A4', {amesh_papMac: '00:00:5e:00:53:f0'}),
+  d('00:00:5E:00:53:A5', {isWL: '0'}), d('00:00:5E:00:53:10', {amesh_isRe: '1'}), d('00:00:5E:00:53:A6', {isOnline: '0'}),
+  d('00:00:5E:00:53:A7', {amesh_papMac: 'node'}), d('00:00:5E:00:53:A8', {amesh_isReClient: undefined}), d('not-a-mac', {}),
+  d('00:00:5E:00:53:A9', {isWL: '9'})];
+var cl = {maclist: L.map(function(x){ return x.mac; })}; L.forEach(function(x){ cl[x.mac] = x; });
+var by = nodeClients(cl), out = {};
+Object.keys(by).forEach(function(k){ out[k] = by[k].map(function(c){ return [c.mac, c.ip, c.band, isNaN(c.rssi) ? null : c.rssi, c.rx, c.tx, c.rate, c.conn, c.time]; }); });
+var ReaperNames = {byMac: function(m, fb){ return ({'00:00:5e:00:53:10': 'Attic', '00:00:5e:00:53:b1': 'RT-AX58U'})[String(m).toLowerCase()] || fb; }};
+NODE_MODEL['00:00:5E:00:53:B1'] = 'RT-AX58U';
+console.log(JSON.stringify({by: out, order: NODE_ORDER, model: NODE_MODEL[P], ip: NODE_IP[P], none: nodeClients(null), bad: nodeClients({maclist: 'x'}),
+  titles: [nodeTitle(P), nodeTitle('00:00:5E:00:53:B1'), nodeTitle('00:00:5E:00:53:B2')]}));
+""")
+    fd, jp = tempfile.mkstemp(suffix=".js"); os.close(fd)
+    open(jp, "w", encoding="utf-8").write(NJS)
+    r = subprocess.run([node, jp], capture_output=True, text=True); os.unlink(jp)
+    try: got = json.loads(r.stdout)
+    except ValueError: got = None
+    check("cfg_device_list: the node's model and address; this router's own row, a broken row and a repeated MAC skipped",
+          got is not None and got["order"] == ["00:00:5E:00:53:10"] and got["model"] == "RT-AX58U" and got["ip"] == "192.0.2.202",
+          got or r.stderr[-300:])
+    check("nodeClients (shaped like the owner's node, 2026-12-01): band from isWL, the node's rssi, an upper-case MAC; rssi 0 / rate 0 = "
+          "none; rate and connected time when sent; this router's own devices, wired, the node itself, offline, a bad node "
+          "MAC, no node mark, a bad MAC and an unknown band are all left out",
+          got is not None and got["by"] == {"00:00:5E:00:53:10": [
+              ["00:00:5E:00:53:A1", "192.0.2.8", "2.4 GHz", -51, "", "", 0, "", -1],
+              ["00:00:5E:00:53:A2", "192.0.2.109", "5 GHz", None, "", "", 0, "", -1],
+              ["00:00:5E:00:53:A3", "192.0.2.36", "6 GHz", -73, "650", "433", 433, "01:02:03", 3723]]}
+          and got["none"] == {} and got["bad"] == {}, got or r.stderr[-300:])
+    check("node title: your name with the model when they differ, the name alone when it is the model, the MAC when unknown",
+          got is not None and got["titles"] == ["Attic (RT-AX58U)", "RT-AX58U", "00:00:5E:00:53:B2"], got and got.get("titles"))
 print("%d failure(s)" % len(fails))
 for f in fails: print("  " + f)
 sys.exit(1 if fails else 0)

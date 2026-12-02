@@ -813,6 +813,37 @@ try:
                              x and x["state"] == "red" and x["verdict"].startswith("ACCEPT"), x)
     j, out, rc = run(save4=GI.replace(" --limit-iface-in", " --limit-iface-out"), addr=G55, witness=None, tag="gli4")
     x = wit(j, "G4.1"); check("limit-iface-out is still said to be undecidable (never guessed)", x and x["state"] == "depends", x)
+    # ---- review 2026-11-30 (C-6): REAPER_GUI names the redirects a guest may use; --ctorigdstport is judged ----
+    # With Web Access from WAN on, a guest reached the login page through the WAN address: the old first rule returned
+    # every DNAT'd flow, and stock accepts a DNAT'd flow to the web port. Gatekeeper's waiting room (a probe on port 80
+    # redirected to the router's port 80) must still pass - told apart by the port first asked for.
+    GD = (GI.replace("-A REAPER_GUI -i br55 -m conntrack --ctstate RELATED,ESTABLISHED,DNAT -j RETURN\n",
+                     "-A REAPER_GUI -i br55 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n"
+                     "-A REAPER_GUI -i br55 -p udp -m udp --dport 53 -m conntrack --ctstate DNAT -j RETURN\n"
+                     "-A REAPER_GUI -i br55 -p tcp -m tcp --dport 80 -m conntrack --ctstate DNAT --ctorigdstport 80 -j RETURN\n")
+            .replace("-A PREROUTING -d 203.0.113.5/32 -j VSERVER\n",
+                     "-A PREROUTING -i br55 -p tcp -m tcp --dport 80 -j DNAT --to-destination 192.168.50.1:80\n-A PREROUTING -d 203.0.113.5/32 -j VSERVER\n")
+            .replace("-A VSERVER -p tcp -m tcp --dport 443 -j DNAT --to-destination 192.168.50.10:8443\n",
+                     "-A VSERVER -p tcp -m tcp --dport 8443 -j DNAT --to-destination 192.168.50.1:8443\n"
+                     "-A VSERVER -p tcp -m tcp --dport 8080 -j DNAT --to-destination 192.168.50.1:80\n"
+                     "-A VSERVER -p tcp -m tcp --dport 443 -j DNAT --to-destination 192.168.50.10:8443\n")
+            .replace("-A INPUT -j REAPER_GUI\n",
+                     "-A INPUT -j REAPER_GUI\n-A INPUT -d 192.168.50.1/32 -p tcp -m tcp --dport 8443 -m conntrack --ctstate DNAT -j ACCEPT\n"
+                     "-A INPUT -d 192.168.50.1/32 -p tcp -m tcp --dport 80 -m conntrack --ctstate DNAT -j ACCEPT\n"))
+    check("C-6: the synthetic table took the new guest chain, the redirects and the stock DNAT accepts",
+          GD.count("--ctorigdstport 80") == 1 and GD.count("--to-destination 192.168.50.1:8443") == 1 and GD.count("-A INPUT -d 192.168.50.1/32 -p tcp -m tcp --dport") == 2)
+    CW = ("CX1|guest to the WAN address on the remote web port|4|br55|10.20.0.123|203.0.113.5|tcp|8443|NEW|DROP\n"
+          "CX2|guest web probe lands in Gatekeeper's waiting room|4|br55|10.20.0.123|198.51.100.7|tcp|80|NEW|ACCEPT\n"
+          "CX3|a redirect to the router's port 80 asked for on 8080|4|br55|10.20.0.123|203.0.113.5|tcp|8080|NEW|DROP\n")
+    j, out, rc = run(save4=GD, addr=G55, witness=CW, tag="c6a")
+    # (a translated packet's verdict reads "DNAT <addr:port> <VERDICT>")
+    x = wit(j, "CX1"); check("C-6: remote web access through the WAN address is dropped by the guest chain", x and x["verdict"].endswith("DROP") and "REAPER_GUI#" in x["rule"], x)
+    x = wit(j, "CX2"); check("C-6: the waiting-room redirect (asked for on 80) passes and is accepted", x and x["verdict"].endswith("ACCEPT") and "depends" not in x["verdict"] and "INPUT#" in x["rule"], x)
+    x = wit(j, "CX3"); check("C-6: --ctorigdstport is judged - a redirect to port 80 asked for on 8080 is dropped", x and x["verdict"].endswith("DROP") and "REAPER_GUI#" in x["rule"], x)
+    j, out, rc = run(save4=GD.replace("-A REAPER_GUI -i br55 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n",
+                                      "-A REAPER_GUI -i br55 -m conntrack --ctstate RELATED,ESTABLISHED,DNAT -j RETURN\n"), addr=G55, witness=CW, tag="c6b")
+    x = wit(j, "CX1"); check("C-6: with the old 'anything DNAT'd' rule the same guest DOES reach the login (the finding, reproduced)",
+                             x and x["verdict"].endswith("ACCEPT") and "INPUT#" in x["rule"], x)
     j, out, rc = run(witness=None, used=ARP, nv=NV + "enable_acc_restriction=1\nrestrict_rulelist=<1>192.168.50.77>3<\n", tag="su6")
     check("stand-in: the admin allowlist still decides the LAN host (a real allowed client is the point there)",
           j.get("lanhost") == "192.168.50.77" and "allowed client" in j.get("lanhost_note", ""), (j.get("lanhost"), j.get("lanhost_note")))

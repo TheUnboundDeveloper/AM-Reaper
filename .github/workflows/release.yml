@@ -68,13 +68,16 @@ jobs:
     steps:
       - name: Resolve tag, version and model
         id: ver
+        env:
+          # review 2026-11-30 (F-5): a value from outside reaches the script as data, never as script text
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           # inputs.tag is set for BOTH workflow_dispatch and workflow_call; it is
           # empty on a tag push, where the ref itself is the tag. Testing the
           # input rather than github.event_name is what makes all three work --
           # under workflow_call github.event_name is still the CALLER's event.
-          TAG="${{ inputs.tag }}"
+          TAG="$INPUT_TAG"
           [ -n "$TAG" ] || TAG="${GITHUB_REF_NAME}"
           # tag = v<X.Y.Z[a]>[-(alpha|beta|rc)[N]]-<MODEL>; model prefixes contain
           # hyphens/underscores (RT-BE96U, GT-BE98_PRO), so pull the version by
@@ -88,6 +91,12 @@ jobs:
             echo "::error::tag '$TAG' is not of the form v<version>-<MODEL> (e.g. v2.1.2-RT-BE96U)"
             exit 1
           fi
+          # review 2026-11-30 (F-5): the model is "the rest of the tag", and the later steps write it into their
+          # scripts. Letters, digits, hyphen and underscore only (RT-BE96U, GT-BE98_PRO); with the version matched
+          # by pattern above, that bounds the whole tag.
+          case "$MODEL" in
+            *[!A-Za-z0-9_-]*) echo "::error::tag '$TAG': the model part may hold letters, digits, '-' and '_' only"; exit 1 ;;
+          esac
           # THE TAG AND THE FILENAME SPELL THE CHANNEL DIFFERENTLY, on purpose:
           #   tag segment : -beta   (lowercase, hyphen)  v3.1.2-beta-RT-BE96U
           #   file token  : _BETA   (uppercase, underscore)
@@ -133,6 +142,8 @@ jobs:
         id: assets
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          ALLOW_IN_TREE: ${{ vars.REAPER_ALLOW_IN_TREE_RELEASE }}
         run: |
           set -euo pipefail
           V="${{ steps.ver.outputs.version }}"
@@ -151,6 +162,13 @@ jobs:
           # "*-REAPER-v3.1.2-beta/" folder that stage_release.ps1 never creates
           # and the in-tree route silently fell through to the artifact route.
           imgs=(releases/*/*-REAPER-"$B"/"$M"_3006_102.8_Reaper_"$B""$FTOK"_*.pkgtb)
+          # review 2026-11-30 (F-5): an image committed in the tagged tree used to be published IN PLACE OF the
+          # clean-room build that called this workflow. The repository carries no images any more, so one found here
+          # is not expected: it is refused, unless the repository variable REAPER_ALLOW_IN_TREE_RELEASE is "true".
+          if [ ${#imgs[@]} -gt 0 ] && [ "$ALLOW_IN_TREE" != "true" ]; then
+            echo "::error::an image for $M is committed under releases/ in the tagged tree; it is not published (set the repository variable REAPER_ALLOW_IN_TREE_RELEASE=true to allow the in-tree route)"
+            exit 1
+          fi
           if [ ${#imgs[@]} -gt 0 ]; then
             d=$(dirname "${imgs[0]}")
             echo "== in-tree assets: $d ($M)"
@@ -168,7 +186,20 @@ jobs:
             # a manual re-publish, pass run_id = the green build run so we pull its
             # existing artifacts instead of forcing a full rebuild (artifacts are
             # retained 30 days). Blank falls back to this run.
-            SRC_RUN="${{ inputs.run_id }}"
+            SRC_RUN="$INPUT_RUN_ID"
+            if [ -n "$SRC_RUN" ]; then
+              # review 2026-11-30 (F-5): a run id typed by hand must be a run of the build workflow, and not one a
+              # pull request started (its author controls that run's workflow file and what it uploads)
+              case "$SRC_RUN" in *[!0-9]*) echo "::error::run_id must be a number"; exit 1 ;; esac
+              want_wf=$(sed -n 's/^name: *//p' .github/workflows/public-build.yml | head -n 1)
+              info=$(gh run view "$SRC_RUN" --repo "$GITHUB_REPOSITORY" --json workflowName,event,headBranch --jq '[.workflowName, .event, .headBranch] | @tsv')
+              run_wf=$(printf '%s' "$info" | cut -f1); run_ev=$(printf '%s' "$info" | cut -f2); run_br=$(printf '%s' "$info" | cut -f3)
+              echo "   run $SRC_RUN: workflow '$run_wf', event '$run_ev', branch '$run_br'"
+              if [ "$run_wf" != "$want_wf" ] || [ "$run_ev" = "pull_request" ] || [ "$run_ev" = "pull_request_target" ]; then
+                echo "::error::run $SRC_RUN is not a '$want_wf' run started from this repository's own branches; its artifacts are not published"
+                exit 1
+              fi
+            fi
             [ -n "$SRC_RUN" ] || SRC_RUN="$GITHUB_RUN_ID"
             echo "== no in-tree images for $M $V; pulling clean-room artifacts from run $SRC_RUN"
             dl="$RUNNER_TEMP/ci"

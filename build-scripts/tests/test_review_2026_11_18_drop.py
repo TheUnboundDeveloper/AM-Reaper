@@ -6,16 +6,18 @@ WHY. ASUS GPL 102_39448 changed nvram_safe_get() in Broadcom's bcmnvram.h (a sta
 program): a value that holds a newline or carriage return comes back "" (logged "nvram_safe_get: blocked newline in
 key %s") unless its key is one of ten multi-line keys. Reaper took it verbatim (REAPER-NVRAM-NEWLINE). Its stock-only
 radio firmware intake replaced the RT-BE96U early-unit firmware 6717a0 (Merlin's 2025-10 file, microcode 1892.42713)
-with stock 39435's (1892.42726). On the alpha line the BQ16 Pro moved to GPL 102_39442 closed objects, so three
-guards that existed for its 102_39256 objects now cover the BQ16 only: the late init_switch_pre() timing and the LAN
-power-cycle exclusion (39442 source calls init_switch_pre() in init_switch()), the CVE-2026-19386 config-upload route
-(39442's handler equals the fixed 40585 one) and the legacy licence set (39442 ships 1119 / 1212 / 1296).
+with stock 39435's (1892.42726). On the alpha line the BQ16 Pro (2026-11-18) and then the BQ16 (2026-12-01, when ASUS
+published its own GPL) moved to GPL 102_39442 closed objects, so the guards that existed for their 102_39256 objects
+ended: the late init_switch_pre() timing and the LAN power-cycle exclusion (39442 source calls init_switch_pre() in
+init_switch()), the CVE-2026-19386 config-upload route exclusion (39442's handler equals the fixed 40585 one) and the
+legacy licence set (39442 ships 1119 / 1212 / 1296). Both keep the compatibility layer for the functions 39442 lacks.
 WHAT IT CHECKS.
   1. bcmnvram.h: marker, ASUS's exact allow-list, and the REAL function extracted and compiled on the host with a stub
      nvram: a multi-line value under a key off the list -> "" and one log call (\\n and \\r), every listed key passes
      through, a near-miss key (vpn_client6_custom) is blocked, plain values / missing keys unchanged.
   2. Dev and alpha trees: RT-BE96U 6717a0 = stock 39435 (sha256 24fc4e7e0ef7eede..., microcode 1892.42726).
-  3. Alpha tree (it carries the compatibility layer): the three guards and the licence set name the BQ16 only.
+  3. Alpha tree (it carries the compatibility layer): no 102_39256 guard is left for either BQ16 (switch-init timing,
+     LAN power-cycle, licence set), the config-upload route is served for both, and both still build the layer.
 Exit 0 pass, 1 fail, 77 skipped (no router source tree or no host compiler).
 """
 import os, re, shutil, subprocess, sys, tempfile, hashlib
@@ -103,21 +105,28 @@ if br in ("be96u-only", "be96u-unify") and os.path.isfile(F17):
 else:
     print(f"note: tree on '{br}' - the RT-BE96U 6717a0 refresh is a Dev / alpha change, not checked here")
 
-# ---- 3. alpha tree: BQ16 Pro guards
+# ---- 3. alpha tree: the BQ16 Pro (2026-11-18) and the BQ16 (2026-12-01) left their 102_39256 guards
 R = os.path.abspath(SRC)
 if os.path.isfile(os.path.join(R, "rc/reaper_legacy_blobs_shim.c")):
     ib = read(os.path.join(R, "rc/sysdeps/init-broadcom.c")); ini = read(os.path.join(R, "rc/init.c")); web = read(os.path.join(R, "httpd/web.c"))
     bfs = read(os.path.join(REL, "src-rt-5.04behnd.4916/targets/buildFS"))
-    check("LAN power-cycle exclusion: BQ16 only", "#if defined(BCM6813) && !(defined(RTCONFIG_REAPER_LEGACY_BLOBS) && defined(BQ16))" in ib
-          and "(defined(BQ16) || defined(BQ16_PRO))" not in ib)
-    check("late init_switch_pre(): BQ16 only (init.c)", "#if defined(RTCONFIG_REAPER_LEGACY_BLOBS) && defined(BQ16)\n" in ini
-          and "(defined(BQ16) || defined(BQ16_PRO))" not in ini)
-    check("CVE-2026-19386 config-upload route served for the BQ16 Pro",
-          "#if !defined(RTCONFIG_REAPER_LEGACY_BLOBS) || defined(BQ16_PRO)" in web)
-    check("legacy licence set (1077 / 1079 / 1080): BQ16 only", 'if [ "$BUILD_NAME" = "BQ16" ]; then' in bfs
-          and '[ "$BUILD_NAME" = "BQ16_PRO" ]' not in bfs)
+    tmk = read(os.path.join(REL, "src-rt/target.mak"))
+    old = ("defined(RTCONFIG_REAPER_LEGACY_BLOBS) && defined(BQ16)", "(defined(BQ16) || defined(BQ16_PRO))")
+    check("LAN power-cycle: every 6813 model, no BQ16 exclusion",
+          "#if defined(BCM6813)\n\t\tethctl_lan |= ETHCTL_PWRDOWNUP;\n#endif" in ib and not any(o in ib for o in old))
+    check("init_switch() calls init_switch_pre() for every model (no skip line)",
+          "skip init_switch_pre() here" not in ib
+          and re.search(r"\nvoid init_switch\(\)\n\{\n\tint model = get_model\(\);\n\n(?:\t/\*.*?\*/\n)?\tinit_switch_pre\(\);\n", ib, re.S) is not None)
+    check("no late init_switch_pre() after start_services() (init.c)",
+          "move init_switch_pre() here" not in ini and not any(o in ini for o in old))
+    check("CVE-2026-19386 config-upload route served for the BQ16 Pro and the BQ16",
+          "#if !defined(RTCONFIG_REAPER_LEGACY_BLOBS) || defined(BQ16_PRO) || defined(BQ16)\t" in web)
+    check("legacy licence set (1077 / 1079 / 1080): copied for no model",
+          "cp $TARGETS_DIR/pakl/legacy-39256/" not in bfs and '[ "$BUILD_NAME" = "BQ16" ]' not in bfs and "*1296*.bin" not in bfs)
+    check("both BQ16s still build the compatibility layer (39442 lacks five of its functions)",
+          "export BQ16 += REAPER_LEGACY_BLOBS=y\n" in tmk and "export BQ16_PRO += REAPER_LEGACY_BLOBS=y\n" in tmk)
 else:
-    print("note: no compatibility layer in this tree - the alpha-line BQ16 Pro guards are not checked here")
+    print("note: no compatibility layer in this tree - the alpha-line BQ16 guards are not checked here")
 
 # ---- 4. batch p13: infosvr (all lines), the 102.8 line's 40585 hardening and Wi-Fi scripts
 inf = read(os.path.join(R, "infosvr/common.c"))

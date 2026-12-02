@@ -260,6 +260,16 @@ if [ "$(id -u)" = 0 ]; then
   echo "   expected $TOOLCHAIN_COMMIT"
   echo "   actual   $ACTUAL_TC"
   [ "$ACTUAL_TC" = "$TOOLCHAIN_COMMIT" ] || { echo "ERROR: toolchain commit mismatch"; exit 1; }
+  # review 2026-11-30 (F-6): the commit id is the label of the cached toolchain, not its content. Count the tracked
+  # files that differ from that commit. A WARNING for now - it has not run on a real cache yet; once a run shows
+  # "tracked files match", turn the warning into an error.
+  TC_DIRTY="$(git -C /opt/am-toolchains status --porcelain --untracked-files=no 2>/dev/null | wc -l || true)"
+  if [ "${TC_DIRTY:-0}" != 0 ]; then
+    echo "::warning::toolchain cache: $TC_DIRTY tracked file(s) differ from commit $TOOLCHAIN_COMMIT"
+    git -C /opt/am-toolchains status --porcelain --untracked-files=no 2>/dev/null | head -n 20 || true
+  else
+    echo "   tracked files match the commit"
+  fi
   rm -f /opt/toolchains
   ln -s /opt/am-toolchains/brcm-arm-hnd /opt/toolchains
 
@@ -352,6 +362,8 @@ fi
 SOURCE_COMMIT="$(git rev-parse HEAD)"
 ROUTER_TREE="$(git rev-parse "HEAD:release/src/router")"
 SRC_RT_TREE="$(git rev-parse "HEAD:release/src-rt")"
+# review 2026-11-30 (F-3): the platform tree (kernel, drivers, vendor objects, bootloaders) is recorded as evidence too
+PLAT_TREE="$(git rev-parse "HEAD:release/src-rt-5.04behnd.4916" 2>/dev/null || echo none)"
 echo "   applied cleanly -> $SOURCE_COMMIT"
 
 # --- per-model identity overlay ---------------------------------------------
@@ -627,9 +639,10 @@ fi
 # is the same source the published firmware was built from.
 _ph provenance
 hr; echo " Source provenance"; hr
-python3 - "$REPO_DIR/provenance/manifest.json" "$PATCH_COUNT" "$ROUTER_TREE" <<'PY'
+python3 - "$REPO_DIR/provenance/manifest.json" "$PATCH_COUNT" "$ROUTER_TREE" "$SRC_RT_TREE" "$PLAT_TREE" <<'PY'
 import json, sys
 path, count, got = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+extra = {"release/src-rt": sys.argv[4], "release/src-rt-5.04behnd.4916": sys.argv[5]}
 try:
     m = json.load(open(path))
 except Exception as e:
@@ -656,8 +669,25 @@ else:
     print(f"   expected {want}")
     print(f"   got      {got}")
     raise SystemExit(1)
+# review 2026-11-30 (F-3): release/src/router is not the whole source. Where the record carries them, the build tree
+# (release/src-rt) and the platform tree must match as well. Only the trees recorded FROM THE REPLAYED SERIES are
+# used for this: a branch tree may differ by files the series does not carry.
+for key, have in extra.items():
+    w = (r.get("source_tree_from_series") or {}).get(key)
+    if not w:
+        print(f"   (no recorded {key} tree for {r['version']}; this build's is {have})")
+    elif w == have:
+        print(f"   [MATCH] {r['version']}: {key} = {have}")
+    else:
+        print(f"::error::source tree MISMATCH for {r['version']} in {key}")
+        print(f"   expected {w}")
+        print(f"   got      {have}")
+        raise SystemExit(1)
 PY
 
+# review 2026-11-30 (F-6): the build tools are installed at whatever version the distribution serves that day;
+# the versions that built this image go into the evidence
+dpkg-query -W -f='${Package} ${Version}\n' > "$OUT_DIR/apt-versions-${MODEL}-${VARIANT}.log" 2>/dev/null || true
 cat > "$OUT_DIR/source-${MODEL}-${VARIANT}.env" <<EOF
 MODEL=$MODEL
 VARIANT=$VARIANT
@@ -670,6 +700,7 @@ SOURCE_COMMIT=$SOURCE_COMMIT
 SOURCE_TREE_ROUTER=$ROUTER_TREE
 MODEL_TREE_ROUTER=$MODEL_TREE
 SOURCE_TREE_SRC_RT=$SRC_RT_TREE
+SOURCE_TREE_PLATFORM=$PLAT_TREE
 TOOLCHAIN_COMMIT=$TOOLCHAIN_COMMIT
 EOF
 cat "$OUT_DIR/source-${MODEL}-${VARIANT}.env" | sed 's/^/   /'

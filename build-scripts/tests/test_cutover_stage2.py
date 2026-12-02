@@ -50,8 +50,8 @@ check("every dictionary token exists (%d tokens)" % len(toks), all(t in EN for t
 out = [l.strip()[:90] for l in js.split("\n") if "<#" in re.sub(r"`[^`]*`", "", l)]
 check("script: a dictionary token only inside a template literal (an apostrophe in a translation cannot end a string)", not out, out[:3])
 check("script: no ${ in a template literal, no token text with a backtick", "${" not in js and not [t for t in toks if "`" in EN[t] or "${" in EN[t]])
-check("names and router text go in as text: innerHTML only inside plain(), no eval, no document.write, no inline handler",
-      js.count("innerHTML") == 1 and "d.innerHTML = String(s)" in js and "eval(" not in pg and "document.write" not in pg and not re.search(r'\son[a-z]+="', head))
+check("names and router text go in as text: no innerHTML at all (plain() parses in an inert document, review 2026-11-30 B-1), no eval, no document.write, no inline handler",
+      "innerHTML" not in js and "new DOMParser().parseFromString(" in js and "plain(rep(" not in js and "eval(" not in pg and "document.write" not in pg and not re.search(r'\son[a-z]+="', head))
 ids = re.findall(r'id="([A-Za-z0-9_]+)"', head)
 used = set(re.findall(r"\bq\('([A-Za-z0-9_]+)'\)", js)) | set(re.findall(r"\b(?:show|on)\('([A-Za-z0-9_]+)'", js))
 check("markup ids are unique and every id the script asks for is there", len(ids) == len(set(ids)) and not (used - set(ids) - {"ledhost"}), sorted(used - set(ids)))

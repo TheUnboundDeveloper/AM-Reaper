@@ -40,7 +40,7 @@ check("conn_diag.o is not on the list (it and conn_diag-sql.o move together, nev
 
 # the pair each model's drop came with: (conn_diag.o, conn_diag-sql.o), sha256
 PAIRS = {
-    "BQ16":       ("dd5849b6fc29a3ca458fc2293ab47ce649f42fecb06431f5d5cc57aecbd20b94", "195305313c8fc064c6ee7c7ff22f365c55579675b874ed0c5bd7d2495a4db01d"),   # ASUS GPL 102_39256
+    "BQ16":       ("1dcde44ecab965e91dfe9d2196a09b8fe03023b463ab63cc2cc752e9703ba93c", "f3dbd834c4e48833192c7af84d784148420f61c7fe4da759143c6de1d50235a2"),   # ASUS GPL 102_39442 (its own drop, 2026-12-01)
     "BQ16_PRO":   ("73c33a80a9854ed007d62df4bf45b64fd24a63f4af958ac514afbbf8f4332483", "f3dbd834c4e48833192c7af84d784148420f61c7fe4da759143c6de1d50235a2"),   # ASUS GPL 102_39442
     "GT-BE19000": ("773c84beed500b174e29330f65daa6c1bcd1776a88cb00010729b6cbf66c161d", "195305313c8fc064c6ee7c7ff22f365c55579675b874ed0c5bd7d2495a4db01d"),   # ASUS GPL 102_39274
 }

@@ -1,6 +1,6 @@
 # RT-BE Series "Reaper" — Changelog
 
-> **Doc status:** current as of **v3.8.8** · 2026-11-30 <!--@stamp-->
+> **Doc status:** current as of **v3.8.9** · 2026-12-02 <!--@stamp-->
 
 High-level history of the Reaper build. One entry per version, big changes only —
 the exhaustive security detail is in [`REAPER-FIXES.md`](REAPER-FIXES.md) and the
@@ -48,6 +48,110 @@ node, not only on the primary router.
 > design; compare `--exported` instead.
 
 ---
+
+## v3.8.9 — Security review fixes: guest isolation without the AiMesh exception, no firewall gap on restart, nine CVE backports
+
+Everything in v3.8.8 is included. Both lines carry the same changes: RT-BE96U, RT-BE86U, RT-BE88U and GT-BE98 Pro on
+3006.102.10; GT-BE98, GT-BE19000, BQ16 and BQ16 Pro on 3006.102.8.
+
+**Behaviour changes**
+
+- **Firewall rules on a MAC object now cover IPv6 as well.** A MAC object resolves to one `hash:mac` set for both
+  address families; before, the IPv6 rule was left out with a log line. A block written that way now also stops the
+  device's IPv6 traffic.
+- **Backup & Restore: a restore asks for the admin password**, as an export already did. The router checks it on the
+  restore request itself; wrong answers count towards the same lock as exports.
+- **The root certificate (`cert.crt`) downloads only after sign-in.** The login page no longer offers it; *Export root
+  certificate* under Administration › System works as before.
+- **Guest networks: no exception for AiMesh node MAC addresses.** Guest isolation let through any packet whose source
+  MAC was a node's, so a guest device using a node's MAC reached the router's services. The exception is gone from
+  both guest chains, IPv4 and IPv6; the main network keeps its AiMesh exemption. Before each guest DROP a counter and a
+  log line (`REAPER-GUEST-NODEMAC:`, at most one a minute) record what the exception used to pass: if guests on a
+  network carried by a node lose a service after this update, report it with those lines.
+
+**Firewall and guest networks**
+
+- **Firewall restart: the Reaper layers stay in force while the table is rebuilt.** The live front, guest, Gatekeeper,
+  Warden and rules-engine chains are carried into the interim and stock tables as they load; before, they were absent
+  for several seconds (Warden about 8 s) on every firewall restart. A file that does not load falls back to the plain
+  file, as before.
+- **Rules engine: redirects and intercepts return at once after the nat table is rebuilt.** When another service
+  replaces the nat table, the live rules script is applied again under the firewall lock as soon as its nat hook is
+  found missing.
+- **Guest networks: connections the router redirected are limited to what a guest needs**: DNS (53, and Gatekeeper's
+  5300) and, outside a portal, the port 80 waiting room when port 80 was the port asked for. Remote access on the WAN
+  address cannot be reached from a guest through a redirect.
+- **Guest Portal: before sign-in, every form of DNS query gets the stand-in answer**; a query without a question, a
+  reply or another opcode is dropped.
+- **Warden: a feed whose ranges are too wide for a threat list is refused.** A threat feed covering more than 2^28 IPv4
+  addresses (or 2^56 IPv6 /64s) is not loaded and the last good copy stays; the private-range filter also removes
+  ranges that overlap those ranges.
+- **Firewall log: the collector accepts netlink messages from the kernel only.**
+
+**Web interface and pages**
+
+- **Idle connections can no longer fill the web server.** Connections that send nothing expire on every pass; one
+  address holds at most 24 (an IPv6 /64 counts as one address); with the pool full, the oldest connection of the
+  biggest holder is closed. At most one log line a minute.
+- **AiMesh pages: text a node reports is handled as plain text.** The AiMesh page reads node names through an inert
+  parser before formatting them, and the router escapes the node fields of the client list (model names, firmware
+  versions) before sending them.
+- **The release-note page and the Wireless Log's driver dump are sent as plain text**, after sign-in.
+- **DHCP Leases: a lease line whose MAC field is not a MAC address is skipped.**
+- **Devices: add-on reservations are read the way dnsmasq reads them**: every MAC of a line, `dhcp-hostsdir` folders,
+  a folder named by `dhcp-hostsfile`, and `dhcp-host` lines added to the main configuration (`dnsmasq.conf.add`, for
+  example).
+
+**DNS and storage**
+
+- **Encrypted DNS for devices: a malformed query is refused** instead of being passed on with stray bytes, which made
+  dnsmasq lose the device it came from.
+- **DNS health check: a reply that does not match the probe is ignored** (id, question, reply flag); the check waits its
+  whole timeout for the right one.
+- **Wallguard and Dreadwatch read dnsmasq's run-time files without following a link**: a link, a FIFO or a file with a
+  second hard link is refused, and the size is capped.
+- **Time Machine: the disk setting must be one folder name**, checked where it is saved and where it is used; any other
+  value starts nothing and logs why.
+- **USB: opt-in *No setuid on USB disks*** (Administration › System, USB; `reaper_usb_nosuid`, off by default). On, a
+  program on a USB disk cannot gain root rights through its setuid bit; Entware programs that rely on it, such as
+  sudo, stop working. In force the next time a disk is mounted.
+
+**Wireless**
+
+- **Wireless Settings: puncturing can always be switched off.** The router holds the minimum width while a puncturing
+  setting is stored, whatever the box says; the page now follows the same rule. A row that cannot be used with the
+  current settings but holds a stored setting offers that setting and *Disable*; the *Minimum width* box shows on,
+  greyed, while puncturing is set; Apply lists a change that a later change locked and asks before sending. The
+  puncturing pattern is kept across a bandwidth change, and a changed *Minimum width* box is saved.
+- **Wireless Log: dropped frames.** From 0.1 %, a second line in the cell shows the share of frames to a device that the
+  router gave up on after every retry failed; a retried frame still arrives, a dropped one does not.
+- **Wireless Log: the devices on each AiMesh node**, one card per node after the radios, by band, with name, address,
+  RSSI and rates. The node does not send link rate or connected time (*-*); the device count includes these devices.
+- **AiMesh page: the router's row is graded by its Internet connection**: green with *Connected* while online, red with
+  *Disconnected* when not (green in access point, repeater and media bridge modes). The selected row is outlined in
+  grey, so red always means a connection is down.
+
+**CVE backports** (from the 2026-12-01 package check; every fix has a published upstream patch)
+
+- **Kernel:** CVE-2026-139281 (IPv6 conntrack reassembly), CVE-2026-99283 (TCP conntrack state after a RST),
+  CVE-2026-99859 (PPP CCP), CVE-2026-99860 (IP fragment reassembly, ported to 4.19) and CVE-2026-100015 (L2TP, ported
+  to 4.19).
+- **netatalk (Time Machine):** CVE-2026-103933 (extended attributes) and CVE-2026-62320 (DSI frame length). Write data
+  is bounded by the negotiated quantum with the request block on top, so full-size Time Machine writes still pass.
+- **FFmpeg** CVE-2026-125221 (FLAC parser, used by the media server) and **lldpd** CVE-2026-132049 (LLDP-MED).
+
+**Release pipeline**
+
+- **The patch gates judge the file a patch changes** (the path `git apply` uses), not the name on its first line.
+- **The personal-data gate also reads large and binary-looking files** (deny-list entries as bytes, inside gzip / xz
+  too).
+- **Release job:** tag and run id reach the scripts through the environment; the model part of a tag and a hand-typed
+  run id are checked; an image committed in the tagged tree is refused unless the repository allows it.
+- **Overlay gate, provenance, build inputs:** the any-content list of the overlay gate is down to `target.mak`;
+  `release/src-rt` is compared with the provenance record and the platform tree goes into the evidence; the cached
+  toolchain is compared with its commit (a warning for now) and the build tools' versions go into the evidence.
+- **Guide:** Wi-Fi settings, Wireless Log, AiMesh, Backup & Restore, firewall rules (MAC objects), Warden, guest
+  isolation, System › USB, Settings defaults and add-on reservations are updated.
 
 ## v3.8.8 — YazDHCP: its DHCP page saves again; reservations it keeps show on the Devices page
 

@@ -1,8 +1,8 @@
 # Reaper — the owner's guide
 
-> **Doc status:** current as of **v3.8.8** · 2026-11-30 <!--@stamp-->
+> **Doc status:** current as of **v3.8.9** · 2026-12-02 <!--@stamp-->
 
-**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v3.8.8 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
+**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v3.8.9 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
 
 Reaper is based on **Asuswrt-Merlin by Eric "Merlin" Sauvageau**. Every line of Reaper is a patch on top of that work; the base firmware, most of its features, and most of what is good about the result are his. Reaper is an independent fork. Neither ASUS nor the Asuswrt-Merlin project has reviewed, approved or endorsed it, and neither should be contacted about it (see [Where to report issues](#214-where-to-report-issues)).
 
@@ -409,7 +409,7 @@ The **settings file** is the small, portable one. Importing it **on the same mod
 
 Either file **contains credentials**: the Wi-Fi passwords, the admin password, VPN keys, the DDNS and PPPoE logins and the API keys of your own list sources — and the full backup adds the HTTPS and SSH private keys and the traffic-history databases. Each card says so under its buttons. The stock `.CFG` save options ("remove password from file", "transfer DDNS") are gone with the stock panel: both files keep passwords. Both keep your **DDNS hostname** too (since 27 October 2026; before that it was left out as stock does for an ASUS asuscomm.com name, which belongs to the router it was registered on — Reaper has no ASUS DDNS, so the name with your provider now comes back with its login). Since v3.0.8 there are two ways to hold such a file safely, and one guard on the way in:
 
-**Sealing (v3.0.8).** Every export asks for your **admin password** (checked on the router, on that request — a stolen session or a script foothold in the browser is not enough to pull the file; five wrong answers lock exports for a minute) and offers an optional **backup passphrase**. Give one and the file is **sealed**: encrypted with AES-256-GCM under a key derived from the passphrase with scrypt. A sealed file cannot be opened without the passphrase, and it refuses to open at all if a byte of it was changed, so a backup that someone "fixed" for you fails before the router parses any of it. The passphrase is **not stored anywhere** — lose it and the file is gone. Leave the field blank and the file is the plain one described above. Sealed files carry a second extension (`.rbk.enc`, `.json.enc`); restore and import recognise them and ask for the passphrase. A sealed settings file is opened on the router rather than in the browser and then behaves exactly like the plain one (same model: settings + reboot; other model: the Reaper half, no reboot).
+**Sealing (v3.0.8).** Every export asks for your **admin password** (checked on the router, on that request — a stolen session or a script foothold in the browser is not enough to pull the file; five wrong answers lock exports for a minute) and offers an optional **backup passphrase**. Give one and the file is **sealed**: encrypted with AES-256-GCM under a key derived from the passphrase with scrypt. A sealed file cannot be opened without the passphrase, and it refuses to open at all if a byte of it was changed, so a backup that someone "fixed" for you fails before the router parses any of it. The passphrase is **not stored anywhere** — lose it and the file is gone. Leave the field blank and the file is the plain one described above. Sealed files carry a second extension (`.rbk.enc`, `.json.enc`); restore and import recognise them and ask for the passphrase. A sealed settings file is opened on the router rather than in the browser and then behaves exactly like the plain one (same model: settings + reboot; other model: the Reaper half, no reboot). **Restoring asks for the admin password too.** A full restore, and an import that replaces the router settings, ask for it before the router reads the file: a restore replaces the admin password and `/jffs`, so a signed-in session alone is not enough for it either. The same five wrong answers lock it for a minute.
 
 For the record, the sealed container is plain enough to open without a router: a line `REAPER-SEALED 1`, one JSON line with `salt`, `iv` (base64), the scrypt cost `n`/`r`/`p` and the plaintext `len`, then `len` bytes of AES-256-GCM ciphertext and the 16-byte tag; the two header lines are the authenticated additional data, the key is 32 bytes of scrypt over the passphrase. The plaintext is byte-for-byte the unsealed file.
 
@@ -795,7 +795,9 @@ Because an explicit rule beats an Egress default, which beats a Zone policy, you
 
 - **Domain-name objects** fill in as the router resolves the name, and entries expire after about an hour so a rotating content network does not accumulate stale addresses forever. They only see lookups the router's own resolver answers — a device using its own DNS server, or encrypted DNS, is invisible to them. A background refresh every ten minutes covers the common case. Members are saved to flash after each pass and replayed at boot.
 - **A long list pastes in one go.** Domain and address lists take one entry per line or comma-separated, and the editor normalises the whitespace and line endings for you, so a forty-domain object goes in as a single paste rather than a few entries at a time. If something in the paste cannot be accepted the editor says so and keeps saying so — it never silently drops the remainder. These lists live on the router's internal flash (`/jffs`), not in nvram, which is what lifted the old size ceiling; a 40-domain object therefore saves only from v2.6.9 onward.
-- **MAC objects** only work as a *source* on traffic into or through the router. A MAC address does not survive being routed, so it cannot be used as a destination or on outbound traffic.
+- **MAC objects** only work as a *source* on traffic into or through the router, and they apply to the device's
+  IPv4 and IPv6 traffic alike. Earlier versions applied such a rule to IPv4 only, so a block written that way
+  starts to cover the device's IPv6 traffic with the upgrade. A MAC address does not survive being routed, so it cannot be used as a destination or on outbound traffic.
 - **Object names** are restricted to letters, digits and underscores; anything else is dropped and logged.
 - **A group holds at most 16 members.** The page refuses a larger one; split it into two groups.
 - **Country objects** are owned by Warden, not by this engine — set them up on the Warden page.
@@ -1213,7 +1215,7 @@ What follows from the order:
 
 All selected feeds and custom feeds merge into **one de-duplicated set** (`rw_threat` / `rw_threat6`, up to 524,288 entries each), so overlap costs nothing. **FireHOL Level 1 already contains Spamhaus DROP, DShield and Feodo**; ticking them as well adds little, except Spamhaus's IPv6 list.
 
-**Every list is filtered before it is loaded.** Private, loopback, link-local, CGNAT (`100.64.0.0/10`), multicast and reserved ranges are removed from every feed and country list, IPv4 and IPv6. FireHOL Level 1 contains `10.0.0.0/8`, `192.168.0.0/16` and `127.0.0.0/8` on purpose (it is meant for a WAN interface); loaded unfiltered, it once took a whole network offline. A careless or hostile list cannot block your own network.
+**Every list is filtered before it is loaded.** Private, loopback, link-local, CGNAT (`100.64.0.0/10`), multicast and reserved ranges are removed from every feed and country list, IPv4 and IPv6. FireHOL Level 1 contains `10.0.0.0/8`, `192.168.0.0/16` and `127.0.0.0/8` on purpose (it is meant for a WAN interface); loaded unfiltered, it once took a whole network offline. A range is dropped when it overlaps one of those ranges, not only when it starts inside one, and nothing wider than a /8 (IPv4) or a /16 (IPv6) is taken. Threat feeds whose entries add up to more than a threat list can hold (over 1/16 of all IPv4 addresses) are not loaded: the last good list stays and the System Log says so. A careless or hostile list cannot block your own network, or cut it off from the Internet.
 
 **Custom feeds.** Up to 8, each a **Name** (up to 24 characters: letters, digits, space, `.`, `_`, `-`), an **https** address of up to 200 characters with no quotes, spaces or `@`, and an optional IPv6 list address. The router pulls every IPv4 address or CIDR out of the file (any text format works) and loads them into the same set, so they appear in the same counters. Only add lists you trust: whatever they contain is dropped.
 
@@ -2610,6 +2612,8 @@ With Channel bandwidth on Auto the channel picker (acsd2) chooses the width as w
 - **Radar escape.** A 15 s watcher lifts the floor for that radio when it stays below the floor for 120 s or off the air for 180 s outside a DFS listening period: its entries come out and acsd2 restarts so the radio can use any width. The lift lasts 30 minutes (the DFS non-occupancy period), doubling on a repeat within 2 hours, 4 hours at most, then the floor re-arms by itself.
 - **Re-arm without a channel move.** When the floor re-arms while the radio is already at 80 MHz or wider, acsd2 is not restarted - a restart makes it pick the channel again from scratch, which moves clients for nothing. The watcher marks the restart as pending (`note=picker-pending`) and restarts acsd2 only if the radio later narrows. When the radio is narrow at re-arm, acsd2 restarts at once.
 - **Needs** Auto channel and Auto bandwidth; the cell says why it is locked otherwise. With the floor on, the puncturing rows unlock on Auto bandwidth (Follow lists the slices of the width the radio is on now; Dynamic follows the radio); without it they stay locked, because the picker could narrow below 80 MHz.
+- **Puncturing keeps the floor.** While a puncturing setting is stored for a radio, the router holds the minimum width for it whatever this box says. The box then shows the width, greyed, with the reason on hover, and that display is never saved; turn puncturing off and the box shows its own value again. For the same reason the puncturing rows of such a radio stay open with the box off, so the setting can be changed or switched off.
+- **A stored setting can always be removed.** When the puncturing row cannot be used with the current settings (Wi-Fi 7 off, or a fixed width under 80 MHz) but a setting is still stored, the row is not locked: it offers the stored setting and **Disable** (dashed border, reason on hover). Leave it and the setting returns when the radio can use it again; choose Disable and Apply to remove it.
 
 #### 4.10.10 Interference mitigation (all bands)
 
@@ -3750,7 +3754,7 @@ deny-only, so the stock rules, Gatekeeper and the firewall still decide what the
 
 | Direction | Allowed | Dropped |
 |---|---|---|
-| To the router | DHCP (UDP 67 / 547), DNS (port 53) to the network's own gateway address, IPv6 neighbour discovery, replies to connections the router started, the redirects the router itself made (Gatekeeper's waiting room, DNS Director), AiMesh nodes; a portal also its sign-in ports; mDNS (UDP 5353, IPv4) while **Device discovery** is on | Everything else on every router address: the web interface, SSH, ping, NTP, mDNS (unless Device discovery is on), the encrypted DNS server |
+| To the router | DHCP (UDP 67 / 547), DNS (port 53) to the network's own gateway address, IPv6 neighbour discovery, replies to connections the router started, the redirects the router itself made for DNS (DNS Director, Gatekeeper's sinkhole) and for Gatekeeper's waiting room (a request made on port 80) - no other redirect, so a port forward or Service Intercept that points a guest network at another router service (the web interface through the WAN address, NTP) does not work from it; AiMesh nodes; a portal also its sign-in ports; mDNS (UDP 5353, IPv4) while **Device discovery** is on | Everything else on every router address: the web interface, SSH, ping, NTP, mDNS (unless Device discovery is on), the encrypted DNS server |
 | Out through the router | The WAN; the network's bound VPN client; a VPN client that VPN Director, an OpenVPN *redirect all* client or a Policy Routing rule sends it to (4.21.4); DNS queries DNS Director redirected (port 53 only); the main-network devices ticked in **Reach these main-network devices** (new connections from the guest only) | The main LAN, every other guest network, the router's VPN clients it is not routed to |
 | Into the network | Replies; port forwards from the WAN; connections from clients of the router's **own** WireGuard / OpenVPN server (the server's own access setting still decides); with the Firewall switch **Zone policies may open one-way paths from the main network into isolated guest networks** on, connections an Accept zone policy from the main network allows (4.1.5) | Everything from the main LAN and from other networks |
 
@@ -4933,6 +4937,8 @@ Click a cell, a day or an hour; **All on** clears it. Apply. The scheduler is he
   applied live, with no restart (4.10.3).
 - **MLO locks parts of this page**: the scheduler, and switching a radio off.
 - A value a rule forces (for example MU-MIMO following OFDMA) is written at Apply if the stored value disagrees.
+- **A change that another change locks is not saved.** A greyed cell keeps what is stored. If you change a setting and then make a
+  change that greys it, Apply lists the settings it cannot save and asks before anything is sent.
 
 #### 4.25.2 WPS
 
@@ -5176,8 +5182,8 @@ visit). A private window cannot keep the choice, so there it starts on.
 
 #### 4.26.2 Wireless Log
 
-**What it is.** The devices connected to each radio, per network, with signal and link rate; Reaper's page, replacing
-the stock text dump.
+**What it is.** The devices connected to each radio, per network, with signal and link rate, and the devices on each
+AiMesh node; Reaper's page, replacing the stock text dump.
 
 **Two addresses for one Wi-Fi 7 device.** A Wi-Fi 7 phone or PC joins a radio with a link address that can differ
 from the device's own address. This page reads the radios, so it lists the link address; the Devices page, DHCP
@@ -5194,9 +5200,14 @@ phone's private (random) address does not change this.
 3. Each client row: **Name** (the device label, 4.8.1), **IP address**, **MAC address**, **RSSI** (signal in dBm), **Rx / Tx
    Mbps**, **Rx / Tx retries**, **Connected** (how long), **Link** (spatial streams, PHY and channel width) and **Flags**. The list opens
    sorted by signal, strongest first; click a column heading to sort another way (kept in your browser).
-4. **Refresh every** *Off* / 3 s / 5 s / 10 s (10 s until you pick one; your pick is kept in your browser). **Refresh**
+4. Below the radios, each AiMesh node has its own card, **AiMesh Node:** and your name for the node (with its
+   model), showing the node's **IP address** and **MAC address**. Its wireless devices are listed by band with **Name**,
+   **IP address**, **MAC address**, **RSSI** (as the node reports it), **Rx / Tx Mbps** and **Connected**. The node does
+   not send the link rate or how long a device has been connected, so those show *-*. The node list is read every 30
+   seconds; a device the router's own radios list is not repeated, and the count at the top includes the node devices.
+5. **Refresh every** *Off* / 3 s / 5 s / 10 s (10 s until you pick one; your pick is kept in your browser). **Refresh**
    reads once now. Reading stops while the browser tab is hidden.
-5. **Show driver details** under **Driver details** opens the wireless driver's own low-level dump, for
+6. **Show driver details** under **Driver details** opens the wireless driver's own low-level dump, for
    troubleshooting (*The driver returned no details.* when it has none).
 
 **Flags**: P power save, S short guard interval, T STBC, M MU-MIMO, A associated, U authorised. A client that is
@@ -5208,7 +5219,12 @@ share that needed a retransmission. Tx counts every transmission, first tries an
 100 %. A few percent is normal; a high or rising share means a weak or crowded link: move the device or the router
 closer, or pick a less busy channel. A dash means the driver gave no counters for that device.
 
-**When to use it.** To see which band and network a device is on, whether it has a usable link rate, and whether a
+**dropped** (a second line in the same cell, from 0.1 %): of the frames the router sent to the device, the share it gave up
+on after every retry failed. A retried frame still arrives; a dropped one does not. More than about 1 % means the device
+often does not hear the router even when the signal reads well - interference near the device, or a mesh node whose radio
+is busy. The two figures of **Rx / Tx Mbps** show the same thing: a router-to-device rate far below the device's own.
+
+**When to use it.** To see which band, network or AiMesh node a device is on, whether it has a usable link rate, and whether a
 device that cannot get online is associated at all. For the history of a device's signal, use Wireless Quality
 (4.10.12).
 
@@ -5412,7 +5428,7 @@ current password is refused; repeated failures sign you out as the login page do
 | Auto Logout | Minutes of inactivity before the session ends (`http_autologout`); 0 keeps it open, otherwise 10 to 999. Applies to Reaper and stock pages alike. | 30 |
 | Installed server certificate | Issued to, Issued by and Expires of the web interface certificate (HTTPS models). Read only. | - |
 | Export Server Certificate | Downloads the certificate with its key (`cert_key.tar`). | - |
-| Export root certificate | Downloads the root certificate (`cert.crt`) to install as trusted on your computers. | - |
+| Export root certificate | Downloads the root certificate (`cert.crt`) to install as trusted on your computers. Signed in only: the login page does not offer it. | - |
 | Renew server certificate / Renew root certificate | Generates a new self-signed certificate (the root renewal asks first). The web interface reloads; sign in again. | - |
 | Enable Web Access from WAN | Opens the web interface on the WAN (`misc_http_x`). Router mode only. On an HTTPS model it is HTTPS only; switching it on while the LAN protocol is HTTP only changes the protocol to HTTP + HTTPS. | Off |
 | HTTPS Port of Web Access from WAN | The WAN port (`misc_httpsport_x`), 1024 to 65535; must differ from the SSH port while SSH is on. (`misc_httpport_x`, 8080, on a model without HTTPS.) | 8443 |
@@ -5572,6 +5588,7 @@ has the hardware; the tab is hidden when none applies.
 | Enable HDD Hibernation | Spins idle USB disks down (`usb_idle_enable`). | Off |
 | Spin down idle USB disks after | Idle seconds before spin-down, 60 to 9999 (`usb_idle_timeout`). | 300 |
 | Keep spinning | Disks (`sda` to `sdi`) excluded from spin-down (`usb_idle_exclude`). | None |
+| No setuid on USB disks | A program on a USB disk cannot gain root rights through its setuid bit (`reaper_usb_nosuid`). Entware programs that rely on it, such as sudo, stop working. In force the next time a disk is mounted; FAT, exFAT and NTFS disks carry no setuid bit anyway. | Off |
 
 **Limits and gotchas**
 
@@ -6140,7 +6157,10 @@ such an entry as it is and never creates one (a leading `@` typed into a name is
 
 **AiMesh** (`Reaper_AiMesh.asp`) is the AiMesh page on a Reaper page, with the stock page's functions and rules. The
 **Topology** tab draws the mesh as a tree: each node sits under the member it connects to, with its uplink type and
-connection quality in words (the coloured bar repeats it), and its count of connected devices. **Add AiMesh Node**
+connection quality in words (the coloured bar repeats it), and its count of connected devices. The router's own row
+is graded by its Internet connection: green with a *Connected* label while it is online, red with *Disconnected*
+when it is not (in access point, repeater and media bridge modes it reads green). The selected row is outlined in grey,
+so red always means a connection is down. **Add AiMesh Node**
 finds nodes in range and pairs one; **Optimization** asks the wireless nodes to look for a better uplink. Selecting
 a member shows its location (28 presets or a custom text), connection quality and signal, and firmware version, and
 three views. **Clients** lists the devices connected through it; a wireless device can be reconnected, bound to a
@@ -6401,7 +6421,7 @@ Earlier editions of this guide also listed `psc6g` (6 GHz preferred scanning cha
 `0` to `1`. On every model in the fleet the stock factory value was already `1`; the stock table's
 second, conflicting entry applies only to two unrelated ASUS models.
 
-Reaper also **adds 134** entries of its own (8.2) and **removes 18** that belong to features it strips
+Reaper also **adds 135** entries of its own (8.2) and **removes 18** that belong to features it strips
 out: AiCloud and WebDAV (`enable_webdav`, `st_webdav_mode`, `webdav_proxy`, `webdav_aidisk`,
 `webdav_http_port`, `webdav_https_port`, `acc_webdavproxy`, `enable_webdav_captcha`,
 `enable_webdav_lock`, `webdav_acc_lock`, `webdav_lock_interval`, `webdav_lock_times`,
@@ -6507,6 +6527,10 @@ for **Apply now** (or for the next change that runs at once); kept in the settin
 
 **Colour-blind mode** (Administration › System, tab Accessibility, 4.27.7) — `reaper_cbmode` `0`: the standard
 colours. `1`: every page, the sign-in page included, uses the colour-blind palette; kept in the settings backup.
+
+**No setuid on USB disks** (Administration › System, tab Hardware, USB) — `reaper_usb_nosuid` `0`: USB volumes are
+mounted as stock, setuid bits honoured (Entware on a USB disk relies on them). `1`: a program on a USB disk cannot
+gain root rights through its setuid bit; in force the next time a disk is mounted; kept in the settings backup.
 
 **ASUS Router app** (Administration › System, tab Login and access, 4.27.2) — `reaper_app_allow` `0`: a request
 that names the app is checked like a browser's. `1`: such a request from the main network skips the cross-site
@@ -6815,7 +6839,9 @@ place, LAN > DHCP Server says so above *Manually Assigned IP* and links to it: t
 assignments in its own files, so the list on the Reaper page may not be the one in use.
 
 Reservations an add-on keeps are still reservations. Besides its own list, Reaper reads the host files the
-router's DHCP server is given (the `dhcp-hostsfile` lines of the main network's dnsmasq configuration), so a device
+router's DHCP server is given (the `dhcp-hostsfile` and `dhcp-hostsdir` lines of the main network's dnsmasq configuration, read as dnsmasq reads
+them: every MAC on a line, every file of a folder) and the `dhcp-host` lines added to that configuration (for
+example in `dnsmasq.conf.add`; `conf-file` and `conf-dir` are not followed), so a device
 such an add-on has reserved shows as pinned on the Devices page (4.8.2), keeps the name given with the
 reservation, and can still be one of the devices a guest network is allowed to reach. Reaper only reads those
 records: they are changed where they are kept. Two stock helper files such a page uses stay in the image for

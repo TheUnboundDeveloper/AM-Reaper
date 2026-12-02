@@ -2554,7 +2554,8 @@ usr/sbin/httpd|!No connect action in wan_action_hook
 # 2026-11-27 (owner) -- Wireless Log retry column: httpd's get_wl_status appends four driver counters to every client
 # row (frames sent, their retransmissions, unicast frames received, those with the retry bit); the page shows
 # Rx / Tx retries as a share of the frames.
-usr/sbin/httpd|"%u","%u","%u","%u"|1
+# 2026-11-30 (REAPER-WLDROP): a fifth counter, the frames given up on after every retry failed
+usr/sbin/httpd|"%u","%u","%u","%u","%u"|1
 www/Reaper_WLog.asp|rtx: txPct(r[15], r[16]), rrx: rxPct(r[17], r[18])|1
 www/EN.dict|Rx / Tx retries: of the frames the router received|1
 # REAPER-ADDON-SKIN (2026-11-27, owner): third-party add-on pages (user<N>.asp, an add-on over a stock address) get the add-on sheet + shell bounce
@@ -2629,6 +2630,69 @@ www/reaper_shell.asp|ReaperAddons.setOverlays([|1
 # REAPER-ADDON-HELPER / REAPER-RESV-EXT (2026-11-30, field v3.8.7): the stock AiMesh helper script an add-on's DHCP page
 # calls ships again; a reservation dnsmasq has from a host file (an add-on) counts wherever reservations are read
 www/require/modules/amesh.js|function AiMesh_confirm_msg(_name, _value)|1||RTCONFIG_AMAS
-usr/lib/libshared.so|dhcp-hostsfile=|1
+# 2026-12-01 (REAPER-RESV-DNSMASQ): the reader matches the option name, '=' parsed apart (blanks around it allowed)
+usr/lib/libshared.so|dhcp-hostsfile|1
 usr/sbin/httpd|RDEVE_20|1
 www/Reaper_Devices.asp|id="resvext"|1
+# REAPER-PLOCK / REAPER-WLDROP (2026-11-30, field): Wireless Settings - a stored puncturing setting can always be switched off
+# (the page uses rc's minimum-width rule; a row that cannot be used is parked with Disable; Apply names a change another change
+# locked); Wireless Log - the share of frames dropped after every retry
+www/Reaper_WiFiSettings.asp|function pLockState(u,he){|1
+www/Reaper_WiFiSettings.asp|if(pm._park) return String(pm.value)==="off"?"":nv(u,"punct");|1
+www/Reaper_WiFiSettings.asp|el._noHeal) return;|1
+www/Reaper_WLog.asp|function dropPct(sent, lost){|1
+# REAPER-AIMESH-ROOTQ (2026-11-30, field): the main router's row on the AiMesh tree follows its Internet connection
+www/Reaper_AiMesh.asp|function rootClass(){ return rootUp() ? 'q-great' : 'q-disc'; }|1||RTCONFIG_AMAS
+www/EN.dict|These changes will not be saved, because another change on this page locks them.|1
+www/EN.dict|Dropped: of the frames the router sent to the device|1
+# Review 2026-11-30 (REAPER-EDNS-TRAIL, -RBK-RESTORE-PW, -FW-MAC6, -FW-CARRY, -FW-NAT-REASSERT, -WARDEN-WIDE, -HTTPD-POOL,
+# -AIMESH-PLAIN, -PLOCK-SLICE, -PLOCK-FLOORPOST): a restore asks for the admin password; a MAC object matches on IPv6 too;
+# a firewall rebuild keeps the Reaper chains; the rules engine's nat chains return after a nat restore; Warden refuses a
+# feed that is too wide; the web server's pool cannot be held by silent connections; AiMesh dialogs parse inert text;
+# Wi-Fi settings keep the puncturing slice and save the Minimum width box
+usr/sbin/httpd|full backup restore|1
+usr/sbin/httpd|name="admpw"|1
+usr/sbin/httpd|connection pool: a waiting connection was closed to make room for a new one|1
+www/Reaper_Backup.asp|function rbkSendNow(f, statId, pass, admpw){|1
+www/Reaper_Backup.asp|fd.append('admpw', admpw|1
+sbin/rc|!MAC source matches IPv4 only - no IPv6 rule generated
+sbin/rc|REAPER-FW-CARRY: $1 = iptables-save|1
+sbin/rc|loaded without them, they return when this rebuild ends|1
+sbin/rc|the nat table was replaced - the rules engine's nat chains are put back|1
+sbin/rc|REAPER-WARDEN-WIDE: a wrong or hostile feed must not be able to cut the network off|1
+sbin/rc|!rw_f4() { grep -vE
+www/Reaper_AiMesh.asp|new DOMParser().parseFromString(|1||RTCONFIG_AMAS
+www/Reaper_WiFiSettings.asp|var pwant=(ps._want!==undefined)?ps._want:String(ps.value);|1
+www/Reaper_WiFiSettings.asp|else if(fb) fb._noHeal=false;|1
+# 2026-12-01 -- REAPER-TM-NAME (ASUS releases of 2026-11-17, item B7): the Time Machine disk setting names one
+# folder under /tmp/mnt; start_timemachine() refuses anything else before it builds a path from it.
+sbin/rc|the disk setting is not the name of a folder - not started|1||RTCONFIG_TIMEMACHINE
+# 2026-12-01 -- review 2026-11-30, the low findings (REAPER-DUMP-PLAIN, -RFLOGD-KERNEL, -RESV-DNSMASQ, -RUN-NOFOLLOW,
+# -GUEST-DNATPORTS, -USB-NOSUID): the dump pages are plain text; the firewall-log collector keeps kernel messages
+# only; reservations read as dnsmasq reads them; run files of dnsmasq read through rstore; guests reach the router
+# by a redirect only for DNS and the waiting room; the opt-in nosuid for USB volumes
+usr/sbin/httpd|text/plain; charset=utf-8|1
+usr/sbin/httpd|reaper_usb_nosuid|1
+bin/rflogd|dropped a message that did not come from the kernel|1
+usr/lib/libshared.so|dhcp-hostsdir|1
+usr/sbin/rstore|read <file> <max-bytes>|1
+usr/sbin/wallguard.sh|"$RS" read "$f" 4194304|1
+sbin/rc|read "$HF" 1048576|1
+sbin/rc|--ctorigdstport 80 -j RETURN|1
+sbin/rc|!-m conntrack --ctstate RELATED,ESTABLISHED,DNAT -j RETURN
+sbin/rc|reaper_usb_nosuid|1
+www/Reaper_System.asp|t_reaper_usb_nosuid|1
+# 2026-12-01 (owner, REAPER-WLOG-NODES): System Log > Wireless Log lists the devices on each AiMesh node
+www/Reaper_WLog.asp|function nodeClients(cl){|1
+www/Reaper_WLog.asp|if (NODECL) nodes = NODE_ORDER.concat(|1
+# 2026-12-01 (CVE check 2026-12-01, batch cv): netatalk CVE-2026-62320 - a DSI frame longer than the server quantum is
+# refused (the other fixes of the batch leave no text in a binary; the chain proves them by object hash)
+usr/lib/libatalk.so.6.0.0|dsi_tcp_open: request payload too large|1||RTCONFIG_TIMEMACHINE
+usr/lib/libatalk.so.6.0.0|dsi_stream_receive: request payload too large|1||RTCONFIG_TIMEMACHINE
+# 2026-12-01 (review 2026-11-30 C-1, batch gn) REAPER-GUEST-NONODE: guest isolation has no AiMesh node exemption any
+# more (the node set is MACs only); a node MAC on a guest interface is counted and logged before the DROP, the log
+# rule through shared/reaper_fwlog.h (test_guest_isolation.py, test_fwlog_nflog.py)
+sbin/rc|REAPER-GUEST-NODEMAC:|1||RTCONFIG_MULTILAN_CFG
+sbin/rc|reaper_aimesh src -m limit --limit 1/min --limit-burst 3|1||RTCONFIG_MULTILAN_CFG
+sbin/rc|!%s -A REAPER_GUI -i %s -m set --match-set reaper_aimesh src -j RETURN
+sbin/rc|!%s -A REAPER_GUF -i %s -m set --match-set reaper_aimesh src -j RETURN

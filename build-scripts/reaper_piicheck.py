@@ -196,6 +196,121 @@ def generic(line, allow_values):
         yield 'urlcred', m.group(2)
 
 
+# REAPER-PATCHPATH-BEGIN (review 2026-11-30 F-1). The same text stands in reaper_piicheck.py, reaper_hiddencheck.py
+# and ci/check_overlays.py (each gate must work when it is copied alone); tests/test_patch_path_gates.py compares them.
+def patch_path_problems(data):
+    """git applies a hunk to the file its '--- a/' / '+++ b/' lines name; the 'diff --git' line is only a label.
+    A gate that judges a hunk by the label can be shown one file while git changes another. Returns
+    [(line number, what is wrong)] for a patch (bytes): a '---' / '+++' line that names another file than its
+    'diff --git' line, a file header or a binary block outside a 'diff --git' block, a hunk that ends early."""
+    import re as _re
+    hdr = _re.compile(rb'^diff --git "?a/(.*?)"? "?b/(.*?)"?$')
+    hunk = _re.compile(rb'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
+
+    def norm(p):
+        p = p.split(b'\t')[0].strip()
+        if p.startswith(b'"') and p.endswith(b'"') and len(p) > 1:
+            p = p[1:-1]
+        return p[2:] if p[:2] in (b'a/', b'b/') else p
+
+    out = []
+    a = b = None
+    state = 'msg'
+    old = new = 0
+    for i, raw in enumerate(data.split(b'\n'), 1):
+        if raw.endswith(b'\r'):
+            raw = raw[:-1]
+        if state == 'hunk' and (old > 0 or new > 0):
+            c = raw[:1]
+            if c == b' ' or raw == b'':
+                old -= 1
+                new -= 1
+            elif c == b'-':
+                old -= 1
+            elif c == b'+':
+                new -= 1
+            elif c != b'\\':
+                out.append((i, 'a hunk ends before its line count is reached'))
+                old = new = 0
+            continue
+        m = hdr.match(raw)
+        if m:
+            a, b = m.group(1), m.group(2)
+            state = 'head'
+            continue
+        if state == 'msg':
+            continue
+        hm = hunk.match(raw)
+        if hm:
+            old = 1 if hm.group(1) is None else int(hm.group(1))
+            new = 1 if hm.group(2) is None else int(hm.group(2))
+            state = 'hunk'
+            continue
+        if raw.startswith(b'--- ') or raw.startswith(b'+++ '):
+            if state != 'head':
+                out.append((i, "a file header line outside a 'diff --git' block (%s)"
+                            % raw[:60].decode('utf-8', 'replace')))
+                continue
+            p = raw[4:]
+            want = a if raw.startswith(b'--- ') else b
+            if p.split(b'\t')[0].strip() != b'/dev/null' and norm(p) != want:
+                out.append((i, "the 'diff --git' line names %s, this line names %s: git changes the second"
+                            % (want.decode('utf-8', 'replace'), norm(p).decode('utf-8', 'replace'))))
+            continue
+        if raw.startswith(b'GIT binary patch'):
+            if state != 'head':
+                out.append((i, "'GIT binary patch' outside a file header"))
+            state = 'binary'
+    return out
+# REAPER-PATCHPATH-END
+
+
+LAST_SKIPPED = []   # (path, why) of the files the last scan() did not read as text
+
+
+def deny_in_bytes(path, deny_b):
+    """review 2026-11-30 (F-4): the deny-list entries found in a file read as BYTES - whatever its size, type or
+    content - and in what it holds when it is gzip or xz. Returns the set of entry indexes."""
+    hits = set()
+    if not deny_b:
+        return hits
+    keep = max(len(d) for d in deny_b) - 1
+
+    def feed(stream):
+        tail = b''
+        while True:
+            chunk = stream.read(1 << 20)
+            if not chunk:
+                break
+            buf = (tail + chunk).lower()
+            for i, d in enumerate(deny_b):
+                if d in buf:
+                    hits.add(i)
+            tail = buf[-keep:] if keep > 0 else b''
+
+    try:
+        with open(path, 'rb') as fh:
+            magic = fh.read(6)
+            fh.seek(0)
+            feed(fh)
+    except OSError:
+        return hits
+    opener = None
+    if magic[:2] == b'\x1f\x8b':
+        import gzip
+        opener = gzip.open
+    elif magic == b'\xfd7zXZ\x00':
+        import lzma
+        opener = lzma.open
+    if opener:
+        try:
+            with opener(path, 'rb') as fh:
+                feed(fh)
+        except Exception:
+            pass
+    return hits
+
+
 def iter_files(paths):
     for p in paths:
         if os.path.isfile(p):
@@ -210,17 +325,32 @@ def iter_files(paths):
 def scan(paths, deny, allow_paths, allow_values, root, max_details, generic_patches_full=False, show_values=False):
     findings = []
     nfiles = 0
+    skipped = []
+    deny_b = [d.encode('utf-8') for d in deny]
     for path in iter_files(paths):
         rel = os.path.relpath(path, root).replace(os.sep, '/')
+        # review 2026-11-30 (F-4): a file the generic detectors do not read (a binary type, over the size limit, binary
+        # content) used to be skipped whole - the deny-list too, and without a word. The deny-list now searches it
+        # as bytes, and the summary counts and names what was not read as text.
+        why = None
+        raw = b''
         if rel.lower().endswith(SKIP_EXT):
-            continue
-        try:
-            if os.path.getsize(path) > MAX_BYTES:
+            why = 'binary type'
+        else:
+            try:
+                if os.path.getsize(path) > MAX_BYTES:
+                    why = 'over %d MiB' % (MAX_BYTES >> 20)
+                else:
+                    raw = open(path, 'rb').read()
+            except OSError:
+                skipped.append((rel, 'unreadable'))
                 continue
-            raw = open(path, 'rb').read()
-        except OSError:
-            continue
-        if b'\0' in raw[:8192]:
+            if why is None and b'\0' in raw[:8192]:
+                why = 'binary content'
+        if why:
+            for di in sorted(deny_in_bytes(path, deny_b)):
+                findings.append(('DENY', rel, 0, 'deny-list entry #%d (file searched as bytes: %s)' % (di + 1, why)))
+            skipped.append((rel, why))
             continue
         nfiles += 1
         text = raw.decode('utf-8', 'replace')
@@ -229,6 +359,9 @@ def scan(paths, deny, allow_paths, allow_values, root, max_details, generic_patc
         secnums = set(RX_SECNUM.findall(text)) if rel.lower().endswith('.md') else set()
         in_header = True
         own = True
+        if is_patch:   # REAPER-PATCHPATH: a hunk is 'own' by its 'diff --git' line; refuse a patch whose '---' / '+++' lines differ
+            for ln, why in patch_path_problems(raw):
+                findings.append(('patchpath', rel, ln, why))
         for i, line in enumerate(text.split('\n'), 1):
             if deny:
                 ll = line.lower()
@@ -253,6 +386,7 @@ def scan(paths, deny, allow_paths, allow_values, root, max_details, generic_patc
                 if rule == 'ipv4' and v in secnums:
                     continue
                 findings.append((rule, rel, i, v if show_values else mask(v)))
+    LAST_SKIPPED[:] = skipped
     return nfiles, findings
 
 
@@ -279,6 +413,14 @@ def main():
     dn = sum(1 for x in f if x[0] == 'DENY')
     print('reaper_piicheck: %d file(s), %d deny-list entr%s, %d allowlist path(s), %d allowlisted value(s)'
           % (nfiles, len(deny), 'y' if len(deny) == 1 else 'ies', len(allow_paths), len(allow_values)))
+    if LAST_SKIPPED:
+        kinds = {}
+        for _, w in LAST_SKIPPED:
+            kinds[w] = kinds.get(w, 0) + 1
+        print('  not read as text by the generic detectors: %d file(s) (%s); the deny-list searched them as bytes'
+              % (len(LAST_SKIPPED), ', '.join('%d %s' % (kinds[w], w) for w in sorted(kinds))))
+        for p, w in [x for x in LAST_SKIPPED if x[1] != 'binary type'][:10]:
+            print('    %s (%s)' % (p, w))
     if not f:
         print('OK: no personal data found')
         return 0

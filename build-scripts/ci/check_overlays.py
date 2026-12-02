@@ -70,11 +70,13 @@ BANNER_REF_FILES = {
 # claim that the file genuinely differs per model.
 IDENTITY_TEXT = {
     "release/src-rt/target.mak",                              # model block, BUILD_NAME, SAMBA4
-    "release/src-rt/version.conf",                            # EXTENDNO
-    "release/src/router/www/Tools_Sysinfo.asp",               # band/temp gating per model
-    "release/src/router/www/Main_WStatus_Content.asp",        # GT-BE98_PRO band layout
-    "release/src/router/rc/reaper_chanlist_shim.c",           # GT-BE98 only
-    "release/src-rt-5.04behnd.4916/router-sysdep/.dummy",
+}
+# review 2026-11-30 (F-2): an entry above is accepted with ANY content, so the list holds only what an overlay uses
+# today. Gone, because no overlay of any line carries them: release/src-rt/version.conf, www/Tools_Sysinfo.asp,
+# www/Main_WStatus_Content.asp (both pages left the image with the native interface) and router-sysdep/.dummy.
+# A file that is model identity for some models only is listed here with those models; elsewhere it is rule (4).
+IDENTITY_TEXT_MODELS = {
+    "release/src/router/rc/reaper_chanlist_shim.c": ("GT-BE98",),
 }
 
 # Non-source blobs and build byproducts committed on the sibling branches. Not
@@ -92,6 +94,75 @@ IDENTITY_BLOB_RE = [
 ]
 
 BANNER_RE = re.compile(r"[A-Za-z0-9_-]*_REAPER_Header(_anim)?\.(png|webp)")
+
+
+# REAPER-PATCHPATH-BEGIN (review 2026-11-30 F-1). The same text stands in reaper_piicheck.py, reaper_hiddencheck.py
+# and ci/check_overlays.py (each gate must work when it is copied alone); tests/test_patch_path_gates.py compares them.
+def patch_path_problems(data):
+    """git applies a hunk to the file its '--- a/' / '+++ b/' lines name; the 'diff --git' line is only a label.
+    A gate that judges a hunk by the label can be shown one file while git changes another. Returns
+    [(line number, what is wrong)] for a patch (bytes): a '---' / '+++' line that names another file than its
+    'diff --git' line, a file header or a binary block outside a 'diff --git' block, a hunk that ends early."""
+    import re as _re
+    hdr = _re.compile(rb'^diff --git "?a/(.*?)"? "?b/(.*?)"?$')
+    hunk = _re.compile(rb'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
+
+    def norm(p):
+        p = p.split(b'\t')[0].strip()
+        if p.startswith(b'"') and p.endswith(b'"') and len(p) > 1:
+            p = p[1:-1]
+        return p[2:] if p[:2] in (b'a/', b'b/') else p
+
+    out = []
+    a = b = None
+    state = 'msg'
+    old = new = 0
+    for i, raw in enumerate(data.split(b'\n'), 1):
+        if raw.endswith(b'\r'):
+            raw = raw[:-1]
+        if state == 'hunk' and (old > 0 or new > 0):
+            c = raw[:1]
+            if c == b' ' or raw == b'':
+                old -= 1
+                new -= 1
+            elif c == b'-':
+                old -= 1
+            elif c == b'+':
+                new -= 1
+            elif c != b'\\':
+                out.append((i, 'a hunk ends before its line count is reached'))
+                old = new = 0
+            continue
+        m = hdr.match(raw)
+        if m:
+            a, b = m.group(1), m.group(2)
+            state = 'head'
+            continue
+        if state == 'msg':
+            continue
+        hm = hunk.match(raw)
+        if hm:
+            old = 1 if hm.group(1) is None else int(hm.group(1))
+            new = 1 if hm.group(2) is None else int(hm.group(2))
+            state = 'hunk'
+            continue
+        if raw.startswith(b'--- ') or raw.startswith(b'+++ '):
+            if state != 'head':
+                out.append((i, "a file header line outside a 'diff --git' block (%s)"
+                            % raw[:60].decode('utf-8', 'replace')))
+                continue
+            p = raw[4:]
+            want = a if raw.startswith(b'--- ') else b
+            if p.split(b'\t')[0].strip() != b'/dev/null' and norm(p) != want:
+                out.append((i, "the 'diff --git' line names %s, this line names %s: git changes the second"
+                            % (want.decode('utf-8', 'replace'), norm(p).decode('utf-8', 'replace'))))
+            continue
+        if raw.startswith(b'GIT binary patch'):
+            if state != 'head':
+                out.append((i, "'GIT binary patch' outside a file header"))
+            state = 'binary'
+    return out
+# REAPER-PATCHPATH-END
 
 
 def is_identity_blob(path):
@@ -127,6 +198,10 @@ def check(model, patch_path):
     files = parse(patch_path)
     if not files:
         return ["overlay parsed to zero files - wrong format or empty"]
+    # REAPER-PATCHPATH: every file name judged below comes from a 'diff --git' line; refuse a patch whose
+    # '---' / '+++' lines (the names git applies) say something else
+    for ln, why in patch_path_problems(open(patch_path, "rb").read()):
+        problems.append("line %d: %s" % (ln, why))
 
     mine = MODEL_BANNER[model]
     for path, info in sorted(files.items()):
@@ -141,6 +216,11 @@ def check(model, patch_path):
         if is_identity_blob(path):
             continue
         if path in IDENTITY_TEXT:
+            continue
+        if path in IDENTITY_TEXT_MODELS:
+            if model not in IDENTITY_TEXT_MODELS[path]:
+                problems.append("%s: model identity for %s only - it has no business in the %s overlay"
+                                % (path, ", ".join(IDENTITY_TEXT_MODELS[path]), model))
             continue
 
         if path in BANNER_REF_FILES:

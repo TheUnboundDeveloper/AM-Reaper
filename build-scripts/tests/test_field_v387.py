@@ -140,9 +140,12 @@ int main(int argc, char **argv)
                                   "dhcp-hostsfile=%s\ndhcp-hostsfile=%s\r\ndhcp-hostsfile=%s\n"
                                   % (h2, h2, h1, os.path.join(w, "missing"), os.path.join(w, "adir"), h2, h1))
             want = "<AA:BB:CC:DD:EE:01>192.168.50.10>>nas<AA:BB:CC:DD:EE:02>192.168.50.11>><AA:BB:CC:DD:EE:03>192.168.50.12>>cam"
+            # REAPER-RESV-DNSMASQ (review 2026-11-30 D-5): a dhcp-host line of the config that is not the router's own
+            # (no set: tag repeating its MAC) is in force, so it counts - first, in config order
             check("the host files the config names, in order: one record per MAC (the first), CRLF and a tagged line read; a "
-                  "commented line, a relative path, a missing file, a folder, addn-hosts and the config's own dhcp-host lines are not taken",
-                  T("ext", conf) == want, T("ext", conf))
+                  "commented line, a relative path, a missing file, an empty folder and addn-hosts are not taken; the config's "
+                  "own dhcp-host line that is not the router's is",
+                  T("ext", conf) == "<11:22:33:44:55:66>192.168.50.99>>" + want, T("ext", conf))
             check("no config, or a config with no host file: nothing", T("ext", os.path.join(w, "none")) == "" and T("ext", h1) == "")
             own = "<AA:BB:CC:DD:EE:01>192.168.50.50>>own<11:22:33:44:55:66>192.168.50.60>1.1.1.1>pc"
             check("merge: the own list as it is, then the outside records of the MACs it does not hold (any case)",

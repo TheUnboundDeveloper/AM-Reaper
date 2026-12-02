@@ -50,6 +50,7 @@ HARNESS = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <net/if.h>
+#include "reaper_fwlog.h"
 #define REAPER_AIMESH_SET "reaper_aimesh"
 #define REAPER_HOOK_IN "REAPER_HOOK"
 #define REAPER_HOOK_FWD "REAPER_HOOK_F"
@@ -238,7 +239,8 @@ try:
     check("shared/reaper_jfile.c carries REAPER-ZPOL-PURE and reaper_guest_gen the REAPER-GUEST-ZPOL block", mzp is not None and mzg is not None)
     open(c, "w").write(HARNESS.replace("@@PURE@@", m.group(1)).replace("@@SRV@@", msrv.group(1) if msrv else "")
                        .replace("@@ZPOLPURE@@", mzp.group(1) if mzp else "").replace("@@ZPOLGEN@@", mzg.group(1) if mzg else ""))
-    r = subprocess.run([CC, "-Wall", "-Werror", "-Wno-unused-function", "-o", exe, c], capture_output=True, text=True)
+    r = subprocess.run([CC, "-Wall", "-Werror", "-Wno-unused-function", "-iquote", os.path.join(SRC, "shared"), "-o", exe, c],
+                       capture_output=True, text=True)
     check("the block compiles with -Wall -Werror", r.returncode == 0, r.stderr)
     if r.returncode != 0:
         print("\n%d check(s) failed" % len(fails)); sys.exit(1)
@@ -375,23 +377,50 @@ try:
         check("set %d: the layer never ACCEPTs (deny-only: RETURN or DROP)" % s, acc_ok(t) and rules(t), t[:300])
 
     t1 = gen(1); r4 = rules(t1, 4); r6 = rules(t1, 6)
-    check("guest network, to the router (v4): AiMesh, established/DNAT'd flows, DHCP, DNS to its own gateway only, then DROP",
-          r4[:6] == ["R iptables -A REAPER_GUI -i br56 -m set --match-set reaper_aimesh src -j RETURN",
-                     "R iptables -A REAPER_GUI -i br56 -m conntrack --ctstate RELATED,ESTABLISHED,DNAT -j RETURN",
-                     "R iptables -A REAPER_GUI -i br56 -p udp --dport 67 -j RETURN",
-                     "R iptables -A REAPER_GUI -i br56 -p udp --dport 53 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN",
-                     "R iptables -A REAPER_GUI -i br56 -p tcp --dport 53 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN",
-                     "R iptables -A REAPER_GUI -i br56 -j DROP"], r4[:6])
-    check("guest network, through the router (v4): its own bridge, AiMesh, the WAN - nothing else out; established and port forwards in",
-          r4[6:] == ["R iptables -A REAPER_GUF -i br56 -o br56 -j RETURN",
-                     "R iptables -A REAPER_GUF -i br56 -m set --match-set reaper_aimesh src -j RETURN",
+    # REAPER-GUEST-DNATPORTS (review 2026-11-30 C-6): a redirect to the router passes only for DNS (53, Gatekeeper's
+    # sinkhole 5300) and Gatekeeper's waiting room (80, asked for on 80) - never "anything DNAT'd"
+    # review 2026-11-30 C-1 (owner 2026-12-01) REAPER-GUEST-NONODE: no AiMesh node RETURN any more; a node MAC is counted
+    # and logged (rate limited) right before the DROP
+    # The log rule takes its target from shared/reaper_fwlog.h (rfl_sh_rule): one shell line that picks NFLOG group 43
+    # (collector running) or the limited LOG when the script runs - it is not an "R " line, so rules() leaves it out.
+    NM = "-m set --match-set reaper_aimesh src"
+    NMLIM = NM + " -m limit --limit 1/min --limit-burst 3"
+    def nmif(fam, ch, X):
+        c = "R %s -A %s -i %s %s" % (fam, ch, X, NMLIM)
+        return ('if [ "$(cat /tmp/reaper/fwlog/path 2>/dev/null)" = nflog ]; then %s -m limit --limit 10000/s --limit-burst 10000 '
+                '-j NFLOG --nflog-group 43 --nflog-prefix "REAPER-GUEST-NODEMAC:"; else %s -j LOG --log-prefix "REAPER-GUEST-NODEMAC:" '
+                '--log-level 5; fi' % (c, c))
+    check("guest network, to the router (v4): established flows, redirected DNS / waiting room only, DHCP, DNS to its own gateway only, then the node-MAC count, then DROP",
+          r4[:11] == ["R iptables -A REAPER_GUI -i br56 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p udp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p tcp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p udp --dport 5300 -m conntrack --ctstate DNAT -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p tcp --dport 5300 -m conntrack --ctstate DNAT -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p tcp --dport 80 -m conntrack --ctstate DNAT --ctorigdstport 80 -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p udp --dport 67 -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p udp --dport 53 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p tcp --dport 53 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 " + NM,
+                      "R iptables -A REAPER_GUI -i br56 -j DROP"], r4[:11])
+    check("C-6: no rule of the layer lets 'anything redirected' through any more (both families, every set)",
+          not [l for s in (1, 2, 3, 4, 5) for l in rules(gen(s)) if "DNAT" in l and "--dport" not in l])
+    check("C-6: IPv6 of a plain guest network - the same redirect ports (Gatekeeper's IPv6 waiting room is a REDIRECT to port 80)",
+          "R ip6tables -A REAPER_GUI -i br56 -p tcp --dport 80 -m conntrack --ctstate DNAT --ctorigdstport 80 -j RETURN" in r6
+          and "R ip6tables -A REAPER_GUI -i br56 -p udp --dport 5300 -m conntrack --ctstate DNAT -j RETURN" in r6, r6)
+    gk = read("rc/gatekeeper.c")
+    check("C-6: the guest layer's sinkhole port is Gatekeeper's own (GK_SINK_PORT)",
+          re.search(r'#define GK_SINK_PORT "(\d+)"', gk) and re.search(r'#define RG_GK_SINK_PORT "(\d+)"', gsrc)
+          and re.search(r'#define GK_SINK_PORT "(\d+)"', gk).group(1) == re.search(r'#define RG_GK_SINK_PORT "(\d+)"', gsrc).group(1))
+    check("guest network, through the router (v4): its own bridge, the WAN - nothing else out (no AiMesh exemption, C-1); established and port forwards in",
+          r4[11:] == ["R iptables -A REAPER_GUF -i br56 -o br56 -j RETURN",
                      "R iptables -A REAPER_GUF -i br56 -p udp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
                      "R iptables -A REAPER_GUF -i br56 -p tcp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
                      "R iptables -A REAPER_GUF -i br56 -o eth0 -j RETURN",
+                     "R iptables -A REAPER_GUF -i br56 " + NM,
                      "R iptables -A REAPER_GUF -i br56 -j DROP",
                      "R iptables -A REAPER_GUF -o br56 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
                      "R iptables -A REAPER_GUF -o br56 -i eth0 -j RETURN",
-                     "R iptables -A REAPER_GUF -o br56 -j DROP"], r4[6:])
+                     "R iptables -A REAPER_GUF -o br56 -j DROP"], r4[11:])
     check("guest network, IPv6: neighbour discovery / MLD and DHCPv6 kept, DNS only to its own addresses, out by the IPv6 WAN only",
           all(("--icmpv6-type %d -j RETURN" % k) in "\n".join(r6) for k in (133, 134, 135, 136, 130, 131, 132, 143))
           and "R ip6tables -A REAPER_GUI -i br56 -p udp --dport 547 -j RETURN" in r6
@@ -401,18 +430,91 @@ try:
           "conntrack -D -s 192.168.53.0/24 >/dev/null 2>&1; conntrack -D -d 192.168.53.0/24 >/dev/null 2>&1" in t1
           and t1.index("HOOK_RUN") < t1.index("conntrack -D") and "fc flush" in t1)
 
+    # ---- review 2026-11-30 C-1 (owner 2026-12-01) REAPER-GUEST-NONODE ----
+    # The AiMesh node set is MACs only, and a guest can copy a node's MAC. The RETURN that stood first in REAPER_GUI (and
+    # after the own-bridge RETURN in REAPER_GUF) let such a guest reach the router's services and leave past the network's
+    # WAN-only / kill-switch limits. Now a node MAC meets the guest rules like any guest; a counter (no target) and a
+    # rate-limited log rule (through shared/reaper_fwlog.h, as every rc log rule - test_fwlog_nflog.py) sit right before
+    # every per-interface DROP, both chains, both families - the field reading for the node-impersonation check (BACKLOG).
+    # The main network keeps the shared exemption (test_aimesh_exempt.py).
+    def nonode_problems(txt):
+        bad = []
+        L = guigf(txt)
+        for i, l in enumerate(L):
+            if "reaper_aimesh" in l and " -j RETURN" in l:
+                bad.append("node RETURN: " + l)
+            if "reaper_aimesh" in l and not (l.endswith(" " + NM) or l.startswith('if [ "$(cat /tmp/reaper/fwlog/path')):
+                bad.append("odd node rule: " + l)
+            m_ = re.match(r"R (ip6?tables) -A (REAPER_GU[IF]) -i (\S+) -j DROP$", l)
+            if m_:
+                fam, ch, X = m_.groups()
+                if L[max(i - 2, 0):i] != ["R %s -A %s -i %s %s" % (fam, ch, X, NM), nmif(fam, ch, X)]:
+                    bad.append("no count + log right before " + l)
+        nd = len([l for l in L if re.search(r"-A REAPER_GU[IF] -i \S+ -j DROP$", l)])
+        nn = len([l for l in L if "reaper_aimesh" in l])
+        if nn != 2 * nd:
+            bad.append("node rules %d, per-interface DROPs %d" % (nn, nd))
+        return bad
+    for s in (1, 2, 3, 4, 5, 8, 9, 10):
+        t = gen(s); p_ = nonode_problems(t)
+        check("C-1 set %d: no node RETURN on any guest interface; a count + rate-limited LOG right before every per-interface DROP (both chains, both families)" % s,
+              not p_ and guigf(t), p_[:4])
+    tp_ = gen(41, "<12>3"); p_ = nonode_problems(tp_)
+    check("C-1 with a guest pair: the same", not p_ and guigf(tp_), p_[:4])
+    t1c = gen(1)
+    mut = t1c.replace("R iptables -A REAPER_GUI -i br56 -m conntrack",
+                      "R iptables -A REAPER_GUI -i br56 -m set --match-set reaper_aimesh src -j RETURN\nR iptables -A REAPER_GUI -i br56 -m conntrack", 1)
+    check("C-1 mutation: the check fails when the node RETURN is put back", mut != t1c and nonode_problems(mut))
+    mut = t1c.replace(nmif("ip6tables", "REAPER_GUF", "br56") + "\n", "", 1)
+    check("C-1 mutation: ...and when one log rule goes missing", mut != t1c and nonode_problems(mut))
+    # what each node rule hands R once the shell has run it (quotes gone): every argument inside the batch queue's set
+    import shlex
+    cmds = []
+    for l in guigf(t1c):
+        if "reaper_aimesh" not in l: continue
+        if l.startswith("R "): cmds.append(shlex.split(l)[1:])
+        else: cmds += [shlex.split(p_.strip().rstrip(";"))[1:] for p_ in re.findall(r"(?:then|else) (R [^;]+)", l)]
+    check("C-1: every argument of the new rules, both log forms, is inside the batch queue's character set (no space, no quote: they load in the one commit)",
+          len(cmds) == 3 * len([l for l in guigf(t1c) if "reaper_aimesh" in l]) // 2
+          and all(re.fullmatch(r"[A-Za-z0-9_./:,+=@!-]+", a) for c_ in cmds for a in c_), cmds[:3])
+    check("C-1: our 1/min bucket is in both forms; the prefix fits the kernel's 29 characters (LOG) and the NFLOG one",
+          all(" --limit 1/min --limit-burst 3 " in " ".join(c_) + " " for c_ in cmds if "NFLOG" in c_ or "LOG" in c_)
+          and len("REAPER-GUEST-NODEMAC:") <= 29)
+    if shutil.which("sh"):
+        ln = nmif("iptables", "REAPER_GUI", "br56")
+        pf = os.path.join(tmp, "rfl_path")
+        for mode, want, notw in (("nflog\n", "-j NFLOG --nflog-group 43 --nflog-prefix REAPER-GUEST-NODEMAC:", "-j LOG"),
+                                 (None, "-j LOG --log-prefix REAPER-GUEST-NODEMAC: --log-level 5", "NFLOG")):
+            if mode: open(pf, "w").write(mode)
+            elif os.path.exists(pf): os.remove(pf)
+            sc_ = 'R() { echo "$@"; }\n' + ln.replace("/tmp/reaper/fwlog/path", pf) + "\n"
+            r = subprocess.run(["sh", "-c", sc_], capture_output=True, text=True)
+            check("C-1: run by sh, the log line picks %s when the collector path says %s" % ("NFLOG" if mode else "the limited LOG", "nflog" if mode else "nothing"),
+                  r.returncode == 0 and want in r.stdout and notw not in r.stdout.replace(want, "") and '"' not in r.stdout, r.stdout + r.stderr)
+    check("C-1: the node set is created before any rule loads (a set match on a missing set fails the whole commit)",
+          "ipset create reaper_aimesh hash:mac -exist" in t1c
+          and t1c.index("ipset create reaper_aimesh hash:mac -exist") < t1c.index("R iptables -A REAPER_GUI"))
+    check("C-1: the source has no node RETURN left and each chain calls rg_nodemac once",
+          'REAPER_AIMESH_SET " src -j RETURN' not in gsrc and gsrc.count("REAPER-GUEST-NONODE-GUI") == 1
+          and gsrc.count("REAPER-GUEST-NONODE-GUF") == 1 and gsrc.count('rg_nodemac(f, T, "REAPER_GUI", X);') == 1
+          and gsrc.count('rg_nodemac(f, T, "REAPER_GUF", X);') == 1)
+
     t2 = gen(2); r4 = rules(t2, 4); r6 = rules(t2, 6)
     check("portal: its sign-in ports (3990, 3991, 8083) on its own gateway, then DROP - on tun22",
           "R iptables -A REAPER_GUI -i tun22 -p tcp -m multiport --dports 3990,3991,8083 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN" in r4
           and r4.index("R iptables -A REAPER_GUI -i tun22 -j DROP") > r4.index("R iptables -A REAPER_GUI -i tun22 -p tcp -m multiport --dports 3990,3991,8083 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN"))
+    check("C-6: a portal's tun keeps the redirected-DNS ports but gets no waiting-room port (Gatekeeper exempts portals)",
+          "R iptables -A REAPER_GUI -i tun22 -p udp --dport 53 -m conntrack --ctstate DNAT -j RETURN" in r4
+          and not [l for l in r4 if "tun22" in l and "--ctorigdstport" in l], [l for l in r4 if "tun22" in l])
     check("portal: a signed-in guest goes out by the WAN only - not to the main LAN or other networks (the stock tun22 ACCEPT hole)",
           "R iptables -A REAPER_GUF -i tun22 -o eth0 -j RETURN" in r4 and "R iptables -A REAPER_GUF -i tun22 -j DROP" in r4
           and not [l for l in r4 if "-i tun22 -o br" in l])
     br55 = [l for l in r4 if " br55 " in l]
     check("portal bridge (v4): no DHCP / DNS / portal ports for the kernel (chilli reads it raw), nothing forwarded",
-          br55 == ["R iptables -A REAPER_GUI -i br55 -m set --match-set reaper_aimesh src -j RETURN",
-                   "R iptables -A REAPER_GUI -i br55 -m conntrack --ctstate RELATED,ESTABLISHED,DNAT -j RETURN",
+          br55 == ["R iptables -A REAPER_GUI -i br55 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+                   "R iptables -A REAPER_GUI -i br55 " + NM,
                    "R iptables -A REAPER_GUI -i br55 -j DROP",
+                   "R iptables -A REAPER_GUF -i br55 " + NM,
                    "R iptables -A REAPER_GUF -i br55 -j DROP",
                    "R iptables -A REAPER_GUF -o br55 -j DROP"], br55)
     check("portal IPv6 gets nothing (chilli is IPv4-only): neighbour discovery to the router, no DHCPv6, no DNS, no forwarding",
@@ -438,10 +540,10 @@ try:
     check("kill switch on (a portal bound to OpenVPN client 2): out by the VPN client ONLY - the WAN fallback is closed, for the portal too",
           [l for l in r4 if "REAPER_GUF -i tun22" in l] ==
           ["R iptables -A REAPER_GUF -i tun22 -o tun22 -j RETURN",
-           "R iptables -A REAPER_GUF -i tun22 -m set --match-set reaper_aimesh src -j RETURN",
            "R iptables -A REAPER_GUF -i tun22 -p tcp --dport 853 -j DROP",
            "R iptables -A REAPER_GUF -i tun22 -p udp --dport 853 -j DROP",
-           "R iptables -A REAPER_GUF -i tun22 -o tun12 -j RETURN", "R iptables -A REAPER_GUF -i tun22 -j DROP"]
+           "R iptables -A REAPER_GUF -i tun22 -o tun12 -j RETURN",
+           "R iptables -A REAPER_GUF -i tun22 " + NM, "R iptables -A REAPER_GUF -i tun22 -j DROP"]
           and not [l for l in r4 if "-o tun22 -i eth0" in l], r4)
 
     # 2026-11-13 (owner): a portal guest's DNS is the guest resolver's; Access Intranet on a portal = the main LAN only
@@ -483,12 +585,12 @@ try:
     check("VPN servers (v4): their clients' new connections go on to the stock rules; the network may only ANSWER them",
           [l for l in r4 if "REAPER_GUF" in l] ==
           ["R iptables -A REAPER_GUF -i br56 -o br56 -j RETURN",
-           "R iptables -A REAPER_GUF -i br56 -m set --match-set reaper_aimesh src -j RETURN",
            "R iptables -A REAPER_GUF -i br56 -p udp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
            "R iptables -A REAPER_GUF -i br56 -p tcp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
            "R iptables -A REAPER_GUF -i br56 -o eth0 -j RETURN",
            "R iptables -A REAPER_GUF -i br56 -o wgs1 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
            "R iptables -A REAPER_GUF -i br56 -o tun21 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+           "R iptables -A REAPER_GUF -i br56 " + NM,
            "R iptables -A REAPER_GUF -i br56 -j DROP",
            "R iptables -A REAPER_GUF -o br56 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
            "R iptables -A REAPER_GUF -o br56 -i eth0 -j RETURN",

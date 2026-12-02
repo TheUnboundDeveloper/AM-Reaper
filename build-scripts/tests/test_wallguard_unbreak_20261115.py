@@ -77,6 +77,12 @@ else:
         tool("arp", "#!/bin/sh\necho '? (192.168.50.110) at 00:00:5e:00:53:9e [ether]  on br0'\necho '? (192.168.50.7) at 00:11:22:33:44:55 [ether]  on br0'\n")
         tool("curl", "#!/bin/sh\nexit 22\n")
         rsx = os.path.join(work, "rstore")
+        # REAPER-RUN-NOFOLLOW (review 2026-11-30 D-6): the live view reads dnsmasq's run files through `rstore read`,
+        # so rstore is built before the first run, not only for the store checks below
+        mntx, jbx = os.path.join(work, "mnt"), os.path.join(work, "jb")
+        rb = run([CC, "-std=gnu99", "-I", os.path.join(SRC, "shared"), '-DRSTORE_TRUST_MNT="%s"' % mntx,
+                  '-DRSTORE_TRUST_JFFS="%s"' % jbx, "-DRSTORE_NEED_MOUNT=0", "-o", rsx, os.path.join(SRC, "wallguard", "rstore.c")])
+        check("rstore builds on the host", rb.returncode == 0, rb.stderr[-300:])
         shells = ["sh"] + (["busybox"] if BB else [])
         for shell in shells:
             tag = "sh" if shell == "sh" else "ash"
@@ -85,7 +91,7 @@ else:
             leases = os.path.join(work, tag, "leases")
             open(leases, "w").write("%d 00:00:5e:00:53:9e 192.168.50.111 FireTV-Box *\n%d 00:11:22:33:44:55 192.168.50.7 nas *\n" % (time.time() + 3600, time.time() + 3600))
             env = dict(os.environ, WALLGUARD_DIR=D, WALLGUARD_JFFS=J, WALLGUARDC=SC, WALLGUARD_WAN="1", WALLGUARD_LEASES=leases,
-                       PATH=bindir + ":" + os.environ["PATH"], LC_ALL="C", RSTORE_PUB_F=os.path.join(work, tag, "none"))
+                       PATH=bindir + ":" + os.environ["PATH"], LC_ALL="C", RSTORE_PUB_F=os.path.join(work, tag, "none"), RSTORE=rsx)
             def wg(*a, extra=None):
                 cmd = (["sh", SH_FILE] if shell == "sh" else [BB, "ash", SH_FILE]) + list(a)
                 return run(cmd, env=dict(env, **(extra or {})), timeout=120)

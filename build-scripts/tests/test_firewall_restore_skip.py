@@ -97,7 +97,10 @@ parts = [
     "#define REAPER_NF_MATCHES6 NF_M6\n#define REAPER_NF_TARGETS6 NF_T6\n"
     "#define REAPER_NF_PROBE_CHAIN \"REAPER_PROBE\"\n#define REAPER_NF_PROBE_FILE NF_PROBE\n"
     "#define REAPER_NF_MAXNAMES 64\n#define REAPER_NF_MAXSIGS 48\n"
-    "#define REAPER_RESTORE_RACE_TRIES 5\n#define REAPER_RESTORE_RACE_WAIT_US 1000u\n",
+    "#define REAPER_RESTORE_RACE_TRIES 5\n#define REAPER_RESTORE_RACE_WAIT_US 1000u\n"
+    # review 2026-11-30 (REAPER-FW-CARRY): reaper_restore_rules() first offers the file to the chain carry; here nothing
+    # is live to carry, so the carry declines and the function loads the file itself - the path this test is about
+    "#define reaper_fw_carry_restore(b, p) 1\n",
     extract(source, "static int reaper_nf_listed("),
     extract(source, "static int reaper_nf_supported("),
     extract(source, "static void reaper_nf_declared("),

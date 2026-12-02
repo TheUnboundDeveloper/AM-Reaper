@@ -85,7 +85,7 @@ i_catch = min(x for x in (web.find('\t{ "**.xml", "text/xml"'), web.find('\t{ "*
 check("B-3: the two dump pages are text/plain with sign-in, ahead of the .xml / .htm / .asp catch-all rows",
       sorted(rows) == ["release_note0.asp", "wl_log.asp"] and 0 < i_rows < i_catch, (rows, i_rows, i_catch))
 check("B-3: both pages really are one nvram_dump and nothing else (so plain text loses nothing)",
-      all(re.fullmatch(r'﻿?\s*<%\s*nvram_dump\("[A-Za-z0-9_.]+",\s*""\);\s*%>\s*', rd("www/" + p)) for p in ("release_note0.asp", "wl_log.asp")))
+      all(re.fullmatch(r'\ufeff?\s*<%\s*nvram_dump\("[A-Za-z0-9_.]+",\s*""\);\s*%>\s*', rd("www/" + p)) for p in ("release_note0.asp", "wl_log.asp")))
 check("B-3: the readers take the reply as text (Reaper_Firmware.asp, Reaper_WLog.asp)",
       "'/release_note0.asp?_=" in rd("www/Reaper_Firmware.asp") and "'/wl_log.asp?_=" in rd("www/Reaper_WLog.asp"))
 check("A-2: /cert.crt asks for sign-in, like the three certificate rows after it",

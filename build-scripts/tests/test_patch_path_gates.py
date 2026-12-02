@@ -75,7 +75,7 @@ check("the refusal names both files", r and "target.mak" in r[0][1] and "rc/serv
 with tempfile.TemporaryDirectory() as td:
     pd = os.path.join(td, "patches"); os.mkdir(pd)
     # the lying hunk carries a zero-width space and an e-mail address under an allowed label
-    bad_added = "int v​ = 0; /* someone.else@example.org */"
+    bad_added = "int v\u200b = 0; /* someone.else@example.org */"
     lp = os.path.join(pd, "0001-x.patch"); open(lp, "w", encoding="utf-8", newline="\n").write(
         HEAD + hunk("release/src/router/tor/ChangeLog", "release/src/router/rc/services.c", bad_added) + TAIL)
     hp = os.path.join(pd, "0002-y.patch"); open(hp, "w", encoding="utf-8", newline="\n").write(honest)

@@ -1,0 +1,89 @@
+From 9d1c4db6c7b11bd514e3ad01984d5192b2010914 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 5 Dec 2026 11:12:35 -0500
+Subject: [PATCH] hostapd: with WPS off the AP PIN is offered to no outside
+ registrar
+
+Field report (RT-BE88U, v3.8.9): with the WPS switch off, the AiMesh
+onboarding network in /tmp/wl0_hapd.conf still carried wps_state=2 and
+the router's static ap_pin. rc/init.c set_onboarding_vif_security()
+sets that network's wps_mode to enabled once and nothing ties it to
+the WPS switch, so an outside registrar could still try the PIN there
+(hostapd's own lockout applied: three failures, then a growing wait).
+
+REAPER-WPS-NOPIN, src/ap/eap_user_db.c hostapd_get_eap_user(): the
+WSC-Registrar identity gets conf->ap_pin as its password only while
+nvram wps_enable is exactly 1 (reaper_wps_switch_on(), read at every
+exchange, so a reload cannot bring the PIN back). Without a password
+hostapd is in its own "no AP PIN" state: the peer can read M1 and its
+M2 is refused, so nothing is derived from the PIN. A debug-level line
+names the network: "reaper: WPS: AP PIN not offered on <ifname>".
+
+Not changed: the enrollee identity (push button, the router's own
+registrar - AiMesh onboarding and the WPS page methods), and the
+generated configuration (wps_state stays 2 there).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ .../router_tools/hostapd/src/ap/eap_user_db.c | 38 +++++++++++++++++--
+ 1 file changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/release/src-rt-5.04behnd.4916/bcmdrivers/broadcom/net/wl/impl103/main/components/opensource/router_tools/hostapd/src/ap/eap_user_db.c b/release/src-rt-5.04behnd.4916/bcmdrivers/broadcom/net/wl/impl103/main/components/opensource/router_tools/hostapd/src/ap/eap_user_db.c
+index cc594904e2..d0076d10f8 100644
+--- a/release/src-rt-5.04behnd.4916/bcmdrivers/broadcom/net/wl/impl103/main/components/opensource/router_tools/hostapd/src/ap/eap_user_db.c
++++ b/release/src-rt-5.04behnd.4916/bcmdrivers/broadcom/net/wl/impl103/main/components/opensource/router_tools/hostapd/src/ap/eap_user_db.c
+@@ -224,6 +224,20 @@ fail:
+ 
+ #endif /* CONFIG_SQLITE */
+ 
++#ifdef CONFIG_WPS
++/* reaper 2026-12-03 (field report, REAPER-WPS-NOPIN): the router's WPS switch (nvram wps_enable, "1" = on).
++ * libnvram is linked and loaded already (hostapd/Makefile LDFLAGS); the prototype is written out because
++ * no nvram header is on this tree's include path. */
++extern char *nvram_get(const char *name);
++
++static int reaper_wps_switch_on(void)
++{
++	const char *v = nvram_get("wps_enable");
++
++	return v && v[0] == '1' && v[1] == 0;
++}
++#endif /* CONFIG_WPS */
++
+ const struct hostapd_eap_user *
+ hostapd_get_eap_user(struct hostapd_data *hapd, const u8 *identity,
+ 		     size_t identity_len, int phase2)
+@@ -247,9 +261,27 @@ hostapd_get_eap_user(struct hostapd_data *hapd, const u8 *identity,
+ 		os_memset(&wsc_registrar, 0, sizeof(wsc_registrar));
+ 		wsc_registrar.methods[0].method = eap_server_get_type(
+ 			"WSC", &wsc_registrar.methods[0].vendor);
+-		wsc_registrar.password = (u8 *) conf->ap_pin;
+-		wsc_registrar.password_len = conf->ap_pin ?
+-			os_strlen(conf->ap_pin) : 0;
++		/* reaper 2026-12-03 (field report, REAPER-WPS-NOPIN): the AP PIN is offered only while the
++		 * router's WPS switch is on.
++		 *
++		 * Field reading (RT-BE88U, wps_enable 0, no AiMesh node): /tmp/wl0_hapd.conf still carried
++		 * wps_state=2 and the router's static ap_pin (nvram wps_device_pin) for the AiMesh onboarding
++		 * network, because rc/init.c set_onboarding_vif_security() leaves its wps_mode "enabled"
++		 * whatever the WPS switch says. That BSS (WPA2-PSK, bridged into the main LAN) therefore ran
++		 * the PIN exchange with an outside registrar while the WPS page said off.
++		 *
++		 * Without a password this is hostapd's own "no AP PIN" state: eap_server_wsc.c lets the peer
++		 * read M1 and wps_enrollee.c refuses its M2 (no device password), so nothing is derived from
++		 * the PIN. Push button and the internal registrar (AiMesh onboarding, the WPS page's own
++		 * methods) never come through this branch. Read at each exchange: a reloaded config or a PIN
++		 * set over the control interface cannot bring it back while the switch is off. */
++		if (conf->ap_pin && reaper_wps_switch_on()) {
++			wsc_registrar.password = (u8 *) conf->ap_pin;
++			wsc_registrar.password_len = os_strlen(conf->ap_pin);
++		} else if (conf->ap_pin) {
++			wpa_printf(MSG_DEBUG, "reaper: WPS: AP PIN not offered on %s - the router's WPS switch is off",
++				   conf->iface);
++		}
+ 		return &wsc_registrar;
+ 	}
+ #endif /* CONFIG_WPS */
+-- 
+2.25.1
+

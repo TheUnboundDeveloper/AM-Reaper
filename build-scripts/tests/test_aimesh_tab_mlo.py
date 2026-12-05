@@ -14,6 +14,12 @@ same fold rdev_scan_wl makes), a per-link MAC row folding to its device. A "1" i
 other field changes, nodes and backhaul stations are left alone, and the hook never scans the radios for it. AP mode's
 merge raises the same flag on a row networkmap already has.
 
+MLO OFF (REAPER-MLO-OFFLABEL, GT-BE19000 field report 2026-12-05: "6 GHz devices are displayed as MLO" with the MLO
+switch off). networkmap's list can carry "mlo" 1 for a Wi-Fi 7 client while MLO is off, and nothing lowered it, so the
+AiMesh tab read "MLO" where the band belongs. rdev_mlo_off_clear() runs last in the hook: with MLO off every row's
+"mlo" other than "0" becomes "0" and its "mlo_links" goes; with MLO on the reply is unchanged. The AiMesh page also
+asks for the live MLO switch before it calls a client MLO.
+
 WHAT IT DOES. Source pins (call site in both modes, AP-mode branch, cached sources only, one MLO-on rule, the cfg_mnt
 parse cache shared, the stub without AiMesh sync); with gcc and the in-tree json-c, lifts the marked block, the
 cfg_mnt walker, rmlo_link_cb and rdev_mark_mlo out of web.c, compiles them (-Wall -Werror) with stand-ins for nvram,
@@ -57,11 +63,45 @@ check("web.c: rdev_mark_mlo declared once up top (the hook comes 20000 lines ear
 # ---------------------------------------------------------------- the hook: both modes
 hook = fn("static int ej_get_clientlist(int eid, webs_t wp, int argc, char_t **argv)")
 seq = ("\tif (rdev_nonrouting())\n\t\trdev_merge_clientlist(clients, macArray);\n\t/* reaper 2026-11-19 REAPER-AIMESH-MLO")
-k_seq, k_call = hook.find(seq), hook.find("\n\trdev_mark_mlo(clients);\n\tjson_object_object_add(clients, \"maclist\", macArray);\n")
+k_seq, k_call = hook.find(seq), hook.find("\n\trdev_mark_mlo(clients);\n\t/* reaper 2026-12-05 REAPER-MLO-OFFLABEL")
 check("hook: rdev_mark_mlo(clients) runs in EVERY mode - at function level after the AP-only merge, not under its if",
       hook.count("rdev_mark_mlo(") == 1 and 0 < k_seq < k_call and "\t\trdev_mark_mlo(" not in hook, (k_seq, k_call))
 check("hook: the mark is made before the reply is written and before the networkmap cache file is saved",
       0 < k_call < hook.find('websWrite(wp, "%s", json_object_to_json_string(clients));\n\n\tjson_object_to_file(NMP_CACHE_FILE, clients);'))
+
+# ---------------------------------------------------------------- MLO off: no row says MLO (REAPER-MLO-OFFLABEL)
+CLR = fn("static void rdev_mlo_off_clear(struct json_object *clients)")
+cbody = CLR[CLR.find("{"):]
+k_clr = hook.find("\n\trdev_mlo_off_clear(clients);\n\tjson_object_object_add(clients, \"maclist\", macArray);\n")
+check("hook: rdev_mlo_off_clear(clients) has the last word - after the AP merge and the mark, at function level, "
+      "before maclist, the reply and the networkmap cache file",
+      hook.count("rdev_mlo_off_clear(") == 1 and 0 < k_seq < k_call < k_clr
+      < hook.find('websWrite(wp, "%s", json_object_to_json_string(clients));\n\n\tjson_object_to_file(NMP_CACHE_FILE, clients);')
+      and "\t\trdev_mlo_off_clear(" not in hook,
+      (k_seq, k_call, k_clr))
+check("rdev_mlo_off_clear: declared once up top, defined once between rdev_mark_mlo and do_reaper_dev_cgi",
+      web.count("static void rdev_mlo_off_clear(struct json_object *clients);") == 1
+      and web.find("static void rdev_mlo_off_clear(struct json_object *clients);") < web.find("static int ej_get_clientlist(int eid")
+      and web.count("static void rdev_mlo_off_clear(struct json_object *clients)\n{") == 1
+      and 0 < i_mark < web.find("static void rdev_mlo_off_clear(struct json_object *clients)\n{") < i_cgi)
+check("rdev_mlo_off_clear: MLO on (or no list, or not an object) returns before anything else - the one MLO-on rule",
+      cbody.startswith("{\n\tif (!clients || rdev_mlo_active() || !json_object_is_type(clients, json_type_object))\n\t\treturn;\n"), cbody[:200])
+check("rdev_mlo_off_clear: writes only \"0\" into \"mlo\", deletes only \"mlo_links\", adds no row",
+      cbody.count("json_object_object_add(") == 1 and 'json_object_object_add(row, "mlo", json_object_new_string("0"));' in cbody
+      and cbody.count("json_object_object_del(") == 1 and 'json_object_object_del(row, "mlo_links");' in cbody
+      and "json_object_array_add" not in cbody and "json_object_new_object" not in cbody)
+check("rdev_mlo_off_clear: a row that says \"0\" (or has no field) is not rewritten; non-object values are skipped",
+      'if (cur && strcmp(cur, "0"))\n' in cbody and "if (!row || !json_object_is_type(row, json_type_object))\n\t\t\t\tcontinue;" in cbody)
+check("rdev_mlo_off_clear: no collect, no command, no file, no nvram of its own",
+      cbody != "" and not re.search(r"\b(rdev_snapshot|rdev_collect|rdev_scan_\w+|popen|system|fopen|eval|_eval|doSystem|nvram_\w+)\s*\(", cbody))
+try:
+    page = rd("www", "Reaper_AiMesh.asp")
+except OSError:
+    page = ""
+check("AiMesh page: a client reads MLO only while the router's MLO switch is on (the live value)",
+      page.count("if (sup('mlo')) c.mlo = t.mlo === '1' && LIVE.mld_enable === '1';") == 1
+      and "c.mlo = t.mlo === '1';" not in page
+      and "mld_enable: <% nvram_get_js(\"mld_enable\"); %>" in page and "'nvram_get(mld_enable)'" in page)
 
 # ---------------------------------------------------------------- rdev_mark_mlo: cached sources only
 MARK = fn("static void rdev_mark_mlo(struct json_object *clients)")
@@ -288,6 +328,49 @@ int main(int argc, char **argv)
 	  if (n != 512) { printf("cost fixture: %d of 512 rows marked\n", n); bad++; }
 	  printf("COST %.1f us per hook call (host x86; 256 table devices + 256 cfg_mnt links, 512 rows)\n", us);
 	  json_object_put(big); json_object_put(g_cache); g_cache = NULL; }
+	/* 11. REAPER-MLO-OFFLABEL. MLO off: a "1" from networkmap and its mlo_links go, nothing else changes */
+	{ json_object *c2 = json_tokener_parse("{\"00:00:5E:00:53:01\":{\"sdn_idx\":\"0\",\"mlo\":\"1\",\"mlo_links\":{\"6G\":{\"mac\":\"06:00:5E:00:53:44\"}},\"isWL\":\"4\"},"
+	      "\"00:00:5E:00:53:02\":{\"mlo\":\"0\",\"isWL\":\"2\"},\"00:00:5E:00:53:05\":{\"name\":\"no field\"},"
+	      "\"00:00:5E:00:53:06\":{\"mlo\":\"2\",\"isWL\":\"4\"},\"maclist\":[\"00:00:5E:00:53:01\"],\"ClientAPILevel\":\"2\"}");
+	  json_object *o2 = NULL;
+	  char w[2048], r2[256], r5[256];
+	  if (!c2) { puts("clear fixture parse"); return 2; }
+	  /* MLO on: byte-identical */
+	  g_mlo_on = 1; snprintf(w, sizeof(w), "%s", json_object_to_json_string(c2)); rdev_mlo_off_clear(c2);
+	  if (strcmp(w, json_object_to_json_string(c2))) { puts("clear: MLO on changed the reply"); bad++; }
+	  r = NULL; json_object_object_get_ex(c2, "00:00:5E:00:53:02", &r); snprintf(r2, sizeof(r2), "%s", json_object_to_json_string(r));
+	  r = NULL; json_object_object_get_ex(c2, "00:00:5E:00:53:05", &r); snprintf(r5, sizeof(r5), "%s", json_object_to_json_string(r));
+	  /* MLO off */
+	  g_mlo_on = 0; rdev_mlo_off_clear(c2);
+	  r = NULL; json_object_object_get_ex(c2, "00:00:5E:00:53:01", &r);
+	  if (strcmp(json_object_to_json_string(r), "{ \"sdn_idx\": \"0\", \"mlo\": \"0\", \"isWL\": \"4\" }"))
+		{ printf("clear: row 01 is %s\n", json_object_to_json_string(r)); bad++; }
+	  r = NULL; json_object_object_get_ex(c2, "00:00:5E:00:53:02", &r);
+	  if (strcmp(r2, json_object_to_json_string(r))) { puts("clear: a row that said 0 was rewritten"); bad++; }
+	  r = NULL; json_object_object_get_ex(c2, "00:00:5E:00:53:05", &r);
+	  if (strcmp(r5, json_object_to_json_string(r)) || json_object_object_get_ex(r, "mlo", &o2)) { puts("clear: a row without the field was touched"); bad++; }
+	  if (strcmp(mlo_of(c2, "00:00:5E:00:53:06"), "0")) { puts("clear: a value other than 0 or 1 stayed"); bad++; }
+	  if (json_object_object_length(c2) != 6) { puts("clear: a row was added or removed"); bad++; }
+	  r = NULL; json_object_object_get_ex(c2, "maclist", &r);
+	  if (!r || !json_object_is_type(r, json_type_array) || json_object_array_length(r) != 1) { puts("clear: maclist touched"); bad++; }
+	  snprintf(w, sizeof(w), "%s", json_object_to_json_string(c2)); rdev_mlo_off_clear(c2);
+	  if (strcmp(w, json_object_to_json_string(c2))) { puts("clear: second pass changed the reply"); bad++; }
+	  rdev_mlo_off_clear(NULL);
+	  json_object_put(c2);
+	  /* a list that is not an object is left alone */
+	  c2 = json_tokener_parse("[{\"mlo\":\"1\"}]"); rdev_mlo_off_clear(c2);
+	  if (strcmp(json_object_to_json_string(c2), "[ { \"mlo\": \"1\" } ]")) { puts("clear: a non-object list was edited"); bad++; }
+	  json_object_put(c2);
+	  /* the hook's order with MLO off: the mark does nothing, the clear lowers networkmap's 1 (row 03) */
+	  c2 = json_tokener_parse(NM); table(); g_cache = json_tokener_parse(CFG); g_mlo_on = 0;
+	  rdev_mark_mlo(c2); rdev_mlo_off_clear(c2); marks(c2, got);
+	  if (strcmp(got, "00000-000000")) { printf("hook order, MLO off: %s want 00000-000000\n", got); bad++; }
+	  json_object_put(c2);
+	  /* and with MLO on the clear leaves every mark alone */
+	  c2 = json_tokener_parse(NM); table(); g_mlo_on = 1;
+	  rdev_mark_mlo(c2); rdev_mlo_off_clear(c2); marks(c2, got);
+	  if (strcmp(got, "101111100000")) { printf("hook order, MLO on: %s want 101111100000\n", got); bad++; }
+	  json_object_put(c2); json_object_put(g_cache); g_cache = NULL; }
 	return bad ? 1 : 0;
 }
 '''
@@ -307,7 +390,9 @@ int main(int argc, char **argv)
             errs = [l for l in lines if not l.startswith(("OUT ", "IN  ", "COST "))]
             check("fixture: table + cfg_mnt fold + any-case MACs marked; non-MLO, node, global and self links, junk "
                   "left; an existing 1 kept; replace in place, insert appended; no row added; second pass idempotent; "
-                  "MLO off / no sources byte-identical; stale or MLO-off table ignored; 17-char MACs only; bounded",
+                  "MLO off / no sources byte-identical; stale or MLO-off table ignored; 17-char MACs only; bounded; "
+                  "the clear: MLO on byte-identical, MLO off lowers a 1 and drops mlo_links, a 0 row and a row without "
+                  "the field untouched, no row added, idempotent, the hook order in both states",
                   p.returncode == 0 and not errs, errs or p.stderr[:400])
             out = [l[4:] for l in lines if l.startswith("OUT ")]
             inp = [l[4:] for l in lines if l.startswith("IN  ")]
@@ -331,5 +416,6 @@ if fails:
     print("\nFAILED %d:" % len(fails))
     for f in fails: print("  - " + f)
     sys.exit(1)
-print("PASS: the AiMesh tab gets the MLO flag Reaper knows, in router and AP mode, from cached sources only")
+print("PASS: the AiMesh tab gets the MLO flag Reaper knows, in router and AP mode, from cached sources only; "
+      "with MLO off no client reads MLO")
 sys.exit(0)

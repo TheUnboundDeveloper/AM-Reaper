@@ -1,10 +1,10 @@
 # "Reaper" — Release Notes
 
-> **Doc status:** current as of **v3.8.9** · 2026-12-02 <!--@stamp-->
+> **Doc status:** current as of **v3.9.0** · 2026-12-05 <!--@stamp-->
 
 | | |
 |---|---|
-| **Current rung** | **v3.8.9** <!--@treever--> — `3006.102.8_Reaper_v3.8.9`. **Fixes from the 2026-11-30 security review: guest networks no longer exempt AiMesh node MAC addresses, the Reaper firewall layers stay in force during a firewall restart, idle connections cannot fill the web server, a backup restore asks for the admin password, and MAC-object rules cover IPv6; nine CVE backports (kernel, netatalk, FFmpeg, lldpd); Wireless Settings puncturing locks fixed, and the Wireless Log shows dropped frames and the devices on each AiMesh node.** Everything in v3.8.8 is included. See [`CHANGELOG.md`](CHANGELOG.md#v389--security-review-fixes-guest-isolation-without-the-aimesh-exception-no-firewall-gap-on-restart-nine-cve-backports). |
+| **Current rung** | **v3.9.0** <!--@treever--> — `3006.102.8_Reaper_v3.9.0`. **With the WPS switch off, hostapd gives the router's WPS PIN to no outside registrar on any network, the AiMesh onboarding network included; with the MLO switch off, no device reads MLO in the AiMesh tab's client list.** Everything in v3.8.9 is included. See [`CHANGELOG.md`](CHANGELOG.md#v390--wps-off-the-routers-pin-is-accepted-on-no-network-mlo-off-no-device-reads-mlo-on-the-aimesh-tab). |
 | **Newest published** | **v3.1.0** <!--@pubver--> (2026-09-08 <!--@pubdate-->), on all five main models, both variants each — the newest **release** image, and what "current version" means in [`../README.md`](../README.md). It is the manifest the router's own update check reads ([`releases/latest.json`](../releases/latest.json)). Newer rungs also appear on the Releases page as **pre-releases**, marked `_BETA` in the filename and on the router's dashboard; the router's own update check offers those only when its beta channel is switched on. |
 | **Base** | Asuswrt-Merlin 3006.102.8 (upstream Asuswrt-Merlin/asuswrt-merlin.ng) |
 | **Models** | ASUS **RT-BE96U** (primary) + **RT-BE86U**, **RT-BE88U**, **GT-BE98**, **GT-BE98 Pro** siblings (WiFi 7, Broadcom BCM4916), from v3.1.4 the **GT-BE19000** from v3.3.2 the **ZenWiFi BQ16** (BE25000, quad-band) and from v3.3.4 the **ZenWiFi BQ16 Pro** (BE30000, quad-band), all of which build and pass verification and publish as prereleases. |

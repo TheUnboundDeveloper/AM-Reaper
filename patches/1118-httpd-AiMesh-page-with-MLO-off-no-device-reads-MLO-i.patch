@@ -1,0 +1,109 @@
+From db74adc4a3751809a65a7cb2f148972942e70d9f Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 5 Dec 2026 11:12:36 -0500
+Subject: [PATCH] httpd, AiMesh page: with MLO off no device reads MLO in the
+ client list
+
+Field report (GT-BE19000, v3.8.9 test build): 6 GHz devices were
+labelled MLO on the AiMesh tab although the MLO switch was off.
+
+The tab takes "mlo" from the get_clientlist reply. That value comes
+from networkmap's client list, and it can be 1 for a Wi-Fi 7 client
+while MLO is off: such a client still associates under a per-link
+address, and AiMesh's client list maps that address to its device all
+the same. REAPER-AIMESH-MLO (v3.8.3) only ever raised the value and
+returned early with MLO off; nothing lowered it, and on the page the
+MLO tag takes the place of the band.
+
+REAPER-MLO-OFFLABEL:
+- httpd/web.c: rdev_mlo_off_clear(), called last in ej_get_clientlist
+  (after the Access Point mode merge and the mark, before maclist, the
+  reply and the cache file). With rdev_mlo_active() 0 a row's "mlo"
+  other than "0" becomes "0" and its "mlo_links" is removed. With MLO
+  on it returns first and the reply is unchanged. No row is added or
+  removed.
+- www/Reaper_AiMesh.asp ingestClients(): a client is MLO only while
+  the page's live mld_enable is 1 as well.
+
+The Devices page and the Gatekeeper list were not affected: their
+data already requires the MLO switch.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/httpd/web.c           | 32 ++++++++++++++++++++++++
+ release/src/router/www/Reaper_AiMesh.asp |  2 +-
+ 2 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/release/src/router/httpd/web.c b/release/src/router/httpd/web.c
+index 2ed585a8b8..8a69871630 100644
+--- a/release/src/router/httpd/web.c
++++ b/release/src/router/httpd/web.c
+@@ -655,6 +655,7 @@ static int get_client_detail_info(struct json_object *clients, struct json_objec
+ static int rdev_nonrouting(void);
+ static void rdev_merge_clientlist(struct json_object *clients, struct json_object *macArray);
+ static void rdev_mark_mlo(struct json_object *clients);	/* REAPER-AIMESH-MLO: defined with the rdev code */
++static void rdev_mlo_off_clear(struct json_object *clients);	/* REAPER-MLO-OFFLABEL: defined after it */
+ static int get_custom_clientlist_info(struct json_object *json_object_ptr);
+ static int get_client_name(char *ipaddr, char *name, size_t name_len);
+ #define CLIENTAPILEVEL "7"
+@@ -10517,6 +10518,8 @@ static int ej_get_clientlist(int eid, webs_t wp, int argc, char_t **argv)
+ 	 * rows of devices Reaper's own scan knows are MLO - the AiMesh tab and the stock client lists read it from
+ 	 * here and networkmap leaves it 0 for them. Cached sources only (see rdev_mark_mlo). */
+ 	rdev_mark_mlo(clients);
++	/* reaper 2026-12-05 REAPER-MLO-OFFLABEL: with MLO off no row says MLO, whatever networkmap's list holds */
++	rdev_mlo_off_clear(clients);
+ 	json_object_object_add(clients, "maclist", macArray);
+ 	json_object_object_add(clients, "ClientAPILevel", json_object_new_string(CLIENTAPILEVEL));
+ 	websWrite(wp, "%s", json_object_to_json_string(clients));
+@@ -32447,6 +32450,35 @@ static void rdev_mark_mlo(struct json_object *clients)
+ 	rmlo_mark_rows(clients, &s);
+ }
+ 
++/* reaper 2026-12-05 REAPER-MLO-OFFLABEL (GT-BE19000 field report: "6 GHz devices are displayed as MLO" with the
++ * MLO switch off). networkmap's client list can carry "mlo" 1 for a Wi-Fi 7 client while MLO is off: such a
++ * client still associates under a per-link address, and AiMesh's client list maps that address to its device all
++ * the same (the fold note in rdev_scan_wl). The AiMesh tab then read "MLO" where the band belongs. With MLO off
++ * no device is an MLO device, and the hook's reply says so: a row's "mlo" other than "0" becomes "0" and its
++ * "mlo_links" goes. Called last, after AP mode's merge and the mark. MLO on = returns before anything, the reply
++ * is unchanged. Rows are edited in place; no row is added or removed; values that are not row objects are
++ * skipped. Cost with MLO off: the nvram reads of rdev_mlo_active and two key lookups per row. */
++static void rdev_mlo_off_clear(struct json_object *clients)
++{
++	if (!clients || rdev_mlo_active() || !json_object_is_type(clients, json_type_object))
++		return;
++	{
++		json_object_object_foreach(clients, key, row) {
++			struct json_object *o = NULL;
++			const char *cur;
++
++			(void)key;
++			if (!row || !json_object_is_type(row, json_type_object))
++				continue;
++			cur = (json_object_object_get_ex(row, "mlo", &o) && o) ? json_object_get_string(o) : NULL;
++			if (cur && strcmp(cur, "0"))
++				json_object_object_add(row, "mlo", json_object_new_string("0"));
++			if (json_object_object_get_ex(row, "mlo_links", &o))
++				json_object_object_del(row, "mlo_links");
++		}
++	}
++}
++
+ extern int reaper_overlay_is(const char *name);	/* reaper_inject.c (REAPER-RESV-EXT 2026-11-30) */
+ static void do_reaper_dev_cgi(char *url, FILE *stream)
+ {
+diff --git a/release/src/router/www/Reaper_AiMesh.asp b/release/src/router/www/Reaper_AiMesh.asp
+index 0ff1be69f4..248cb8c50f 100644
+--- a/release/src/router/www/Reaper_AiMesh.asp
++++ b/release/src/router/www/Reaper_AiMesh.asp
+@@ -837,7 +837,7 @@ function ingestClients(live, hist){
+     if (t.amesh_isRe !== undefined){ c.isRe = t.amesh_isRe === '1'; if (c.isRe) c.online = false; }   /* a mesh member is not a client */
+     if (t.amesh_isReClient !== undefined && t.amesh_papMac !== undefined) c.pap = t.amesh_papMac === '' ? self : t.amesh_papMac;
+     if (BINDABLE) c.bind = t.amesh_bind_mac === undefined ? '' : String(t.amesh_bind_mac);
+-    if (sup('mlo')) c.mlo = t.mlo === '1';
++    if (sup('mlo')) c.mlo = t.mlo === '1' && LIVE.mld_enable === '1';   /* REAPER-MLO-OFFLABEL: with the MLO switch off no client is an MLO device */
+   }
+   if (hist && Array.isArray(hist.maclist)) for (i = 0; i < hist.maclist.length && added <= 100; i++){
+     t = hist[hist.maclist[i]];
+-- 
+2.25.1
+

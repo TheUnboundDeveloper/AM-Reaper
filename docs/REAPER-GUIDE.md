@@ -1,8 +1,8 @@
 # Reaper — the owner's guide
 
-> **Doc status:** current as of **v3.8.9** · 2026-12-02 <!--@stamp-->
+> **Doc status:** current as of **v3.9.0** · 2026-12-05 <!--@stamp-->
 
-**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v3.8.9 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
+**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v3.9.0 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
 
 Reaper is based on **Asuswrt-Merlin by Eric "Merlin" Sauvageau**. Every line of Reaper is a patch on top of that work; the base firmware, most of its features, and most of what is good about the result are his. Reaper is an independent fork. Neither ASUS nor the Asuswrt-Merlin project has reviewed, approved or endorsed it, and neither should be contacted about it (see [Where to report issues](#214-where-to-report-issues)).
 
@@ -4971,6 +4971,11 @@ again afterwards. Stock feature, Reaper page.
 WPA2-Personal and WPA2/WPA3-Personal work. **Reset** changes the network name and password on that band: every device
 must be joined again.
 
+**The AP PIN and the WPS switch.** The router's own PIN (**AP PIN Code**) is accepted from another device only while
+**Enable WPS** is on. With WPS off no network of the router answers it. That includes the AiMesh onboarding network,
+a 2.4 GHz network with a random name that the router keeps for adding nodes: it still answers the push-button
+exchange a node search starts, and nothing else.
+
 #### 4.25.3 WDS
 
 **What it is.** WDS (Wireless Distribution System) links this router's radio directly to other access points, bridging
@@ -6180,7 +6185,9 @@ roaming block list (4.25) and **Keep devices that a node claims** (4.27.10).
 From the image after v3.8.2 a device connected with MLO shows the MLO icon on the AiMesh tab, and *MLO* as its band
 in the client list, whenever Reaper's own device scan knows it is MLO: on the main router and in Access Point mode,
 for devices on the router and on a node (the stock list the page reads left out devices that join with a private
-address per band). The mark only adds MLO, never removes it, and follows the MLO switch (4.25.7). In a node's MLO
+address per band). The mark only adds MLO, and only while the MLO switch (4.25.7) is on. With the switch off no
+device reads MLO on this tab, from the image after v3.8.9: the stock list could still flag a Wi-Fi 7 device as MLO
+then, and the tab showed *MLO* where the device's band belongs. In a node's MLO
 backhaul details each band's signal row is named 2.4 GHz, 5 GHz (5 GHz-1 / 5 GHz-2) or 6 GHz, as in the rest of the
 interface.
 

@@ -1,6 +1,6 @@
 # RT-BE Series "Reaper" — Changelog
 
-> **Doc status:** current as of **v3.9.0** · 2026-12-05 <!--@stamp-->
+> **Doc status:** current as of **v4.0.0** · 2026-12-05 <!--@stamp-->
 
 High-level history of the Reaper build. One entry per version, big changes only —
 the exhaustive security detail is in [`REAPER-FIXES.md`](REAPER-FIXES.md) and the
@@ -48,6 +48,30 @@ node, not only on the primary router.
 > design; compare `--exported` instead.
 
 ---
+
+## v4.0.0 — one source tree for all eight models; `Dev-Uni` is the beta branch, `Uni-Main` the stable branch
+
+Everything in v3.9.0 is included. This version changes how the firmware is built and published; the one change to
+what a router does is for the BQ16 and BQ16 Pro (below).
+
+- **One tree.** The RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro, GT-BE98, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro
+  are built from the same source, on Asuswrt-Merlin 3006.102.10. Up to v3.9.0 the GT-BE98, GT-BE19000, BQ16 and
+  BQ16 Pro were built from a separate 3006.102.8 source; their image names now read `_3006_102.10_`. Each of the four
+  keeps the closed vendor parts of its own ASUS GPL release.
+- **GT-BE98, GT-BE19000, BQ16, BQ16 Pro: going back.** The v3.9.0 images of the earlier source stay published. To go
+  back, flash the v3.9.0 beta (or the v3.8.3 release) for your model from the Releases page. Restore a settings
+  backup on the kind of image it was made on: restoring a v4.0.0 backup onto v3.9.0 or older is not verified.
+- **BQ16, BQ16 Pro: two closed parts built for pre-link again.** The test builds of this tree gave both models the
+  RT-BE96U's copy of the Ethernet onboarding part and of the `nvram` tool, which are built without the ZenWiFi
+  pre-link feature these two models use. They now carry their own copies, from their ASUS GPL 102_39442 release. The
+  v3.9.0 beta of these models was not affected.
+- **Two branches, two channels.** `Dev-Uni` carries development and publishes the betas; `Uni-Main` publishes the
+  stable releases. `Dev`, `Dev-102.8` and `main-102.8` are kept read-only as they were at v3.9.0. The update manifest
+  stays where every router reads it, so the update check of a router on an earlier version works unchanged.
+- **Test (alpha) builds end.** An image stamped `_ALPHA` was a test build of this tree and does not look for
+  updates: install v4.0.0 on it by hand once, from the Releases page. From v4.0.0 the update check, the Beta Channel
+  switch and the release notes work as on any other image, and the test-build notice is gone from the Firmware page.
+- **Help links** on every page open the guide of the stable branch.
 
 ## v3.9.0 — WPS off: the router's PIN is accepted on no network; MLO off: no device reads MLO on the AiMesh tab
 

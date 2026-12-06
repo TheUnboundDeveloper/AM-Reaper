@@ -24,9 +24,10 @@ GPL-covered portions of any Reaper build is, deterministically:
    - Repository: <https://github.com/Asuswrt-Merlin/asuswrt-merlin.ng>
    - Commit: **`ca72a61f8bc`** (Asuswrt-Merlin 3006.102.10, ASUS GPL 102_40585; untagged upstream)
    - Up to v3.5.0 the base was tag `3006.102.8-beta2`, commit `a7ebfa133a`
-   - From v3.6.0 the GT-BE98, GT-BE19000, ZenWiFi BQ16 and BQ16 Pro build from the `Dev-102.8`
-     branch on that older base (commit `a7ebfa133a`); that branch's copy of this file, patch series
-     and overlays are their corresponding source.
+   - From v3.6.0 to v3.9.0 the GT-BE98, GT-BE19000, ZenWiFi BQ16 and BQ16 Pro were built from the
+     `Dev-102.8` branch on that older base (commit `a7ebfa133a`). For those versions the per-model
+     release tag holds that branch's copy of this file, patch series and overlays: their
+     corresponding source. From v4.0.0 they are built from the tree described here.
    - (Equivalently, ASUS's own GPL source tarball for the applicable RT-BE
      model — RT-BE96U / RT-BE86U / RT-BE88U / GT-BE98 / GT-BE98 Pro / GT-BE19000 /
      ZenWiFi BQ16 / ZenWiFi BQ16 Pro — from
@@ -59,7 +60,7 @@ clean-room build ([`../build-scripts/ci/container_build.sh`](../build-scripts/ci
   reference them (11 to 25 files). Reaper-authored source, in `git format-patch`
   form like the series.
 - **`<MODEL>-platform.tar.gz`** — GT-BE98, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16
-  Pro, on the branches that build them (`Dev-102.8`, `Dev-Uni`). The model's platform tree (`router-sysdep.<model>` and the model's files
+  Pro. The model's platform tree (`router-sysdep.<model>` and the model's files
   under `release/src/router`), which the pinned base does not carry because these
   models come from different ASUS GPL releases. It holds GPL source and the vendor's
   prebuilt components, as ASUS published them in that model's GPL release. The

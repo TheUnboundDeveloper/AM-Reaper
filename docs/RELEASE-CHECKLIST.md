@@ -12,8 +12,8 @@ order. Replace `vX.Y.Z` throughout with the version you are cutting.
 source, so it can only happen locally. Everything from phase 8 needs only the
 published inputs (`patches/` + `overlays/`), which is why CI can do it. The
 sibling port sits firmly in the first group — it needs canon *and* its line's
-sibling branches at once, and neither is on GitHub. The two lines (3006.102.10 on
-`Dev`, 3006.102.8 on `Dev-102.8`) each run this list for the same version.
+sibling branches at once, and neither is on GitHub. From v4.0.0 there is one line
+(branch `Dev-Uni`, all eight models); it runs this list once per version.
 
 ---
 
@@ -135,14 +135,13 @@ git -C /home/reaper/asuswrt-be96u push hub \
 
 ## Phase 7 — Push the lean repo
 
-Choose one:
-
-- [ ] **Via PR into `main`** (`main-102.8` for the 3006.102.8 line; recommended for any rung touching `patches/`) —
-      this is the only way `patch-apply-check` and `verify-provenance` run.
-- [ ] **Straight to `main`** — faster, but runs **only `repo-hygiene`**. Both
-      other checks are pull-request gated on `patches/**` and
-      `provenance/manifest.json`. Pushing a rung directly silently skips them;
-      dispatch them manually if you go this route.
+- [ ] **Push `Dev-Uni`** (the beta line) — runs **only `repo-hygiene`**. The two
+      series checks, `patch-apply-check` and `verify-provenance`, are pull-request gated
+      on `patches/**` and `provenance/manifest.json`: dispatch them by hand for a
+      rung touching `patches/`.
+- [ ] **For a stable release: a PR from `Dev-Uni` into `Uni-Main`** — this is where
+      both series checks run by themselves. Nothing is pushed to `main`; it holds the
+      update manifest, which the manifest job writes.
 
 - [ ] The push is green
 
@@ -159,13 +158,13 @@ Choose one:
       deliberately; the pin is where the version lives.
 - [ ] `publish` = **unchecked** for this first run
 
-Publishing needs **two** gates: the branch must be `main` **or** `Dev` (`main-102.8` **or**
-`Dev-102.8` on the 3006.102.8 line), **and** `publish` must be ticked. So a dispatch with the box clear builds and verifies
+Publishing needs **two** gates: the branch must be `Dev-Uni` **or** `Uni-Main`,
+**and** `publish` must be ticked. So a dispatch with the box clear builds and verifies
 without shipping anything.
 
 **The branch also chooses the channel, and the channel is in the filename.**
-`Dev` and `Dev-102.8` builds are stamped `_BETA` (`..._Reaper_v3.1.2_BETA_nand_squashfs.pkgtb`)
-and published as a pre-release; `main` and `main-102.8` builds carry no marker. Nothing to tick —
+`Dev-Uni` builds are stamped `_BETA` (`..._Reaper_v4.0.0_BETA_nand_squashfs.pkgtb`)
+and published as a pre-release; `Uni-Main` builds carry no marker. Nothing to tick —
 it follows the branch. `release.yml` refuses to publish an image whose name
 disagrees with its tag's channel, so a mislabelled asset cannot reach users.
 
@@ -196,21 +195,24 @@ Watch for:
 
 ## Phase 10 — Publish
 
-- [ ] Re-dispatch `public-build.yml` from `main` (`main-102.8`) with **`publish` ticked**
+- [ ] Re-dispatch `public-build.yml` from `Dev-Uni` (beta) or `Uni-Main` (stable) with **`publish` ticked**.
+      To see the update manifest before it is written, choose `manifest` = `preview`, read the
+      difference in the run summary, then dispatch again with `manifest` = `write-only`
 
   *or*, to ship a build you already have green without rebuilding:
 
-- [ ] Dispatch `release.yml` with **Use workflow from = `main`**, the tag as an
+- [ ] Dispatch `release.yml` with **Use workflow from = the release's branch**, the tag as an
       input, and the green build's **`run_id`** (artifacts are kept 30 days)
 
 > **Trap:** a manual `release.yml` dispatch does **not** trigger
 > `refresh_manifest`. The Release exists, but routers keep seeing the old version
-> on their update check until you run `build-scripts/refresh_manifest.py`. This
+> on their update check until you dispatch `public-build.yml` with `publish` ticked and
+> `manifest` = `write-only`, or run `build-scripts/refresh_manifest.py`. This
 > shipped v2.3.2 while the manifest still advertised v2.3.1.
 
 > **Trap:** GitHub's *re-run* buttons replay the workflow file from the run's
 > original commit, so a workflow fix will not apply. Use a fresh
-> `workflow_dispatch` from `main`.
+> `workflow_dispatch` from the branch that carries the fix.
 
 ---
 

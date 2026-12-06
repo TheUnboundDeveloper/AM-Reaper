@@ -1,6 +1,6 @@
 # RT-BE Series "Reaper" — Backlog
 
-> **Doc status:** current as of **v3.9.0** · 2026-12-05 <!--@stamp-->
+> **Doc status:** current as of **v4.0.0** · 2026-12-05 <!--@stamp-->
 
 What is left to do, one line per item, grouped by area. Status where known: **[owed]** (must be done), **[blocked]** (external cause), **[shelved]** / **[deferred]** (deliberately set aside),
 **[watch]** (not a defect today; a guard to keep), **[needs data]** (waiting on a capture or report).
@@ -54,7 +54,7 @@ internal quality, or deferred by decision.
 - **[P2] BQ16: the Devices page reportedly does not show MLO devices properly** **[details needed]** ↳ notes: `bq16-devices-mlo-display.md`
 - **[P2] Dashboard: clients shown on bands that do not match the Wireless Log (System Log)** **[reported; not started]** ↳ notes: `dashboard-band-vs-wireless-log.md`
 - **[P2] Aqara G410 doorbell: control works but no video in the Aqara app or Apple Home (Bastion off)** **[reported; data asked]** ↳ notes: `aqara-g410-doorbell-no-video.md`
-- **[P2] Alpha line: check the rest of the closed-object swap list for pairs that must cross together (the conn_diag case)** **[BQ16, BQ16 Pro checked; GT-BE19000, GT-BE98 left]** ↳ notes: `conn-diag-crash-bq16-alpha.md`
+- **[P3] Update check: the offered version carries base `3006_102_8` on every model (the base is 3006.102.10)** **[not started]** ↳ notes: `beta-only-pipeline-plan-2026-12-05.md`
 
 ---
 

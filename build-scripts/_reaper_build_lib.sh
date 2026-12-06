@@ -385,10 +385,10 @@ reaper_build() {
   # this build is a RELEASE. Everything else is a pre-release.
   #
   # THE DEFAULT IS BETA, DELIBERATELY (owner, 2026-09-10). Under the release
-  # flow an image only becomes stable once Dev is PR-merged to main, so every
-  # local and every Dev build genuinely IS a pre-release - beta is the honest
+  # flow an image only becomes stable once Dev-Uni is PR-merged to Uni-Main, so every
+  # local and every Dev-Uni build genuinely IS a pre-release - beta is the honest
   # default, not merely the safe one. It is also the only arrangement where
-  # forgetting the word cannot hurt: forget it on a Dev build and the image is
+  # forgetting the word cannot hurt: forget it on a Dev-Uni build and the image is
   # still labelled correctly; forget it on a PROD cut and you get a BETA name
   # you will notice immediately. An opt-IN marker fails the other way round,
   # silently, which is the same shape of defect as the old "[skip exists]".
@@ -398,7 +398,6 @@ reaper_build() {
       ship)                    DO_SHIP=ship ;;
       stable|-stable|--stable) REAPER_BETA=0 ;;
       beta|-beta|--beta)       REAPER_BETA=1 ;;
-      alpha|-alpha|--alpha)    REAPER_CHANNEL=alpha ;;
     esac
   done
   cd "$R" || return 9
@@ -415,7 +414,7 @@ reaper_build() {
   [ -z "$VER" ] && { echo "ABORT: could not read Reaper_vX.Y from release/src-rt/version.conf"; return 7; }
 
   # --- CHANNEL MARKER (owner, 2026-09-10: "a Beta should show in the file name,
-  # GUI etc." / "normies are finding it difficult to tell Dev and main apart")
+  # GUI etc." / "normies are finding it difficult to tell beta and stable apart")
   # -------------------------------------------------------------------------
   # A pre-release SAYS it is one in the only two places anyone actually reads:
   # the .pkgtb filename and the firmware version string the GUI renders. Both
@@ -435,12 +434,8 @@ reaper_build() {
   # and every update comparison would start reading 0.0.0. The update
   # MANIFEST's own beta channel keeps its "-beta" spelling: that is a different
   # field (a manifest line key), not this version string.
-  # 2026-11-14: ALPHA = a test build of the unified tree (lean branch Dev-Uni; `alpha` on the command line or
-  # REAPER_CHANNEL=alpha). Same rules as _BETA for the spelling; the firmware looks for no update under this mark.
-  if [ "${REAPER_CHANNEL:-}" = "alpha" ]; then
-    VER="${VER}_ALPHA"
-    echo "== CHANNEL: ALPHA (test build) -- images and the GUI will read $VER =="
-  elif [ "${REAPER_BETA:-1}" = "0" ]; then
+  # Two channels only since v4.0.0: beta (the development line, Dev-Uni) and stable (Uni-Main).
+  if [ "${REAPER_BETA:-1}" = "0" ]; then
     echo "== CHANNEL: STABLE (release) -- images and the GUI will read $VER =="
   else
     VER="${VER}_BETA"
@@ -496,7 +491,7 @@ reaper_build() {
   for v in $VARIANTS; do
     tag=""; [ "$v" = "noMCP" ] && tag="_noMCP"
     [ "$v" = "noMCP" ] && sed -i 's/^RTCONFIG_REAPER_MCP=y$/# RTCONFIG_REAPER_MCP is not set/' release/src/router/config_base
-    # Stamp EXTENDNO for THIS variant: <version>[_BETA|_ALPHA][_noMCP].
+    # Stamp EXTENDNO for THIS variant: <version>[_BETA][_noMCP].
     # Unconditional now, where it used to fire only for noMCP: with a beta
     # suffix the committed value no longer equals $VER, and version.conf is
     # git-checkout'd back between variants, so a stamp applied once would be

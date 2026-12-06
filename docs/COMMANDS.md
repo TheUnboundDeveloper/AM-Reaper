@@ -122,9 +122,8 @@ version, the provenance and the CI, and unpicking one is real work. To test:
 - **in the clean room** — dispatch **Actions → Build firmware from source** with
   `publish` **unticked**. Builds every model × variant you ask for from the
   published series, uploads artifacts, publishes nothing. Publishing needs *two*
-  gates: the branch must be a stable or development branch (`main` or `Dev`; `main-102.8` or
-  `Dev-102.8` on the 3006.102.8 line) **and** `publish` must be ticked (a development branch
-  publishes pre-releases for the beta channel).
+  gates: the branch must be `Uni-Main` (stable) or `Dev-Uni` (development) **and** `publish`
+  must be ticked (`Dev-Uni` publishes pre-releases for the beta channel).
 
 ---
 

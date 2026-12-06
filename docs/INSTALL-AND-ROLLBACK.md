@@ -16,7 +16,8 @@ Reaper ships two build variants. A recovery loader image is produced by every bu
 | File | What it is |
 |------|-----------|
 | `RT-BE96U_3006_<series>_<EXTENDNO>_nand_squashfs.pkgtb` (`<series>`: `102.10` from v3.6.0; `102.8` on the GT‑BE98, GT‑BE19000, BQ16 and BQ16 Pro) | The **AI Advisor** firmware (includes the optional MCP server). |
-| — with `_BETA` in `<EXTENDNO>` | A **pre-release** from the `Dev` or `Dev-102.8` branch. Same install steps; less testing behind it. The router reports the same string on the dashboard and the About page, so you can always check which channel the firmware you are running came from. A release carries no marker. |
+| — with `_BETA` in `<EXTENDNO>` | A **pre-release** (beta) from the development branch `Dev-Uni` (`Dev` or `Dev-102.8` up to v3.9.0). Same install steps; less testing behind it. The router reports the same string on the dashboard and the About page, so you can always check which channel the firmware you are running came from. A release carries no marker. |
+| — with `_ALPHA` in `<EXTENDNO>` | A **test build** of v3.9.0 or older, from the time the one-tree build was being proven. It does not look for updates: install v4.0.0 or later on it by hand once, from the Releases page. No image is stamped `_ALPHA` from v4.0.0. |
 | `RT-BE96U_..._noMCP_...pkgtb` | The **Standard** firmware: the same image **without** the AI Advisor / MCP server compiled in (choose this if you don’t want the MCP feature present at all). |
 | `..._loader.pkgtb` | **Recovery loader only** — used in Rescue Mode, *not* a normal firmware. Don’t flash this from the Web UI as your firmware. |
 

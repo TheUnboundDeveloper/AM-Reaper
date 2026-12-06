@@ -1,6 +1,6 @@
 # Building the firmware yourself, in GitHub Actions
 
-> **Doc status:** current as of **v3.9.0** · 2026-12-05 <!--@stamp-->
+> **Doc status:** current as of **v4.0.0** · 2026-12-05 <!--@stamp-->
 
 `.github/workflows/public-build.yml` builds a Reaper firmware image from source
 in a clean room, from public inputs only. You can run it in your own fork — you
@@ -56,13 +56,13 @@ not part of a normal upgrade and is not distributed.
 
 ### Which channel an image came from is in its filename
 
-A run on `Dev` or `Dev-102.8` is the **beta** channel and a run on `main` or `main-102.8` is **stable**. Since
+A run on `Dev-Uni` is the **beta** channel and a run on `Uni-Main` is **stable**. Since
 2026-09-10 that is stamped into the image itself rather than living only in the
 tag and the release title:
 
 ```
-Dev   ->  RT-BE96U_3006_102.10_Reaper_v3.6.5_BETA_nand_squashfs.pkgtb
-main  ->  RT-BE96U_3006_102.10_Reaper_v3.6.5_nand_squashfs.pkgtb
+Dev-Uni   ->  RT-BE96U_3006_102.10_Reaper_v4.0.0_BETA_nand_squashfs.pkgtb
+Uni-Main  ->  RT-BE96U_3006_102.10_Reaper_v4.0.0_nand_squashfs.pkgtb
 ```
 
 The marker goes into `EXTENDNO`, which is the one string the filename, the
@@ -77,30 +77,38 @@ does the stamping, the same code path a local build uses, so CI and a local
 build produce identically named images by construction. `release.yml` refuses
 to publish assets whose names contradict the channel its tag publishes on.
 
-### The `Dev-Uni` branch: the ALPHA test channel
+### One pipeline: `Dev-Uni` (beta) and `Uni-Main` (stable)
 
-`Dev-Uni` builds all eight models from the one 3006.102.10 tree and is the
-**alpha** channel: test builds for people who agreed to run them.
+From v4.0.0 all eight models are built from the one 3006.102.10 tree, on two branches:
 
-```
-Dev-Uni  ->  GT-BE98_3006_102.10_Reaper_v3.7.7_ALPHA_nand_squashfs.pkgtb
-```
+| Branch | Channel | Tags | Update manifest |
+|---|---|---|---|
+| `Dev-Uni` | beta: the development line, every publish is a pre-release | `vX.Y.Z-beta-<MODEL>` | the `-beta` lines |
+| `Uni-Main` | stable: reached by pull request from `Dev-Uni` | `vX.Y.Z-<MODEL>` | the stable lines |
 
-- **Publishing.** Dispatch the workflow from `Dev-Uni` with *publish* ticked.
-  Tags are `vX.Y.Z-alpha-<MODEL>`, and each release is a pre-release. A re-spin
-  of the same version needs its own tags: put a number in *test build number*
-  (`2` gives `vX.Y.Z-alpha2-<MODEL>`).
-- **Not on the Firmware page.** The job that writes the update manifest runs for
-  `main` and `Dev` only, so an alpha build is never listed and no router is
-  offered one. `Dev` and `Dev-102.8` publish and refresh the manifest exactly as
-  before; their tags (`-beta-`) and the alpha tags never collide.
-- **A router running an alpha build looks for no update.** The update check ends
-  before it fetches anything and the Firmware page says so: the next test build
-  is installed by hand from the Releases page. Otherwise the next `Dev` beta
-  would be offered and would take the router off the tree it is testing. To
-  leave the test, flash a beta or stable release for the model.
-- The workflow passes `REAPER_CHANNEL=alpha` for this branch only; a local build
-  takes `alpha` on the launcher's command line.
+- **`main` holds the update manifest.** Every fielded router reads
+  `updates/manifest_3006.txt` and `updates/notes/` from `main`, so those files
+  stay there. The manifest job is their only writer: one commit per publish,
+  holding the update files and nothing else. No workflow merges into `main` or
+  force-pushes anything. Nothing is built from `main`.
+- **Previewing the manifest.** The dispatch input *manifest* is `write`
+  (default), `preview` or `write-only`. `preview` builds and publishes but
+  commits nothing to `main`: the manifest the run would write, and its
+  difference from `main`'s, are in the job summary and in the run artifact
+  `manifest-preview`. `write-only` builds nothing and writes the manifest from
+  the releases already published for the pinned version; it is the second half
+  of a preview.
+- **Holding a model back.** A model named in `build-scripts/model_holds.txt` is
+  built and verified, but gets no tag, no release and no change to its manifest
+  lines.
+- **The earlier branches.** Up to v3.9.0 the project ran three lines: `Dev` and
+  `main` (3006.102.10: RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro), `Dev-102.8`
+  and `main-102.8` (3006.102.8: GT-BE98, GT-BE19000, ZenWiFi BQ16, ZenWiFi BQ16
+  Pro), and test builds of this tree on `Dev-Uni`, stamped `_ALPHA`. `Dev`,
+  `Dev-102.8` and `main-102.8` are kept as they were at v3.9.0 (tags
+  `archive/*`), and their releases stay published. A router running an
+  `_ALPHA` image does not look for updates: install v4.0.0 or later on it by
+  hand once, from the Releases page.
 
 ---
 
@@ -199,9 +207,7 @@ pinned upstream base genuinely does not carry. It is vendored here as
 branch. The GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, which joined later from
 their own ASUS GPL releases, carry the same kind of archive
 (`overlays/<MODEL>-platform.tar.gz`, each with its `.sha256`); the other models get
-their platform tree from the pinned base. These archives are carried on the branches
-that build those models (`Dev-102.8`, and the alpha branch `Dev-Uni`), not on `Dev`,
-whose four models need none.
+their platform tree from the pinned base and need no archive.
 
 The originally proposed source (`github.com/ExtremeFiretop/AM-Reaper/releases`)
 was **not** used — it returned HTTP 404, so it could not be inspected or hashed.
@@ -321,8 +327,8 @@ If you see any of these, something is genuinely wrong and the job will fail:
   the reason.
 - **No releases, unless you explicitly ask for one.** Publishing is opt-in: the
   dispatch carries a `publish` checkbox that defaults to **off**, and it takes
-  effect only on a stable or development branch (`main` / `Dev`; `main-102.8` /
-  `Dev-102.8` on the 3006.102.8 line; a development branch publishes a pre-release).
+  effect only on `Uni-Main` (stable) or `Dev-Uni` (the development branch, which
+  publishes a pre-release).
   Left alone — which is every run in a fork, on any other branch, or on one of
   those branches without ticking it — the workflow builds, verifies,
   uploads its artifacts and stops. No tag, no release, nothing user-facing.
@@ -343,7 +349,7 @@ If you see any of these, something is genuinely wrong and the job will fail:
 | Toolchains | `Asuswrt-Merlin/am-toolchains` commit `d1af80e6b6686a4edc680386c09a8361453dd5c1` (crosstools gcc-10.3) |
 | Build OS | Ubuntu 20.04 container, non-root user `reaper` (uid 1001) |
 | GitHub Actions | every `uses:` is pinned to a full commit SHA with a `# vN.N.N` comment (`actions/checkout`, `actions/cache`, `actions/cache/restore`, `actions/upload-artifact`); `build-scripts/tests/test_workflow_pins.py` fails the hygiene run on a tag pin, and `.github/dependabot.yml` proposes bumps as pull requests. A major tag is a moving pointer that runs new code in the build job unseen - security review 2026-10-20, F-5. |
-| Reaper version built | `Reaper_v3.9.0` <!--@treever--> (patch series `0001`–`1077` <!--@patchcount-->) — the pinned `EXPECTED_VERSION` in `public-build.yml`. A blank-version dispatch builds exactly this; the pin and the series move together, so if a newer rung has been exported without bumping the pin, a blank dispatch still builds the pinned one and a mismatched override fails the assertion. |
+| Reaper version built | `Reaper_v4.0.0` <!--@treever--> (patch series `0001`–`1081` <!--@patchcount-->) — the pinned `EXPECTED_VERSION` in `public-build.yml`. A blank-version dispatch builds exactly this; the pin and the series move together, so if a newer rung has been exported without bumping the pin, a blank dispatch still builds the pinned one and a mismatched override fails the assertion. |
 
 The version is not something you choose — the patch series sets `EXTENDNO`
 itself. The workflow declares the version it expects (`EXPECTED_VERSION`) and

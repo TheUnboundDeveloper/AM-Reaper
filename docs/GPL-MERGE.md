@@ -1,6 +1,6 @@
 # Merging a new ASUS/Merlin GPL drop into the Reaper fork
 
-> **Doc status:** current as of **v3.9.0** · 2026-12-05 <!--@stamp-->
+> **Doc status:** current as of **v4.0.0** · 2026-12-05 <!--@stamp-->
 
 A step-by-step developer guide for bringing a new upstream Asuswrt-Merlin (or raw
 ASUS GPL) source drop into the RT-BE96U "reaper" fork with the least pain.
@@ -312,7 +312,7 @@ router.
 - Sync the lean repo (`REAPER-FIXES.md`, `patches/` = `git format-patch` of the
   hardening commits, and this guide), then push **the lean repo only**.
 
-**Patch-series regeneration recipe (the series is now at 1077 <!--@patchcount--> patches, through v3.9.0 <!--@treever-->,
+**Patch-series regeneration recipe (the series is now at 1081 <!--@patchcount--> patches, through v4.0.0 <!--@treever-->,
 appended + full-replay verified — `git am --keep-cr` of the series onto a fresh
 worktree of the base returned `AM_EXIT=0` and reproduced `release/src/router` with the
 only differences being vendored `*.md` files the pathspec
@@ -578,6 +578,17 @@ webapi / AiMesh configuration objects, each checked against the archive's hash; 
 at the usual point with the LAN port power-cycle, `upload_config_sync.cgi` is served (the 39442 objects carry
 the fixed handler), and the image carries the licence set of the 39442 stock firmware. Both keep the
 compatibility layer: five of its functions are still absent from 39442. GT-BE19000 is unchanged.
+
+2026-12-05: the BQ16 and BQ16 Pro keep their own `rc/prebuild/<MODEL>/obd_eth.o` and their own `nvram`
+program (both from ASUS GPL 102_39442). The two models are built with pre-link (`MSSID_PRELINK`); the copies
+shared with the four 3006.102.10 models are builds without it. On a BQ16 they linked, and never called the
+pre-link functions the model's own `obd.o`, `amas_prelink.o` and `libamas-utils.so` and the open shared code
+provide: the Ethernet onboarding lock and bundle-key check in `obd_eth.o`, and the pre-link settings filter in
+the `nvram` program. `libnvram.so` stays the shared copy. The two lines of `overlays/common-blobs.list` carry
+`-BQ16 -BQ16_PRO`. Rule added to the list: the same bytes on every 3006.102.10 model do not make an object
+shared for a model built with a feature those models lack; compare the imports of the model's own copy with
+those of the shared copy (`build-scripts/tests/test_common_blobs_pairs.py` pins both objects). Images
+published from this tree for the two models before v4.0.0 (test builds) carried the shared copies.
 
 
 ---

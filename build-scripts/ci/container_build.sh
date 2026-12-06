@@ -500,7 +500,7 @@ fi
 
 # --- shared closed objects of the models built with an older GPL drop -----------
 # GT-BE98, GT-BE19000, BQ16 and BQ16_PRO keep the model-specific closed objects of
-# their own ASUS GPL drop (102_39274 / 102_39256) but take every closed object the
+# their own ASUS GPL drop (102_39274 / 102_39442) but take every closed object the
 # 3006.102.10 models share from canon; their platform archives were generated that
 # way. This phase proves it on the unpacked tree, so a stale archive (one cut from a
 # branch before the swap) fails here in seconds instead of linking a mixed set that
@@ -627,8 +627,8 @@ echo "   version: $VER (matches EXPECTED_VERSION)"
 
 # --- channel marker (2026-09-10) ---------------------------------------------
 # The patch series carries the BARE version (Reaper_v3.1.2) and cannot know
-# which channel a given run publishes on. The branch knows: a Dev publish is the
-# beta channel, main is stable. Stamp it HERE, after the assertion above has
+# which channel a given run publishes on. The branch knows: a Dev-Uni publish is the
+# beta channel, Uni-Main is stable. Stamp it HERE, after the assertion above has
 # confirmed the series produced the version the workflow declares -- so the
 # marker can never mask a version mismatch, which is the one thing that
 # assertion exists to catch.
@@ -653,16 +653,7 @@ echo "   version: $VER (matches EXPECTED_VERSION)"
 # keyboard). Leaving it unset here would silently mark every clean-room build on
 # main as a pre-release, which is the failure this comment exists to prevent.
 export REAPER_BETA="${REAPER_BETA:-0}"
-# 2026-11-14: a third channel. REAPER_CHANNEL=alpha (public-build.yml sets it for the Dev-Uni branch only) marks a
-# TEST build of the unified tree: _ALPHA in the image name and in the version string the router reports, published
-# as a pre-release, never written to the update manifest - and the firmware itself looks for no update when it
-# carries the mark (rom/webs_scripts/reaper_webs_update.sh). Any other value leaves the choice to REAPER_BETA.
-export REAPER_CHANNEL="${REAPER_CHANNEL:-}"
-if [ "$REAPER_CHANNEL" = "alpha" ]; then
-  VER="${VER}_ALPHA"
-  SHORT_VER="${VER#Reaper_}"
-  echo "   channel: ALPHA (test build) -- images and the GUI will read $VER"
-elif [ "$REAPER_BETA" = "1" ]; then
+if [ "$REAPER_BETA" = "1" ]; then
   VER="${VER}_BETA"
   SHORT_VER="${VER#Reaper_}"
   echo "   channel: BETA (pre-release) -- images and the GUI will read $VER"

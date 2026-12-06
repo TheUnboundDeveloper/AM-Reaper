@@ -12,7 +12,7 @@ name: Publish release
 
 #
 # workflow_call lets public-build.yml hand off to this workflow after a green
-# clean-room build on main. It is a DIRECT invocation, not an event, which
+# clean-room build on Dev-Uni (beta) or Uni-Main (stable). It is a DIRECT invocation, not an event, which
 # matters: a tag pushed with GITHUB_TOKEN does NOT trigger workflows (GitHub
 # blocks that to prevent recursion), so a "push a tag and let release.yml fire"
 # hand-off would silently do nothing. Calling it avoids needing a PAT and keeps
@@ -79,13 +79,13 @@ jobs:
           # under workflow_call github.event_name is still the CALLER's event.
           TAG="$INPUT_TAG"
           [ -n "$TAG" ] || TAG="${GITHUB_REF_NAME}"
-          # tag = v<X.Y.Z[a]>[-(alpha|beta|rc)[N]]-<MODEL>; model prefixes contain
+          # tag = v<X.Y.Z[a]>[-(beta|rc)[N]]-<MODEL>; model prefixes contain
           # hyphens/underscores (RT-BE96U, GT-BE98_PRO), so pull the version by
           # pattern and treat the remainder as the model. The optional channel
           # segment ("-beta", "-beta2", ...) is part of the VERSION: it is what a
-          # Dev publish appends, it keeps beta tags distinct from the final ones,
+          # Dev-Uni publish appends, it keeps beta tags distinct from the final ones,
           # and the *beta* case below is what marks the release pre-release.
-          VERSION=$(printf '%s' "$TAG" | grep -oE '^v[0-9]+\.[0-9]+\.[0-9]+[a-z]?(-(alpha|beta|rc)[0-9]*)?')
+          VERSION=$(printf '%s' "$TAG" | grep -oE '^v[0-9]+\.[0-9]+\.[0-9]+[a-z]?(-(beta|rc)[0-9]*)?')
           MODEL="${TAG#${VERSION}-}"
           if [ -z "$VERSION" ] || [ "$MODEL" = "$TAG" ] || [ -z "$MODEL" ]; then
             echo "::error::tag '$TAG' is not of the form v<version>-<MODEL> (e.g. v2.1.2-RT-BE96U)"
@@ -110,10 +110,9 @@ jobs:
           # BASE is the bare version: it names the in-tree releases/ folder, the
           # SHA256SUMS file and the CHANGELOG section, none of which are
           # per-channel.
-          BASE=$(printf '%s' "$VERSION" | sed 's/-\(alpha\|beta\|rc\)[0-9]*$//')
+          BASE=$(printf '%s' "$VERSION" | sed 's/-\(beta\|rc\)[0-9]*$//')
           case "$VERSION" in
             *-beta*)  CHANNEL=beta;   FTOK=_BETA ;;
-            *-alpha*) CHANNEL=alpha;  FTOK=_ALPHA ;;
             *-rc*)    CHANNEL=rc;     FTOK=_RC ;;
             *)        CHANNEL=stable; FTOK= ;;
           esac
@@ -245,17 +244,20 @@ jobs:
           bad=0
           for f in "$stage"/*.pkgtb; do
             case "$(basename "$f")" in
-              *_BETA_*|*_ALPHA_*|*_RC_*) got=pre ;;
+              *_BETA_*|*_RC_*) got=pre ;;
+              # any other upper-case token after the version is a channel this
+              # workflow does not publish: never a stable image, never a beta
+              *_Reaper_v*_[[:upper:]][[:upper:]]*_*) got=other-channel ;;
               *)                         got=stable ;;
             esac
             case "$CHANNEL" in
               stable) want=stable ;;
               *)      want=pre ;;
             esac
-            # 2026-11-14: a pre-release image must carry ITS channel's token - an alpha tag never publishes a
-            # _BETA image, nor the other way round.
+            # A pre-release image must carry ITS channel's token: a beta tag never publishes an _RC image, nor
+            # the other way round.
             case "$CHANNEL:$(basename "$f")" in
-              alpha:*_ALPHA_*|beta:*_BETA_*|rc:*_RC_*|stable:*) ;;
+              beta:*_BETA_*|rc:*_RC_*|stable:*) ;;
               *) got=other-channel ;;
             esac
             if [ "$got" != "$want" ]; then
@@ -265,7 +267,7 @@ jobs:
           done
           if [ "$bad" = 1 ]; then
             echo "   a $CHANNEL release must carry ${FTOK:-no channel token} in its image filenames."
-            echo "   Rebuild on the right branch (Dev = beta, main = stable), or stage with"
+            echo "   Rebuild on the right branch (Dev-Uni = beta, Uni-Main = stable), or stage with"
             echo "   stage_release.ps1 (maintainer tooling) -Channel $( [ "$CHANNEL" = stable ] && echo Stable || echo Beta )."
             exit 1
           fi
@@ -306,9 +308,7 @@ jobs:
           {
             printf '\n---\n\n## Images & checksums (%s)\n\n' "$M"
             printf 'Two flashable images: **+ AI Advisor** (default) and **Standard** (`noMCP`, all AI components compiled out entirely). Flash the `*_nand_squashfs.pkgtb` via Administration > Firmware Upgrade.\n\n'
-            if [ "$CHANNEL" = alpha ]; then
-              printf '> **This is an ALPHA test build** from the `Dev-Uni` branch: every model built from one source tree (3006.102.10). Its filename carries `_ALPHA` and the router reports the same string on the dashboard and the About page. It is not listed in the update manifest, no router is offered it, and a router running it does not look for updates: install the next test build by hand from this page. To leave the test, flash a beta or stable release for your model.\n\n'
-            elif [ "$CHANNEL" != stable ]; then
+            if [ "$CHANNEL" != stable ]; then
               printf '> **This is a %s release.** Its filename carries `_BETA` and the router reports the same string on the dashboard and the About page, so you can always tell which channel a flashed image came from. Stable releases carry no marker.\n\n' "$CHANNEL"
             fi
             printf '| Variant | File | SHA-256 |\n|---|---|---|\n'
@@ -355,7 +355,7 @@ jobs:
           M="${{ steps.ver.outputs.model }}"
           stage="${{ steps.assets.outputs.stage }}"
           pre=""
-          case "$V" in *alpha*|*beta*|*rc*) pre="--prerelease" ;; esac
+          case "$V" in *beta*|*rc*) pre="--prerelease" ;; esac
           # RT-BE92U is RETIRED from the build roster (owner, 2026-09-10 - Merlin
           # has taken that model on). public-build no longer offers it, so this
           # case is unreachable from a fleet run. It is kept, not deleted,
@@ -364,20 +364,12 @@ jobs:
           # what it has always been. Deleting the line would silently change that
           # for the one path that can still reach it.
           case "$M" in RT-BE92U) pre="--prerelease" ;; esac
-          # GT-BE19000 is prerelease-only until hardware has run an image:
-          # the model builds and verifies, but nothing has proved it boots.
-          case "$M" in GT-BE19000) pre="--prerelease" ;; esac
-          # BQ16: the same rule - onboarded 2026-10-01, no hardware has run an image.
-          case "$M" in BQ16) pre="--prerelease" ;; esac
-          # BQ16_PRO: the same rule - onboarded 2026-10-04, no hardware has run an image.
-          case "$M" in BQ16_PRO) pre="--prerelease" ;; esac
-          # GT-BE98: prerelease-only from the unification (2026-11-04) until a unit has run an
-          # image of the 3006.102.10 tree with its own closed objects (the 102_40585 set since
-          # 2026-11-16; owner decision:
-          # all four unified models stay prerelease until a field report).
-          case "$M" in GT-BE98) pre="--prerelease" ;; esac
+          # No other model is forced to a pre-release here. A model that must not go
+          # out is named in build-scripts/model_holds.txt instead: public-build.yml
+          # then builds it but creates no tag and no release for it, and leaves its
+          # update-manifest lines alone.
           # Honor an explicit prerelease input from BOTH workflow_dispatch and
-          # workflow_call (public-build passes prerelease=true on a Dev publish).
+          # workflow_call (public-build passes prerelease=true on a Dev-Uni publish).
           # On a tag push the input is empty, so this is a no-op there.
           if [ "${{ inputs.prerelease }}" = "true" ]; then
             pre="--prerelease"
@@ -387,7 +379,7 @@ jobs:
             # assets the in-GUI updater downloads, so it is never a side effect
             # of something else -- it has to be asked for. This matters most on
             # the public-build.yml hand-off: EXPECTED_VERSION is pinned, so once
-            # a version has shipped, every later run on main would otherwise
+            # a version has shipped, every later publishing run would otherwise
             # clobber every model's live release with clean-room artifacts. On a `push`
             # event inputs are empty, so that path is guarded too.
             if [ "${{ inputs.allow_republish }}" != "true" ]; then

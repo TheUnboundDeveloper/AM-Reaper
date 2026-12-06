@@ -144,7 +144,7 @@ def write_manifest(new_lines):
            "# format: PRODUCTID#VARIANT#VERSION#DOWNLOAD_URL#SHA256#SIZE\n"
            "# (sha256+size consumed by reaper_webs_upgrade.sh Phase 2 in-GUI install;\n"
            "#  Phase 1 firmware ignores the extra fields)\n"
-           "# PRODUCTID#VARIANT-beta#... = the Dev-branch beta for that model/variant (v3.1.0+\n"
+           "# PRODUCTID#VARIANT-beta#... = the beta (branch Dev-Uni) for that model/variant (v3.1.0+\n"
            "#  firmware, opt-in; offered only above the stable line's number)\n")
     merged, order = {}, []
     if os.path.exists("updates/manifest_3006.txt"):
@@ -243,9 +243,9 @@ def write_note():
 
     out, items = ["Reaper %s" % VPLAIN, ""], 0
     if BETA:
-        out = ["Reaper %s - BETA (Dev branch)" % VPLAIN, "",
-               "A beta release from the Dev branch: it has had less testing than a",
-               "stable release. The previous firmware stays in the standby partition.", ""]
+        out = ["Reaper %s - BETA" % VPLAIN, "",
+               "A beta release: it has had less testing than a stable release.",
+               "The previous firmware stays in the standby partition.", ""]
     for line in raw:
         s = line.strip()
         if not s:
@@ -269,7 +269,7 @@ def write_note():
                 "https://github.com/%s/releases\n" % (V, REPO))
     else:
         out.append("Full changelog: "
-                   "https://github.com/%s/blob/%s/docs/CHANGELOG.md" % (REPO, "Dev" if BETA else "main"))
+                   "https://github.com/%s/blob/%s/docs/CHANGELOG.md" % (REPO, "Dev-Uni" if BETA else "Uni-Main"))
         note = "\n".join(out).rstrip() + "\n"
     with open("updates/notes/Reaper_%s.txt" % V, "w", newline="\n", encoding="utf-8") as fh:
         fh.write(note)

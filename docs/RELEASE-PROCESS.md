@@ -23,7 +23,7 @@ pulls the pinned toolchain/prebuilts at build time.
 
 ### Channel: every build says whether it is a beta
 
-Added 2026-09-10, because people downloading from `Dev` and from `main` could
+Added 2026-09-10, because people downloading a beta and a stable image could
 not tell the two apart once the file was on disk.
 
 ```
@@ -32,10 +32,10 @@ build_be96u.sh ship stable     ->  ..._Reaper_v3.1.2_nand_squashfs.pkgtb
 ```
 
 **Beta is the default.** Under the flow below, an image only becomes stable once
-`Dev` is PR-merged into `main`, so every local build and every `Dev` build
+`Dev-Uni` is PR-merged into `Uni-Main`, so every local build and every `Dev-Uni` build
 genuinely *is* a pre-release — beta is the honest default, not just the cautious
 one. It is also the only arrangement in which forgetting the word cannot hurt:
-forget it on a `Dev` build and the image is still labelled correctly; forget it
+forget it on a `Dev-Uni` build and the image is still labelled correctly; forget it
 on a PROD cut and you get a `_BETA` name you notice at once. An opt-*in* marker
 fails the other way round, silently.
 
@@ -114,16 +114,14 @@ Two things it deliberately leaves to you: the provenance `summary` prose (it
 writes a `TODO`) and the `docs/CHANGELOG.md` section (release notes are
 extracted from it).
 
-### Two lines, one version (from v3.6.0)
+### One tree, one cut (from v4.0.0)
 
-Every rung is cut twice, with the same version number: on `Dev` (Asuswrt-Merlin 3006.102.10 -
-RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and on `Dev-102.8` (3006.102.8 - GT-BE98, GT-BE19000,
-BQ16, BQ16 Pro). The 102.10 rung's Reaper changes are backported to the 102.8 canon first; only
-changes specific to the 40585 code stay on one line. Each branch has its own patch series,
-overlays, `provenance/manifest.json` and `EXPECTED_VERSION` pin. The `docs/CHANGELOG.md` section
-for the version must be **byte-identical** on both branches: `refresh_manifest` writes one
-`updates/notes/Reaper_<version>.txt` from it and the last branch to publish wins. Both branches
-are pushed, and the build is dispatched on each.
+Every model is cut from one tree and one branch, `Dev-Uni`: one patch series, one set of
+overlays, one `provenance/manifest.json`, one `EXPECTED_VERSION` pin and one
+`docs/CHANGELOG.md`. The GT-BE98, GT-BE19000, BQ16 and BQ16 Pro keep the closed objects of
+their own ASUS GPL release in `overlays/<MODEL>-platform.tar.gz` (`docs/GPL-MERGE.md`).
+From v3.6.0 to v3.9.0 every rung was cut twice, on `Dev` (Asuswrt-Merlin 3006.102.10) and on
+`Dev-102.8` (3006.102.8, those four models); both branches are archived at v3.9.0.
 
 ### Why the replay matters
 
@@ -158,8 +156,9 @@ the rung is not shippable.
                       branches to the bare hub -- skipped, the next cut keeps
                       the unpushed local tips (with a NOTE) and the hub lags
 
-4. PUSH               PR into main (runs patch-apply-check + verify-provenance)
-                      or straight to main (runs repo-hygiene ONLY)
+4. PUSH               push Dev-Uni, the beta line (runs repo-hygiene ONLY);
+                      a stable release goes by PR from Dev-Uni into Uni-Main
+                      (runs patch-apply-check + verify-provenance)
 
 5. BUILD              Actions → Build firmware from source → Run workflow
                       model=all, both variants, version BLANK, publish UNTICKED
@@ -173,8 +172,10 @@ the rung is not shippable.
 
 8. MANIFEST           the refresh_manifest job rewrites updates/manifest_3006.txt,
                       latest.json and the release note from the PUBLISHED assets
-                      (always on main; a Dev publish writes only the model's
-                      MODEL#VARIANT-beta# line + a -beta note, v3.1.0)
+                      (always on main; a Dev-Uni publish writes only the model's
+                      MODEL#VARIANT-beta# line + a -beta note; manifest=preview
+                      shows the change and writes nothing, manifest=write-only
+                      then writes it without building again)
 
 9. SIGN               CURRENTLY SHELVED (owner, 2026-08-23): while
                       build-scripts/signing.conf says MANIFEST_SIGNING=off,
@@ -191,30 +192,31 @@ the rung is not shippable.
                       rotation = ship firmware with the new public key first.
 ```
 
-Publishing is gated **twice**: the branch must be `main` or `Dev` (the 3006.102.8
-line's workflow also accepts `main-102.8` and `Dev-102.8`, matched on `github.ref`)
+Publishing is gated **twice**: the branch must be `Dev-Uni` (beta) or `Uni-Main`
+(stable), matched on `github.ref`,
 *and* the `publish` input must be ticked; it defaults to off. A dispatch with the box clear
 builds and verifies without shipping, on either branch.
 
-### What a push to `Dev` runs
+### What a push to `Dev-Uni` runs
 
-Only `repo-hygiene`: it runs on a push to `main` or `Dev` and on a PR targeting
-either. `patch-apply-check` and `verify-provenance` have **no push trigger** —
+Only `repo-hygiene`: it runs on a push to `Dev-Uni`, `Uni-Main` or `main` and on a PR
+targeting one of them. `patch-apply-check` and `verify-provenance` have **no push trigger** —
 they are `pull_request`-only, path-filtered on `patches/**` (plus
 `provenance/manifest.json` and the OpenSSL overlay for provenance).
 `public-build.yml` is `workflow_dispatch`-only and never fires by itself.
 
-So the two series checks come from **opening a PR from `Dev` into `main`**, not
+So the two series checks come from **opening a PR from `Dev-Uni` into `Uni-Main`**, not
 from the push. That is the whole reason the checklist prefers the PR route for
-any rung touching `patches/`: pushing straight to `main` skips both of them
+any rung touching `patches/`: a push skips both of them
 silently.
 
-Nothing promotes `Dev` to `main`, and nothing builds on merge. The build is
-always a deliberate dispatch. A dispatch **from `Dev`** with `publish` unticked
+Nothing promotes `Dev-Uni` to `Uni-Main`, and nothing builds on merge. The build is
+always a deliberate dispatch. A dispatch **from `Dev-Uni`** with `publish` unticked
 is the safe dry run — `overlays`, `toolchain` and `build` run and nothing is
-published. With `publish` ticked, a Dev dispatch IS the beta channel: `-beta`
-tags, pre-releases, and the manifest's beta line (see Notes); only the stable
-update-manifest line stays main-only.
+published. With `publish` ticked, a `Dev-Uni` dispatch IS the beta channel: `-beta`
+tags, pre-releases, and the manifest's beta line (see Notes); the stable
+update-manifest line is written only by a `Uni-Main` publish. Nothing is built from
+`main`: it holds the update manifest, which the manifest job writes for both channels.
 
 Releases are **per-model** so models can version independently (e.g. RT-BE96U at
 v2.4.1 while the siblings catch up on the fan-out).
@@ -225,7 +227,7 @@ v2.4.1 while the siblings catch up on the fan-out).
   exists but routers keep seeing the old version on their update check. Run
   `build-scripts/refresh_manifest.py` yourself, or publish via the full path.
 - **GitHub's re-run buttons replay the workflow file from the old commit.** To
-  pick up a workflow fix you must `workflow_dispatch` from *Branch: main* and
+  pick up a workflow fix you must `workflow_dispatch` from the branch that carries it and
   pass the tag as an input.
 - **The on-router release note is cached** in `/tmp/release_note0.txt` and
   "Check for update" does not force a re-fetch. `rm -f` it and reload.
@@ -240,7 +242,7 @@ v2.4.1 while the siblings catch up on the fan-out).
 | `public-build.yml` | manual dispatch | Clean-room build, model × variant matrix. Applies `patches/`, asserts `EXPECTED_VERSION`, compares the series tree against `provenance/manifest.json`, runs the packaging gate, uploads artifacts, optionally hands off to `release.yml` |
 | ↳ `overlays` job | first, gates the matrix | Asserts each `overlays/<MODEL>.patch` carries **identity only** — in the seven banner-referencing files every changed line must be a banner swap, the banner must be that model's, and no `.dict` may appear. Seconds, no base clone. `git apply` cannot catch a stale overlay: one that reverts shared code still applies cleanly, which is how a fixed first-boot login loop was silently reintroduced in Aug 2026 |
 | `release.yml` | per-model tag `v*-*`, dispatch, or called | Parses `v<version>-<MODEL>`, verifies checksums, extracts CHANGELOG notes, creates/updates the per-model Release. Accepts a `run_id` to publish an existing green build with no rebuild |
-| `repo-hygiene.yml` | push to `main` or `Dev`, a PR targeting either, or dispatch | Series gapless; no disallowed `From:` identity; PII scan against `.github/pii-allowlist.txt`; hidden-character scan of patches, overlays and scripts against `.github/hidden-allowlist.txt`; no file at GitHub's 100 MB limit; staged checksums verify |
+| `repo-hygiene.yml` | push to `Dev-Uni`, `Uni-Main` or `main`, a PR targeting one of them, or dispatch | Series gapless; no disallowed `From:` identity; PII scan against `.github/pii-allowlist.txt`; hidden-character scan of patches, overlays and scripts against `.github/hidden-allowlist.txt`; no file at GitHub's 100 MB limit; staged checksums verify |
 | `verify-provenance.yml` | dispatch, or PR touching `patches/`/manifest | Lints the manifest and reproduces `verifiable` entries from the pinned base |
 | `patch-apply-check.yml` | manual, or PR touching `patches/` | Applies the whole series with `git am --keep-cr` — mechanical proof the corresponding source is complete |
 
@@ -281,7 +283,7 @@ as the repository owner. First applied 2026-09-12: 166 releases (28 versions,
   on request.
 - `updates/manifest_3006.txt` is what the router's update check reads (one line
   per model/variant: `MODEL#VARIANT#X.Y.Z#url#sha#size`); `releases/latest.json`
-  is the machine-readable mirror. Since v3.1.0 a Dev publish adds a second line,
+  is the machine-readable mirror. Since v3.1.0 a beta publish (`Dev-Uni`; `Dev` up to v3.9.0) adds a second line,
   `MODEL#VARIANT-beta#X.Y.Z#url#sha#size`, that only v3.1.0+ firmware reads,
   only behind the Firmware page's Beta Channel switch, and only when the beta's
   number is higher than the stable line's; the refresh retires a beta line the
@@ -289,5 +291,5 @@ as the repository owner. First applied 2026-09-12: 166 releases (28 versions,
 - The base pin moves only at a deliberate rebase onto a new upstream release
   (`docs/GPL-MERGE.md`), whose cut regenerates the whole series: v3.6.0 moved the
   3006.102.10 line from `a7ebfa133a` to `ca72a61f8bc` (Asuswrt-Merlin 3006.102.10); the
-  3006.102.8 line stays on `a7ebfa133a` (3006.102.8-beta2). Between rebases upstream
+  3006.102.8 line stayed on `a7ebfa133a` (3006.102.8-beta2) until it was archived at v3.9.0. Between rebases upstream
   carry-forwards are cherry-picked and the recipe stays stable.

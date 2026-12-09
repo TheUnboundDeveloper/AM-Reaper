@@ -112,23 +112,31 @@ on:
         type: string
         required: false
         default: ''
-      # Publishing is OPT-IN and takes effect on main or Dev (Dev = the beta
-      # channel, published as a prerelease; only the stable on-router update
-      # manifest stays main-only). Left unticked (the default) the run builds,
+      # Publishing is OPT-IN and takes effect on two branches only: Dev-Uni (the
+      # development line = the BETA channel, published as a prerelease) and
+      # Uni-Main (the STABLE line). Left unticked (the default) the run builds,
       # verifies and uploads its artifacts, and stops there -- no tag, no
       # release, nothing user-facing. Tick it only when you intend these
       # clean-room images to become the published ones.
       publish:
-        description: 'Publish a GitHub Release when the build succeeds (prerelease on Dev, stable on main, alpha test build on Dev-Uni)'
+        description: 'Publish a GitHub Release when the build succeeds (beta prerelease on Dev-Uni, stable on Uni-Main)'
         type: boolean
         default: false
-      # Dev-Uni only (the ALPHA test channel, 2026-11-14). A re-spin of the same version needs its own tags: blank
-      # publishes vX.Y.Z-alpha-<MODEL>, 2 publishes vX.Y.Z-alpha2-<MODEL>. Ignored on main and Dev.
-      test_build:
-        description: 'Dev-Uni only: test build number for a re-spin of the same version (blank = first, 2 = -alpha2)'
-        type: string
-        required: false
-        default: ''
+      # What a publishing run does with the on-router update manifest (the file on
+      # the `main` branch every fielded router reads). Ignored unless `publish` is
+      # ticked.
+      #   write      build, publish, then commit the refreshed manifest to main.
+      #   preview    build and publish, but commit NOTHING to main: the manifest this
+      #              run would write, and its difference from main's, are uploaded as
+      #              the run artifact `manifest-preview` and shown in the job summary.
+      #   write-only no build, no tag, no release: write the manifest from the
+      #              releases ALREADY published for this version. This is the second
+      #              half of a preview, once its difference has been read.
+      manifest:
+        description: 'Update manifest on main: write it, preview it (nothing committed), or write-only (no build; from the releases already published)'
+        type: choice
+        default: write
+        options: [write, preview, write-only]
 
 permissions:
   contents: read
@@ -163,7 +171,7 @@ env:
   # the version lives. The tag/release jobs read this same resolved value, so
   # an override propagates coherently if publishing.
   EXPECTED_VERSION: >-
-    ${{ inputs.version == '' && 'Reaper_v3.9.0'
+    ${{ inputs.version == '' && 'Reaper_v4.0.0'
     || startsWith(inputs.version, 'Reaper_') && inputs.version
     || startsWith(inputs.version, 'v') && format('Reaper_{0}', inputs.version)
     || format('Reaper_v{0}', inputs.version) }}
@@ -191,6 +199,8 @@ jobs:
   # ---------------------------------------------------------------------------
   overlays:
     name: Overlay identity gate
+    # manifest = write-only builds nothing: the three build-side jobs are skipped.
+    if: inputs.manifest != 'write-only'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -229,6 +239,7 @@ jobs:
   # ---------------------------------------------------------------------------
   toolchain:
     name: Pinned toolchains
+    if: inputs.manifest != 'write-only'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -271,6 +282,7 @@ jobs:
     # `overlays` is seconds long, so gating the matrix on it costs nothing and
     # stops a known-bad overlay from consuming 12 x ~1.5 h of runner time.
     needs: [toolchain, overlays]
+    if: inputs.manifest != 'write-only'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
@@ -485,8 +497,7 @@ jobs:
             -e BASE_COMMIT="$BASE_COMMIT" \
             -e TOOLCHAIN_COMMIT="$TOOLCHAIN_COMMIT" \
             -e EXPECTED_VERSION="$EXPECTED_VERSION" \
-            -e REAPER_BETA="${{ github.ref == 'refs/heads/Dev' && '1' || '0' }}" \
-            -e REAPER_CHANNEL="${{ github.ref == 'refs/heads/Dev-Uni' && 'alpha' || '' }}" \
+            -e REAPER_BETA="${{ github.ref == 'refs/heads/Dev-Uni' && '1' || '0' }}" \
             -e MODEL="${{ matrix.model }}" \
             -e VARIANT="${{ matrix.variant }}" \
             -e REPO_DIR=/work/reaper \
@@ -533,26 +544,33 @@ jobs:
           retention-days: 30
 
   # ---------------------------------------------------------------------------
-  # RELEASE HAND-OFF -- OPT-IN, and branch-gated (main or Dev).
+  # RELEASE HAND-OFF -- OPT-IN, and branch-gated (Dev-Uni or Uni-Main).
   #
   # THREE independent conditions must all hold before anything is published:
   #   1. inputs.publish  -- an explicit checkbox on the dispatch, default FALSE.
   #      Publishing is never a side effect of building; you ask for it.
-  #   2. the branch is main or Dev -- on a fork or any other branch both jobs
-  #      are skipped entirely, so a stray build can never publish. A Dev
-  #      publish is the BETA channel: the tag/release name gets "-beta"
-  #      appended and the release is marked pre-release; refresh_manifest
-  #      (v3.1.0) writes it into main's manifest as a separate
+  #   2. the branch is Dev-Uni or Uni-Main -- on a fork or any other branch the
+  #      jobs below are skipped entirely, so a stray build can never publish.
+  #      Dev-Uni is the development line and the BETA channel: the tag/release
+  #      name gets "-beta" appended and the release is marked pre-release;
+  #      refresh_manifest writes it into main's manifest as a separate
   #      MODEL#VARIANT-beta# line that only v3.1.0+ firmware reads, and only
   #      when the admin opted in - the stable line is never touched by a beta.
+  #      Uni-Main is the STABLE line; it is reached by pull request from Dev-Uni.
   #   3. the build succeeded.
-  # 2026-11-14: Dev-Uni joins conditions 2 for `tag` and `release` ONLY. It is the ALPHA test channel of the
-  # unified tree (all eight models from the 3006.102.10 source): tags vX.Y.Z-alpha[N]-<MODEL>, images stamped
-  # _ALPHA, always a pre-release. `refresh_manifest` below stays main / Dev: an alpha build is never written to
-  # the update manifest, so no router is offered one, and the firmware under that mark looks for no update.
-  # `if:` REPLACES the implicit success() that `needs:` would otherwise apply,
-  # which is why success() is written out. Without it these would run even after
-  # a failed build.
+  # One pipeline since v4.0.0 (2026-12): all eight models build from one tree on
+  # these two branches. The branches of the earlier three-line pipeline (Dev,
+  # Dev-102.8, main-102.8) are archived, and `main` carries the update manifest
+  # only -- a run dispatched on any of them builds and publishes nothing here.
+  #
+  # `if:` REPLACES the implicit success() that `needs:` would otherwise apply.
+  # The jobs below write `!failure() && !cancelled()` instead of success(): it
+  # means the same when the build ran (no needed job failed), and it also lets
+  # them run when the build jobs were SKIPPED by manifest = write-only.
+  #
+  # A model named in build-scripts/model_holds.txt is built and verified like any
+  # other, but gets no tag, no release and no change to its manifest lines. That
+  # file is the one-line way to pull a single model out of a publish.
   #
   # Publishing stays opt-in because a clean-room image is not automatically a
   # shippable one: no CI-built sibling has yet been diffed against a published
@@ -563,12 +581,16 @@ jobs:
   tag:
     name: Tag for release
     needs: build
-    if: success() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/Dev' || github.ref == 'refs/heads/Dev-Uni') && inputs.publish
+    if: ${{ !failure() && !cancelled() && (github.ref == 'refs/heads/Dev-Uni' || github.ref == 'refs/heads/Uni-Main') && inputs.publish }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write          # job-scoped -- the build job stays contents: read
     outputs:
       version: ${{ steps.v.outputs.version }}
+      # the models this run publishes (the selection minus model_holds.txt): a JSON
+      # array for the release matrix, and the same names space-separated
+      models: ${{ steps.v.outputs.models }}
+      list: ${{ steps.v.outputs.list }}
     steps:
       # NO CHECKOUT, deliberately. Everything below is a REST call against refs
       # that already exist on the remote, so there is nothing to clone. That also
@@ -579,12 +601,12 @@ jobs:
         id: v
         env:
           GH_TOKEN: ${{ github.token }}
-          TEST_BUILD: ${{ inputs.test_build }}
+          MANIFEST_MODE: ${{ inputs.manifest }}
         run: |
           set -euo pipefail
           # EXPECTED_VERSION is e.g. "Reaper_v2.3.7"; tags are "v2.3.7-<MODEL>".
           V="${EXPECTED_VERSION#Reaper_}"
-          # Dev = the beta channel. Same build, same series, same everything --
+          # Dev-Uni = the beta channel. Same build, same series, same everything --
           # only the NAME differs: "-beta" is appended to the version segment of
           # every tag/release (v3.1.4-beta-RT-BE96U) and release.yml marks it
           # pre-release (both by the explicit input below and by its own *beta*
@@ -594,8 +616,8 @@ jobs:
           # "asset FILENAMES keep the built version string; the beta identity
           # lives in the tag, the release name and the pre-release flag" -- and
           # that was the reported problem: all three of those live on the web
-          # page, so once the .pkgtb was on disk nothing distinguished a Dev
-          # download from a main one. The build now stamps _BETA into EXTENDNO
+          # page, so once the .pkgtb was on disk nothing distinguished a beta
+          # download from a stable one. The build now stamps _BETA into EXTENDNO
           # (build-scripts/ci/container_build.sh, driven by the REAPER_BETA env
           # passed to the container), so the image is named
           # ..._Reaper_v3.1.2_BETA_nand_squashfs.pkgtb and the router's own
@@ -612,22 +634,48 @@ jobs:
           # A beta re-spin of the same version follows the normal re-release
           # path: delete the beta tag or dispatch release.yml with
           # allow_republish.
-          if [ "${{ github.ref }}" = "refs/heads/Dev" ]; then
-            V="$V-beta"
-          fi
-          # Dev-Uni = the ALPHA test channel: "-alpha" plus an optional re-spin number (digits only - it becomes
-          # part of a tag name). release.yml reads "-alpha[N]" as the alpha channel and expects _ALPHA images.
           if [ "${{ github.ref }}" = "refs/heads/Dev-Uni" ]; then
-            case "$TEST_BUILD" in
-              *[!0-9]*) echo "::error::test build number must be digits only (got '$TEST_BUILD')"; exit 1 ;;
-            esac
-            V="$V-alpha$TEST_BUILD"
+            V="$V-beta"
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
           if [ "${{ inputs.model }}" = "all" ]; then
             MODELS="RT-BE96U RT-BE86U RT-BE88U GT-BE98_PRO GT-BE98 GT-BE19000 BQ16 BQ16_PRO"
           else
             MODELS="${{ inputs.model }}"
+          fi
+          # HELD MODELS. build-scripts/model_holds.txt names the models that are
+          # built but not published (one name per line, # starts a comment; empty
+          # = nothing held). It is read at the dispatched commit through the REST
+          # API, like everything else in this job. A read that fails STOPS the run:
+          # carrying on would publish a model its maintainer had held back.
+          if ! HOLD_RAW=$(gh api -H "Accept: application/vnd.github.raw" \
+                 "repos/$GITHUB_REPOSITORY/contents/build-scripts/model_holds.txt?ref=$GITHUB_SHA"); then
+            echo "::error::cannot read build-scripts/model_holds.txt at ${GITHUB_SHA:0:12} - nothing is published"
+            exit 1
+          fi
+          HOLDS=$(printf '%s\n' "$HOLD_RAW" | sed 's/#.*//' | tr -s ' \t\r' '\n' | grep -E '^[A-Za-z0-9_-]+$' || true)
+          PUB=""
+          # whole-name match with no pipe: under pipefail a pipe into `grep -q` can
+          # report failure for a match, and a held model would then be published
+          for M in $MODELS; do
+            case $'\n'"$HOLDS"$'\n' in
+              *$'\n'"$M"$'\n'*)
+                echo "::warning::$M is held (build-scripts/model_holds.txt): built, not published, manifest lines left alone" ;;
+              *)
+                PUB="$PUB $M" ;;
+            esac
+          done
+          MODELS="${PUB# }"
+          JSON=""
+          for M in $MODELS; do JSON="$JSON\"$M\","; done
+          echo "models=[${JSON%,}]" >> "$GITHUB_OUTPUT"
+          echo "list=$MODELS" >> "$GITHUB_OUTPUT"
+          echo "publishing: ${MODELS:-nothing (every selected model is held)}"
+          # manifest = write-only: the releases of this version exist already; this
+          # job only names the version and the models for the manifest job.
+          if [ "$MANIFEST_MODE" = "write-only" ]; then
+            echo "manifest write-only: no tag is created"
+            exit 0
           fi
           # TAGS ARE CREATED THROUGH THE REST API, NEVER WITH `git push`.
           #
@@ -672,19 +720,22 @@ jobs:
   release:
     name: Publish
     needs: [build, tag]
-    if: success() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/Dev' || github.ref == 'refs/heads/Dev-Uni') && inputs.publish
+    # Not for manifest = write-only (nothing was built), and not when every
+    # selected model is held (an empty matrix is an error, not a no-op).
+    if: ${{ !failure() && !cancelled() && (github.ref == 'refs/heads/Dev-Uni' || github.ref == 'refs/heads/Uni-Main') && inputs.publish && inputs.manifest != 'write-only' && needs.tag.outputs.models != '[]' }}
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        model: ${{ inputs.model == 'all' && fromJSON('["RT-BE96U","RT-BE86U","RT-BE88U","GT-BE98_PRO","GT-BE98","GT-BE19000","BQ16","BQ16_PRO"]') || fromJSON(format('["{0}"]', inputs.model)) }}
+        # the selection minus the held models (the tag job works it out once)
+        model: ${{ fromJSON(needs.tag.outputs.models) }}
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.tag.outputs.version }}-${{ matrix.model }}
       # Belt-and-braces: the -beta tag already trips release.yml's *beta* match,
-      # but a Dev publish is ALWAYS a pre-release even if the naming changes.
-      prerelease: ${{ github.ref == 'refs/heads/Dev' || github.ref == 'refs/heads/Dev-Uni' }}
+      # but a Dev-Uni publish is ALWAYS a pre-release even if the naming changes.
+      prerelease: ${{ github.ref == 'refs/heads/Dev-Uni' }}
 
   # ---------------------------------------------------------------------------
   # UPDATE-MANIFEST REFRESH -- runs ONCE, after the whole per-model release
@@ -699,18 +750,28 @@ jobs:
   # model to main. The concurrency group serializes it across overlapping runs too.
   #
   # ALWAYS WRITES TO MAIN, whichever branch was dispatched: the manifest lives
-  # on main because that is the URL baked into every fielded router. A main
-  # publish rewrites the stable line; a Dev publish (v3.1.0) adds or moves the
+  # on main because that is the URL baked into every fielded router. A Uni-Main
+  # publish rewrites the stable line; a Dev-Uni publish adds or moves the
   # MODEL#VARIANT-beta# line and leaves the stable line and latest.json alone.
   # Firmware before v3.1.0 cannot match the beta line, and v3.1.0+ reads it
   # only behind the admin's opt-in and only above the stable number, so a beta
-  # can never displace a stable offer. The beta note comes from Dev's CHANGELOG.
+  # can never displace a stable offer. The beta note comes from Dev-Uni's
+  # CHANGELOG.
+  #
+  # WHAT THIS JOB MAY DO TO MAIN, and nothing else: one fast-forward commit
+  # that touches updates/manifest_3006.txt, updates/notes/ and
+  # releases/latest.json. It never merges into main, never force-pushes, and
+  # never touches a source, script or workflow file there. The way back from
+  # any manifest change is a revert of that one commit on main.
+  # manifest = preview stops before the commit: nothing reaches main at all.
+  # tests/test_channel_flow.py pins all of this.
   # ---------------------------------------------------------------------------
-  # Dev-Uni is deliberately NOT in this job's condition (2026-11-14): its alpha test builds never reach the manifest.
   refresh_manifest:
     name: Refresh update manifest
     needs: [tag, release]
-    if: success() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/Dev') && inputs.publish
+    # `release` is skipped for manifest = write-only; `!failure()` still stops
+    # this job when any model's release failed.
+    if: ${{ !failure() && !cancelled() && (github.ref == 'refs/heads/Dev-Uni' || github.ref == 'refs/heads/Uni-Main') && inputs.publish && needs.tag.outputs.models != '[]' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -758,8 +819,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.tag.outputs.version }}
-          MODELSEL: ${{ inputs.model }}
+          # the selection minus the held models: a held model's lines stay as they are
+          MODELS: ${{ needs.tag.outputs.list }}
           SRC_REF: ${{ github.ref }}
+          MANIFEST_MODE: ${{ inputs.manifest }}
         run: |
           set -euo pipefail
           export VNUM="${V#v}"
@@ -772,22 +835,63 @@ jobs:
           git show FETCH_HEAD:build-scripts/refresh_manifest.py > /tmp/refresh_manifest.py
           git show FETCH_HEAD:docs/CHANGELOG.md > /tmp/changelog-src.md
           export CHANGELOG=/tmp/changelog-src.md
-          if [ "$MODELSEL" = "all" ]; then
-            export MODELS="RT-BE96U RT-BE86U RT-BE88U GT-BE98_PRO GT-BE98 GT-BE19000 BQ16 BQ16_PRO"
-          else
-            export MODELS="$MODELSEL"
-          fi
+          export MODELS
           export DATE="$(date -u +%Y-%m-%d)"
+          BEFORE="$(git rev-parse HEAD)"
           python3 /tmp/refresh_manifest.py
 
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add updates/manifest_3006.txt releases/latest.json updates/notes/
+          # Nothing but the update files may be staged for main: a change anywhere
+          # else means the script wrote where it must not, and nothing is committed.
+          OUTSIDE="$(git diff --cached --name-only | grep -v -E '^(updates/manifest_3006\.txt|updates/notes/[^/]+\.txt|releases/latest\.json)$' || true)"
+          if [ -n "$OUTSIDE" ]; then
+            echo "::error::the manifest refresh staged a file outside the update files: $OUTSIDE"
+            exit 1
+          fi
+          # PREVIEW: show what would be committed to main, and commit nothing.
+          if [ "$MANIFEST_MODE" = "preview" ]; then
+            PV="$RUNNER_TEMP/manifest-preview"
+            mkdir -p "$PV/updates/notes" "$PV/releases"
+            git diff --cached > "$PV/manifest.diff" || true
+            cp updates/manifest_3006.txt "$PV/updates/"
+            cp "updates/notes/Reaper_$V.txt" "$PV/updates/notes/" 2>/dev/null || true
+            cp releases/latest.json "$PV/releases/" 2>/dev/null || true
+            {
+              echo "main is at $BEFORE"
+              echo "dispatched ref: $SRC_REF"
+              echo "version: $V"
+              echo "models: $MODELS"
+              echo "files that would change:"
+              git diff --cached --name-status | sed 's/^/  /'
+            } > "$PV/README.txt"
+            {
+              echo "## Manifest PREVIEW for $V - nothing was committed to main"
+              echo ""
+              echo "main is at \`${BEFORE:0:12}\`. Files that would change:"
+              echo ""
+              echo '```'
+              git diff --cached --name-status
+              echo '```'
+              echo ""
+              echo "Lines that would change in \`updates/manifest_3006.txt\` (model, variant, version):"
+              echo ""
+              echo '```diff'
+              git diff --cached -U0 -- updates/manifest_3006.txt | grep -E '^[+-][^+-]' | cut -d'#' -f1-3 || true
+              echo '```'
+              echo ""
+              echo "The full difference and the files are in the run artifact \`manifest-preview\`."
+              echo "To write it: dispatch this workflow again on the same branch with publish ticked and manifest = write-only."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "preview: nothing committed, nothing pushed"
+            exit 0
+          fi
           if git diff --cached --quiet; then
             echo "manifest already advertises $V -- nothing to commit"
             exit 0
           fi
-          if [ "$SRC_REF" = "refs/heads/Dev" ]; then
+          if [ "$SRC_REF" = "refs/heads/Dev-Uni" ]; then
             git commit -m "updates: advertise Reaper $V on the beta line of the firmware update manifest [skip ci]"
           else
             git commit -m "updates: advertise Reaper $V in the firmware update manifest [skip ci]"
@@ -805,6 +909,15 @@ jobs:
           echo "::error::could not push the manifest refresh after 3 attempts"
           exit 1
 
+      - name: Upload the manifest preview
+        if: inputs.manifest == 'preview'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifest-preview
+          path: ${{ runner.temp }}/manifest-preview/
+          if-no-files-found: error
+          retention-days: 30
+
       # v2.7.3: routers verify the manifest signature FAIL-CLOSED against a
       # public key baked into the firmware. The private key is deliberately
       # OFFLINE-ONLY - never a repo file and never a CI secret, because the
@@ -815,7 +928,7 @@ jobs:
       # above are already live, and this red X is the reminder that fielded
       # >=v2.7.3 boxes report "check failed" until the .sig is pushed.
       - name: Signature status (offline key - manual step when red)
-        if: always() && steps.checkout.outcome != 'failure'
+        if: always() && steps.checkout.outcome != 'failure' && inputs.manifest != 'preview'
         run: |
           # Gated by build-scripts/signing.conf: while the owner has manifest
           # signing shelved (MANIFEST_SIGNING=off) this step is a green no-op.

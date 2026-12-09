@@ -15,6 +15,16 @@ WHAT IT CHECKS (alpha lean only; the other lines have no such list and skip):
     that takes a new drop takes both objects from it, and this table is updated in the same change.
 RULE for the list: before an object goes on it, find every closed object that needs its exports and confirm they are
 the same generation, or keep the model's own copy with a -MODEL mark.
+
+PRE-LINK (partner check 2026-12-05). "The same bytes on every 3006.102.10 model" is not enough either: the BQ16 and
+BQ16 Pro are built with pre-link (MSSID_PRELINK) and the four 3006.102.10 models are not. rc's obd_eth.o and the
+nvram program of those four are builds WITHOUT it: they link on a BQ16 and never call the pre-link functions the
+model's own obd.o, amas_prelink.o, libamas-utils.so and the open shared code provide (the Ethernet onboarding
+lock, the bundle-key check, the pre-link settings filter). Nothing fails at build time. Checked here:
+  - both lines carry exactly -BQ16 -BQ16_PRO, and libnvram.so stays shared (it holds the caller check);
+  - in both archives obd_eth.o and nvram are the models' own (recorded hash), each names its pre-link import,
+    and the model's obd.o names the lock it provides.
+RULE: before a model takes a shared copy, compare what its own copy imports with what the shared copy imports.
 Exit 0 pass, 1 fail, 77 skipped (no list in this lean)."""
 import hashlib, os, sys, tarfile
 
@@ -58,6 +68,36 @@ for model, (want_cd, want_sql) in sorted(PAIRS.items()):
     check("%s: conn_diag.o and conn_diag-sql.o in its archive are the pair of one drop" % model,
           got.get("conn_diag.o") == want_cd and got.get("conn_diag-sql.o") == want_sql,
           "conn_diag.o %s, conn_diag-sql.o %s" % (str(got.get("conn_diag.o"))[:12], str(got.get("conn_diag-sql.o"))[:12]))
+
+# ---- pre-link models keep the objects built with pre-link
+OBD, NVR, LNV = "rc/prebuild/MODEL/obd_eth.o", "wlan/nvram/prebuilt/nvram", "wlan/nvram/prebuilt/libnvram.so"
+check("obd_eth.o: BQ16 and BQ16_PRO keep their own copy, and only they", rows.get(OBD) == ["-BQ16", "-BQ16_PRO"], rows.get(OBD))
+check("the nvram program: BQ16 and BQ16_PRO keep their own copy, and only they", rows.get(NVR) == ["-BQ16", "-BQ16_PRO"], rows.get(NVR))
+check("libnvram.so stays the shared copy on every model (it carries the caller check)", rows.get(LNV) == [], rows.get(LNV))
+PRELINK_OWN = {   # sha256 of the copies of ASUS GPL 102_39442, the same file for both models
+    "obd_eth.o": "5b580c2553aaa439952007804f8e1b6b43d834d1c8f214f87e36d038fa945a9a",
+    "nvram":     "4ee87f6bf2e2d6bb1af9a263ab050319e983f89c478860407ea30272129bebe3",
+}
+for model, sysdep in (("BQ16", "bq16"), ("BQ16_PRO", "bq16_pro")):
+    arch = os.path.join(LEAN, "overlays", model + "-platform.tar.gz")
+    if not os.path.isfile(arch):
+        check("%s: platform archive present" % model, False, arch); continue
+    names = {"release/src/router/rc/prebuild/%s/obd_eth.o" % model: "obd_eth.o",
+             "release/src/router/rc/prebuild/%s/obd.o" % model: "obd.o",
+             "release/src-rt-5.04behnd.4916/router-sysdep.%s/wlan/nvram/prebuilt/nvram" % sysdep: "nvram"}
+    blob = {}
+    with tarfile.open(arch, "r:gz") as t:
+        for m in t:
+            if m.name in names:
+                blob[names[m.name]] = t.extractfile(m).read()
+                if len(blob) == 3: break
+    sha = dict((k, hashlib.sha256(v).hexdigest()) for k, v in blob.items())
+    check("%s: obd_eth.o and the nvram program in its archive are the model's own" % model,
+          sha.get("obd_eth.o") == PRELINK_OWN["obd_eth.o"] and sha.get("nvram") == PRELINK_OWN["nvram"],
+          "obd_eth.o %s, nvram %s" % (str(sha.get("obd_eth.o"))[:12], str(sha.get("nvram"))[:12]))
+    check("%s: its obd_eth.o takes the pre-link lock its obd.o provides, and its nvram program asks for the pre-link filter" % model,
+          b"prelink_lock_acquire" in blob.get("obd_eth.o", b"") and b"prelink_lock_acquire" in blob.get("obd.o", b"")
+          and b"pass_prelink_interface" in blob.get("nvram", b""))
 
 if fails:
     print("\n%d FAILED" % len(fails)); [print("  - " + f) for f in fails]; sys.exit(1)

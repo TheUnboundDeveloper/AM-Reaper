@@ -79,6 +79,12 @@ harness = r'''
 #include <stdarg.h>
 #define REAPER_RW_DIR "rw"
 #define REAPER_TMPDIR "tmp"
+/* 2026-12-11: the piece cut below now also holds rwarden_seed_tokens() (the list of every entry a seed can add, for
+ * the Security Review), which names the other seeds' constants; they are defined far above the piece */
+#define RW_GEO_HOST_IP "192.0.2.1"
+#define RW_ABUSECH_IPS "192.0.2.2"
+#define RW_LE_IPS "192.0.2.3"
+#define RW_DNSALLOW_SEED "example.com"
 static int nvram_match(const char *k, const char *v) { char e[64]; const char *g; snprintf(e, sizeof(e), "NV_%s", k); g = getenv(e); return g && !strcmp(g, v); }
 static int stub_eval(const char **a) { int i; printf("EVAL"); for (i = 0; a[i]; i++) printf(" %s", a[i]); printf("\n"); return 0; }
 #define eval(...) stub_eval((const char *[]){ __VA_ARGS__, NULL })

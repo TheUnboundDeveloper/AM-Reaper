@@ -48,6 +48,7 @@ import os
 import re
 import json
 import sys
+import urllib.error
 import urllib.request
 
 TOK = os.environ.get("GH_TOKEN", "")
@@ -116,8 +117,17 @@ def gather():
     latest = {}     # short model key -> [entry, ...]
     for prod in MODELS:
         tag = "%s-%s" % (V, prod)
-        rel = json.loads(api("https://api.github.com/repos/%s/releases/tags/%s"
-                             % (REPO, tag)))
+        try:
+            rel = json.loads(api("https://api.github.com/repos/%s/releases/tags/%s"
+                                 % (REPO, tag)))
+        except urllib.error.HTTPError as e:
+            # 2026-12-06: a manifest-only run started while the build was still running (v4.0.0) ended in a bare
+            # "HTTP Error 404" traceback. Name the release and say what to do; nothing has been written yet.
+            if e.code == 404:
+                sys.exit("release %s is not published - the manifest is written from the PUBLISHED releases of %s. "
+                         "Wait for the build run to publish them (its Publish job), then start this again. "
+                         "Nothing was written." % (tag, V))
+            raise
         assets = {a["name"]: a for a in rel["assets"]}
         shas = sha_map(assets)
         entries = []

@@ -22,6 +22,7 @@ pages, the three tokens in all 25 packs, the diag line and the markers.
 Exit 0 pass, 1 fail, 77 skipped (no router source tree; the compiled half also needs gcc and sh).
 """
 import codecs, json, os, re, shutil, stat, subprocess, sys, tempfile
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -90,7 +91,7 @@ miss2 = [p for p in packs if not re.search(r"^RFW_384=.*%2", open(os.path.join(w
 check("RFW_384 carries %2 (the example path) in every pack", not miss2, miss2)
 dg = read("others/reaper_diag")
 check("reaper_diag v1.3.45 counts files and folders under /jffs in section 3, with a WARN finding",
-      'VER="REAPER-DIAG v1.3.62"' in dg and 'echo "  /jffs world-write : files=${JWF:-0} folders=${JWD:-0}' in dg
+      diag_ver.ver_line(dg) in dg and 'echo "  /jffs world-write : files=${JWF:-0} folders=${JWD:-0}' in dg
       and "file(s) or folder(s) under /jffs are writable by any user, set since the last boot" in dg)
 # ---------------------------------------------------------------- 2026-10-21 field: IPsec's ca_files
 # ca_init.sh came back 0777 after the sweep: rc_ipsec.c wrote every root-run script 0777 and left the

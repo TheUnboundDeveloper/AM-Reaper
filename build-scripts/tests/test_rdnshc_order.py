@@ -17,7 +17,10 @@ the order for every face state over the shapes the firmware writes; then pins th
 classifies lines per face, probes both faces, writes the per-family markers and calls the helper;
 reaper_fw's gate script walks both families on their own markers; libshared builds the helper and
 shared.h exposes it; the markers pin the staged rc. Exit 0 pass, 1 fail, 77 skipped (no gcc, or
-no router source tree - argv[1] or REAPER_ROUTER_SRC)."""
+no router source tree - argv[1] or REAPER_ROUTER_SRC).
+
+2026-12-11 (review 2026-12-10 C-7, REAPER-FW-NOTEAR): the rules engine declares REAPER_FWHC in its nat commit, so the
+gate's re-close on a rebuild tests the live chain only on the rule-by-rule path; the re-close pin reads that form."""
 import os, re, shutil, subprocess, sys, tempfile
 
 def skip(msg):
@@ -173,9 +176,11 @@ check("reaper_fw's gate script walks both families on their own markers",
       '#define RFW_HC_DOWN4 "/tmp/reaper/rdnshc.down4"' in fw and '#define RFW_HC_DOWN6 "/tmp/reaper/rdnshc.down6"' in fw
       and 'case $T in iptables) F=ipv4; M=" RFW_HC_DOWN4 ";; *) F=ipv6; M=" RFW_HC_DOWN6 ";; esac' in fw
       and 'if [ -e " RFW_HC_STATE " ] || [ -e $M ]; then' in fw)
+# 2026-12-11 (REAPER-FW-NOTEAR): batched, the chain is declared in the same commit, so the existence test of the live
+# chain runs only on the rule-by-rule path - the per-family marker test in front of it is unchanged
 check("a ruleset rebuild re-closes each family on its own marker, not only on the whole-server state",
-      '{ [ -e " RFW_HC_STATE " ] || [ -e " RFW_HC_DOWN4 " ]; } && iptables -t nat' in fw
-      and '{ [ -e " RFW_HC_STATE " ] || [ -e " RFW_HC_DOWN6 " ]; } && ip6tables -t nat' in fw)
+      '{ [ -e " RFW_HC_STATE " ] || [ -e " RFW_HC_DOWN4 " ]; } && { [ \\"$RFWB\\" != 0 ] || iptables -t nat' in fw
+      and '{ [ -e " RFW_HC_STATE " ] || [ -e " RFW_HC_DOWN6 " ]; } && { [ \\"$RFWB\\" != 0 ] || ip6tables -t nat' in fw)
 check("reaper_fw's gate script flushes only the family it switched",
       "flush() {" in fw and "flush $F" in fw and "for _f in ipv4 ipv6; do case" not in fw)
 check("reaper_fw's gate script names the family in both log lines",

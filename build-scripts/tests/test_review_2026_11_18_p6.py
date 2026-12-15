@@ -20,6 +20,7 @@
 Exit 0 pass, 1 fail, 77 skipped (no router source: pass release/src/router or set REAPER_ROUTER_SRC).
 """
 import os, re, shutil, subprocess, sys, tempfile, time
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("REAPER_ROUTER_SRC", "")
 if not SRC or not os.path.isfile(os.path.join(SRC, "rc", "services.c")):
@@ -180,7 +181,7 @@ int main(int argc, char **argv) { unsigned char b[600], o[600]; size_t n = 0; co
 
     # ======================= P6-4-G1/G2/G3 diag =======================
     dg = read("others/reaper_diag")
-    check("diag: v1.3.61 in the script and on the page", 'VER="REAPER-DIAG v1.3.62"' in dg and "REAPER-DIAG v1.3.62</span>" in read("www/Reaper_Diag.asp"))
+    check("diag: v1.3.61 in the script and on the page", diag_ver.ver_line(dg) in dg and diag_ver.page_span(dg) in read("www/Reaper_Diag.asp"))
     check("diag: the arg stage runs second - after the literals, before client names and e-mail (URL credentials before the e-mail shape)",
           re.search(r'^SAN_STAGES="lit arg ctx mail mac ip6 ip4"$', dg, re.M) is not None)
     ma = re.search(r"^cat > \"\$AWKP\.arg\" <<'AWKEOF'\n(.*?)^AWKEOF$", dg, re.S | re.M)

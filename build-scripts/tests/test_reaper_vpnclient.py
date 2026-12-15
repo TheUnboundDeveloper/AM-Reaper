@@ -92,7 +92,7 @@ check("OpenVPN: restart/stop_vpnclientN + start_vpnroutingN + restart_dnsmasq fo
       "S.push('restart_vpnclient' + OU)" in T and "S.push('stop_vpnclient' + OU)" in T and "S.push('start_vpnrouting' + OU)" in T
       and "if (has('vpn_client_adns') && onNow) S.push('restart_dnsmasq');" in T and ";;" not in C)
 check("WireGuard: restart_wgc N / stop_wgc N for the edited client only (never the unit-less restart_wgc = all five), start_vpnrouting0 for enable / killswitch",
-      "S.push('restart_wgc ' + WU)" in T and "S.push('stop_wgc ' + WU)" in T and "if (has('wgc_enable', 'wgc_enforce')) S.push('start_vpnrouting0');" in T
+      "S.push('restart_wgc ' + WU)" in T and "S.push('stop_wgc ' + WU)" in T and "if (has('wgc_enable', 'wgc_enforce', 'wgc_dns')) S.push('start_vpnrouting0');" in T   # + wgc_dns 2026-12-13: Policy Routing's lookup guard is built from it
       and "'restart_wgc'" not in C and "'restart_wgc;" not in C)
 check("PPTP / L2TP: restart_vpncall (the only dispatch that reaches legacy_start_vpnc); the saved-servers lists alone save with saveNvram",
       "S.push('restart_vpncall')" in T and "if (!S.length) S.push('saveNvram');" in T)
@@ -106,7 +106,7 @@ check("a tunnel restart / stop, redirect-all and killswitch ask first; cancel po
       # 2026-11-16: the Killswitch also asks when Redirect leaves "No" with a switch still stored on (it starts to count)
       and "if (changed.vpn_client_enforce === '1' || (NV.vpn_client_rgw === '0' && changed.vpn_client_rgw && changed.vpn_client_rgw !== '0' && q('t_ov_enforce').checked)) ask.push(" in T)
 check("a TUN/TAP change re-applies the routing rules (the Killswitch does not count on TAP)",
-      "if (has('vpn_clientx_eas', 'vpn_client_rgw', 'vpn_client_enforce', 'vpn_client_if')) S.push('start_vpnrouting' + OU);" in T)
+      "if (has('vpn_clientx_eas', 'vpn_client_rgw', 'vpn_client_enforce', 'vpn_client_if', 'vpn_client_adns')) S.push('start_vpnrouting' + OU);" in T)   # + Accept DNS 2026-12-13 (as above)
 check("imports, resets and an instance switch with unsaved changes ask first", T.count("if (!confirm(`<#RVCL_") >= 4 and T.count("tabDirty(") >= 2)
 
 # ---- secrets (rule 12) ----

@@ -33,6 +33,15 @@ WHAT THIS PINS.
       on a fixture with duplicate tuples and reverse-direction rows; and a mutant that prefers the reply-direction
       row must DIFFER (so the fixture really exercises the tie-break).
 Exit 0 pass, 1 fail, 77 skipped (no router tree; (B)/(C) also need gcc and dash on Linux).
+
+2026-12-11: the hook script that ends every layer's apply now loads its front chains in one restore per stack of
+its own (when something changed); those loads are counted apart, so the four restores of Gatekeeper's own apply
+are still pinned exactly.
+
+2026-12-11 (review 2026-12-10 C-7, REAPER-WARDEN-NOTEAR): Warden's apply.sh no longer runs the teardown before its
+batched build - each chain is emptied and refilled inside its commit, and a chain the build no longer has is removed
+after the commit. The source pin follows; the model now takes a -D line inside a restore (the rules engine and guest
+isolation move a nat jump inside the commit). Every state-equality check below is unchanged.
 """
 import fcntl, json, os, random, re, shutil, subprocess, sys, tempfile
 
@@ -76,9 +85,12 @@ check("Warden: one teardown text (RW_SH_TEARDOWN) - both stacks, front-chain + l
 check("Warden: rw_teardown_rules() runs it through ONE sh (no per-command doSystem)",
       "static void rw_teardown_rules(void)\n{\n\tsystem(RW_SH_TEARDOWN);\n}" in rw and 'doSystem("while %s -D' not in rw)
 ga = sl(rw, "static void rw_gen_apply(void)", "/* The updater: fetches")
-check("Warden: apply.sh emits the same text, after the set replay and before the batched build",
-      "fputs(RW_SH_TEARDOWN, f);" in ga and ga.index("rw_emit_cidrs(f, \"rw_ban\"") < ga.index("fputs(RW_SH_TEARDOWN, f);")
-      < ga.index("fputs(RW_SH_BATCH_BEGIN, f);") < ga.index("fputs(RW_SH_BATCH_COMMIT, f);") < ga.index("REAPER_HOOK_RUN"))
+# 2026-12-11 (REAPER-WARDEN-NOTEAR): apply.sh no longer emits the teardown text; the set replay still comes first, and
+# the chains this build lacks are removed after the commit and before hook.sh
+check("Warden: apply.sh emits NO teardown; set replay, batched build, commit, the removal of what the build lacks, hook.sh",
+      "fputs(RW_SH_TEARDOWN, f);" not in ga and "REAPER-WARDEN-NOTEAR" in ga
+      and ga.index("rw_emit_cidrs(f, \"rw_ban\"") < ga.index("fputs(RW_SH_BATCH_BEGIN, f);") < ga.index("fputs(RW_SH_BATCH_COMMIT, f);")
+      < ga.index('"  $T -F RW_SELF 2>/dev/null; $T -X RW_SELF') < ga.index("REAPER_HOOK_RUN"))
 st = sl(rw, "static void rw_stop(int teardown);", "/* 1 when the whitelist")
 check("Warden: stop_rwarden() = rw_stop(1); the teardown is conditional only inside rw_stop",
       "void stop_rwarden(void)\n{\n\trw_stop(1);\n}" in st and "\tif (teardown)\n\t\trw_teardown_rules();\n" in st)
@@ -88,7 +100,15 @@ check("Warden: start keeps the chains only when apply.sh runs at once (routing, 
       and "rw_stop(!arm_now);" in sr and "stop_rwarden();" not in sr
       and sr.index("rw_stop(!arm_now);") < sr.index("rw_gen_apply();"))
 check("Warden: a deferred / failed apply tears the kept chains down (the state stop-then-apply left)",
-      'system("sh " RW_APPLY) != 0)) {' in sr and "\t\tif (arm_now)\n\t\t\trw_teardown_rules();\n\t\tlogmessage(\"rwarden\", \"LAN not ready at boot" in sr)
+      'int wbad = !reaper_script_ok(RW_APPLY) || system("sh " RW_APPLY) != 0;' in sr
+      and "\t\tif (wbad && arm_now)\n\t\t\trw_teardown_rules();\n" in sr
+      and "\t\tif (wbad)\n\t\t\tlogmessage(\"rwarden\", \"LAN not ready at boot" in sr)
+# 2026-12-13 (surface review, REAPER-RW-LOCK): that run, and the teardown after a failed one, hold the firewall lock -
+# the one run of Warden's script that had none, while the WAN-up firewall build could be writing the same tables
+check("Warden: the apply at start and its teardown run under the firewall lock, released before the log line",
+      sr.count('file_lock("firewall")') == 1
+      and sr.index('int wlock = file_lock("firewall");') < sr.index("int wbad = ") < sr.index("rw_teardown_rules();", sr.index("int wbad = "))
+          < sr.index("file_unlock(wlock);") < sr.index('logmessage("rwarden", "LAN not ready at boot'))
 
 gm = sl(gk, "#define GK_SH_WRAPPERS", "static void gk_gen_apply(void)")
 check("Gatekeeper: batch shim collects -N/-A per stack AND table, passes every other verb through",
@@ -435,7 +455,7 @@ def ipt_restore(conf, st, fam, args, data):
             continue
         try:
             toks = restore_tokens(line)
-            if toks[:1] not in (["-A"], ["-I"]):
+            if toks[:1] not in (["-A"], ["-I"], ["-D"]):     # 2026-12-11: -D too (a jump moved inside the commit)
                 raise Err("unsupported line")
             ipt_cmd(conf, {"ipt": {fam: {tbl: work}}, "ipset": st["ipset"]}, fam, ["-t", tbl] + toks)
         except Err as e:
@@ -974,6 +994,10 @@ def run(cmd):
             j = json.loads(ln)
             t = j["tool"]
             calls[t] = calls.get(t, 0) + 1
+            # 2026-12-11 (REAPER-HOOK-ATOMIC): the hook script that ends every apply loads its front chains with a
+            # restore of its own now; those are counted apart, so a layer's own restores are still counted alone
+            if t.endswith("-restore") and ":REAPER_HOOK_" in j.get("stdin", ""):
+                calls["hook_restores"] = calls.get("hook_restores", 0) + 1
             a = j["args"]
             # one iptables process per rule of the layer's OWN chains = the build the batch replaces
             if t in ("iptables", "ip6tables") and "-A" in a and a.index("-A") + 1 < len(a) and \
@@ -1072,8 +1096,9 @@ _, ipr, ipb = three_ways("gk", gkb, dict(gk_enable="1", h_gk_rl=four), {}, "Gate
 r20, ipr, ipb = three_ways("gk", gkb, dict(gk_enable="1", gk_default="1", h_gk_rl=twenty), {}, "Gatekeeper open, 20 devices")
 check("Gatekeeper: the batched build runs NO per-rule iptables add for its own chains (the per-rule one runs one per rule)",
       ipb == 0 and ipr > 100, "%d vs %d" % (ipb, ipr))
-check("Gatekeeper: four restores per apply (filter + nat, both stacks)",
-      sum(r20["batched"][2].get(t, 0) for t in ("iptables-restore", "ip6tables-restore")) == 4)
+check("Gatekeeper: four restores per apply (filter + nat, both stacks), plus at most one hook load per stack",
+      sum(r20["batched"][2].get(t, 0) for t in ("iptables-restore", "ip6tables-restore")) - r20["batched"][2].get("hook_restores", 0) == 4
+      and r20["batched"][2].get("hook_restores", 0) <= 2, str(r20["batched"][2]))
 rr, _, _ = three_ways("gk", gkb, dict(gk_enable="1", h_gk_rl=four), {"reject": [["6", "--ctorigdstport"]]},
                       "Gatekeeper with a v6 rule the kernel rejects")
 check("Gatekeeper: the rejected rule still fails ALONE and is counted (failcount equal to the per-rule run, non-zero)",
@@ -1094,7 +1119,8 @@ for comp, binp, nv, chain in (("rw", rwb, dict(rwarden_enable="1", rwarden_geo="
     run([binp, "stop"])
     run([binp, "start"])
     b = state()
-    check("%s: re-arm with ONE teardown == stop (C teardown) + arm (the old double-teardown sequence)" % name, a == b)
+    # 2026-12-11: Warden's re-arm has no teardown at all now (REAPER-WARDEN-NOTEAR); the end state must still be this
+    check("%s: re-arm (one teardown at most; none for Warden) == stop (C teardown) + arm (the old double-teardown sequence)" % name, a == b)
     s = json.loads(a)["ipt"]["4"]["filter"]
     check("%s: armed, hooked from the front chain, and the front chains first in the base chains" % name,
           chain in s and ["-j", "REAPER_HOOK_F"] == s["FORWARD"]["rules"][0] and any(chain in r for r in s["REAPER_HOOK_F"]["rules"]))

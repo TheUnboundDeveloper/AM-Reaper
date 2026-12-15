@@ -22,6 +22,7 @@ the call sites.
 
 Exit 0 pass, 1 fail, 77 skipped (no router source tree: release/src/router as argv[1] or REAPER_ROUTER_SRC)."""
 import os, re, shutil, subprocess, sys, tempfile
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -245,7 +246,7 @@ int main(void) {
     dg = rd("others", "reaper_diag")
     i = dg.find('sec "12d. RADIO CALL STALLS'); j = dg.find('sec "13. ADDONS / JFFS"')
     sec = dg[i:j]
-    check("diag: v1.3.59 on the page and in the script", 'VER="REAPER-DIAG v1.3.62"' in dg and "REAPER-DIAG v1.3.62</span>" in rd("www", "Reaper_Diag.asp"))
+    check("diag: v1.3.59 on the page and in the script", diag_ver.ver_line(dg) in dg and diag_ver.page_span(dg) in rd("www", "Reaper_Diag.asp"))
     check("diag: section 12d reads the switches, the per-radio timeout (not while a task is blocked) and the driver's lines",
           0 < i < j and "nvram get reaper_dhd_ioto" in sec and "nvram get disable_exap" in sec and "nvram get reaper_bgdfs_stock" in sec
           and 'dhd -i "$_w" ioctl_timeout' in sec and sec.find('if [ "${DST:-0}" -gt 0 ]; then') < sec.find('dhd -i "$_w" ioctl_timeout')

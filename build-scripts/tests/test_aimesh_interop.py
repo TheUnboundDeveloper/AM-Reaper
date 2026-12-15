@@ -182,9 +182,34 @@ ok("start_webs_upgrade (Reaper_Firmware.asp): unchanged - release, eject, flash"
 m = re.search(r'nvram set webs_state_info="([^"]+)"', upd)
 if not m:
     die("reaper_webs_update.sh: no webs_state_info literal")
-info = m.group(1).replace("${rem_ver}", "3.4.4")
+# 2026-12-06 (REAPER-FWUPD-BASE): the base part is the offered image's, derived in the script (cases below)
+info = m.group(1).replace("${base_info}", "3006_102_10").replace("${rem_ver}", "3.4.4")
 if "${" in info:
     die("webs_state_info literal has an unexpanded variable: %s" % info)
+
+# the derivation itself, cut out of the script and run under sh: base from the image file name, the router's own
+# when the name carries none, a fixed fallback when neither is usable; fields bounded for the watchdog and the mesh
+a, b = upd.find('\tbase_info=""\n'), upd.find('\tnvram set webs_state_info="${base_info}_Reaper_v${rem_ver}"')
+if not 0 < a < b:
+    die("reaper_webs_update.sh: the base derivation block was not found")
+body = "\n".join(l[1:] if l.startswith("\t") else l for l in upd[a:b].splitlines())
+REL = "https://github.com/TheUnboundDeveloper/AM-Reaper/releases/download/v4.0.0-beta-%s/%s"
+for model, img, fv, bno, want in (
+        ("RT-BE96U", "RT-BE96U_3006_102.10_Reaper_v4.0.0_BETA_nand_squashfs.pkgtb", "3.0.0.6", "102.10", "3006_102_10"),
+        ("GT-BE98_PRO", "GT-BE98_PRO_3006_102.10_Reaper_v4.0.0_BETA_noMCP_nand_squashfs.pkgtb", "3.0.0.6", "102.8", "3006_102_10"),
+        ("BQ16_PRO", "BQ16_PRO_3006_102.8_Reaper_v3.9.0_BETA_nand_squashfs.pkgtb", "3.0.0.6", "102.10", "3006_102_8"),
+        ("RT-BE88U", "RT-BE88U_firmware.pkgtb", "3.0.0.6", "102.10", "3006_102_10"),
+        ("RT-BE88U", "RT-BE88U_3006_1022.100_Reaper_v4.pkgtb", "3.0.0.6", "102.10", "3006_102_10"),
+        ("RT-BE88U", "GT-BE98_3006_102.10_Reaper_v4.0.0.pkgtb", "3.0.0.6", "102.8", "3006_102_8"),
+        ("RT-BE88U", "RT-BE88U_firmware.pkgtb", "junk", "x", "3006_102_10")):
+    sh = ('nvram(){ case "$2" in firmver) echo "%s";; buildno) echo "%s";; esac; }\nmodel="%s"; rem_url="%s"\n%s\necho "$base_info"'
+          % (fv, bno, model, REL % (model, img), body))
+    got = subprocess.run([SH, "-c", sh], capture_output=True, text=True).stdout.strip()
+    if got != want:
+        die("base from %s (own %s): got %r, want %r" % (img, bno, got, want))
+ok("webs_state_info base: from the offered image's name, else the router's own, else 3006_102_10 (7 cases)")
+if "[ ${#rem_ver} -le 11 ] || bad=1" not in upd:
+    die("reaper_webs_update.sh: the version length bound (the mesh daemon's fixed fields) is missing")
 
 # node-side version display: the string split on "_" into firmver, build number and the
 # rest, the 4-digit firmver shown digit by digit (the old string came out "3.0.0.6.Reaper_v...")

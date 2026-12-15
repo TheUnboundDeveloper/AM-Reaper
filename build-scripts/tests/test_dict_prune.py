@@ -109,8 +109,12 @@ def mkwww(packs, pages):
         open(os.path.join(d, n), "wb").write(b)
     return d
 def rb(d, n): return open(os.path.join(d, n), "rb").read()
+def tmpf(data):          # a list file created and opened in one step (mkstemp), never a name picked first and opened later
+    fd, p = tempfile.mkstemp(suffix=".txt")
+    with os.fdopen(fd, "wb") as f: f.write(data)
+    return p
 tmp = []
-lst = tempfile.mktemp(suffix=".txt"); open(lst, "w").write("# comment\nKB\nKC\n\n"); tmp.append(lst)
+lst = tmpf(b"# comment\nKB\nKC\n\n"); tmp.append(lst)
 named = BOM + b"BOM=BOM\nKA=alpha\nKB=beta \xc3\xa9\nKC=gamma\nKD=delta"            # no final newline on purpose
 named_tw = BOM + b"BOM=BOM\nKA=a-tw\nKB=b-tw\nKC=c-tw\nKD=d-tw"
 d = mkwww({"EN.dict": named, "TW.dict": named_tw, "temp.dict": b"x\n"}, {"p.asp": b"<#KA#> <#KD#>"}); tmp.append(d)
@@ -121,7 +125,7 @@ check("named form: listed lines deleted, the rest byte-exact (BOM, UTF-8, no fin
 rc, out = run(TOOL, d, lst)
 check("named form: a second run is a no-op that does not fail the install", rc == 0 and "nothing to drop" in out
       and rb(d, "EN.dict") == BOM + b"BOM=BOM\nKA=alpha\nKD=delta", out)
-lst0 = tempfile.mktemp(suffix=".txt"); open(lst0, "w").write("KX\n"); tmp.append(lst0)
+lst0 = tmpf(b"KX\n"); tmp.append(lst0)
 d = mkwww({"EN.dict": BOM + b"KX=first\nKA=alpha\n", "TW.dict": BOM + b"KX=f-tw\nKA=a-tw\n"}, {"p.asp": b"<#KA#>"}); tmp.append(d)
 rc, out = run(TOOL, d, lst0)
 check("named form: deleting the first line carries the BOM to the next one", rc == 0 and rb(d, "EN.dict") == BOM + b"KA=alpha\n", out)
@@ -134,7 +138,7 @@ rc, out = run(TOOL, d, lst)
 check("named form: REFUSED when the packs would stop being lockstep", rc == 1 and "lockstep" in out and rb(d, "EN.dict") == named, out)
 num = BOM + b"English\nalpha\nbeta\ngamma\ndelta\n"
 num_tw = BOM + b"Chinese\na-tw\nb-tw\nc-tw\nd-tw\n"
-enum = tempfile.mktemp(suffix=".txt"); open(enum, "wb").write(b"0=LANG_EN\n1=KA\n2=KB\n3=KC\n4=KD\n"); tmp.append(enum)
+enum = tmpf(b"0=LANG_EN\n1=KA\n2=KB\n3=KC\n4=KD\n"); tmp.append(enum)
 d = mkwww({"EN.dict": num, "TW.dict": num_tw}, {"p.asp": b"<#1#><#4#>"}); tmp.append(d)
 rc, out = run(TOOL, d, lst, enum)
 check("numbered form: listed lines emptied IN PLACE, line count unchanged (httpd indexes by line)",

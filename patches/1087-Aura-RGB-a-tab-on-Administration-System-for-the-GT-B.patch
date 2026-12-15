@@ -1,0 +1,529 @@
+From 3a8193e235af10ad2e356daafb6296bcab4f2ba1 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Thu, 10 Dec 2026 16:06:31 -0500
+Subject: [PATCH] Aura RGB: a tab on Administration > System for the GT-BE98,
+ GT-BE98 Pro and GT-BE19000
+
+Only where the firmware reports Aura lighting (ui_support "ledg"). Effect, colour and Night
+Mode go through set_ledg.cgi as the stock page sends them; zone count and defaults are read
+from the router. reaper_inject.c lists the tab (and, in the same hunk set, the Firewall page's
+Alerts tab of the Alerts commit).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/httpd/reaper_inject.c |  21 +-
+ release/src/router/www/Reaper_System.asp | 372 ++++++++++++++++++++++-
+ 2 files changed, 387 insertions(+), 6 deletions(-)
+
+diff --git a/release/src/router/httpd/reaper_inject.c b/release/src/router/httpd/reaper_inject.c
+index ca4610fd998..5a12942e4b5 100644
+--- a/release/src/router/httpd/reaper_inject.c
++++ b/release/src/router/httpd/reaper_inject.c
+@@ -349,6 +349,15 @@ static const struct reaper_page_row { const char *name, *to; int shipped; } reap
+ 	 * code and bookmarks still name these addresses. */
+ 	{ "index.asp", "Main_ReaperDash.asp", 0 },
+ 	{ "aimesh.asp", "Reaper_AiMesh.asp", 0 },
++#if defined(RTCONFIG_AURALED)
++	/* REAPER-AURA-TAB (owner 2026-12-08): the stock light-effect page (the device-map frame and the page it frames) is
++	 * replaced by Administration > System > Aura RGB. Both files still ship: the firmware sets ui_support "ledg" only
++	 * while /www/light_effect/light_effect.html exists, and the tab shows on that. So they are shipped = 1 rows: on a
++	 * router their addresses go to the tab, an AiMesh node keeps them. light_effect.html is the one .html row (see
++	 * reaper_output()). */
++	{ "router_light_effect.asp", "Reaper_System.asp?tab=aura", 1 },
++	{ "light_effect.html", "Reaper_System.asp?tab=aura", 1 },
++#endif
+ 	{ "amesh.asp", "Reaper_AiMesh.asp", 0 },	/* device-map/amesh.asp (start_apply.htm) */
+ 	{ "clients.asp", "Reaper_Devices.asp", 0 },	/* device-map/clients.asp (start_apply.htm) */
+ 	{ "gameboost.asp", "Main_ReaperDash.asp", 0 },
+@@ -406,7 +415,7 @@ static const struct reaper_page_row { const char *name, *to; int shipped; } reap
+ 	{ "advanced_aidisk_webdav.asp", "Reaper_USBApps.asp", 0 },
+ 	{ "apps_test.asp", "Reaper_USBApps.asp", 0 },
+ 	{ "getsharelink.asp", "Reaper_USBApps.asp", 0 },
+-	{ "advanced_notification_content.asp", "Main_ReaperDash.asp", 0 },
++	{ "advanced_notification_content.asp", "Reaper_Firewall.asp?t=alerts", 0 },	/* 2026-12-09 REAPER-ALERTS */
+ 	{ "advanced_privacy.asp", "Main_ReaperDash.asp", 0 },
+ 	{ "advanced_web_account_binding.asp", "Main_ReaperDash.asp", 0 },
+ 	{ "aiprotection_group.asp", "Main_ReaperDash.asp", 0 },
+@@ -911,6 +920,16 @@ void reaper_output(struct mime_handler *handler, char *file, FILE *conn_fp)
+ 				return;
+ 			}
+ 		}
++		/* REAPER-AURA-TAB (2026-12-08): a stock .html page with a shipped = 1 row (light_effect.html, the frame of the
++		 * light-effect page) goes to its Reaper page on a router as the .asp rows do. Every other row names an .asp,
++		 * so no other .html can match. */
++		else if (ext && !strcasecmp(ext, ".html") && !reaper_is_node()) {
++			const char *to = reaper_gone_target(file, 1);
++			if (to) {
++				reaper_put_stub(conn_fp, to);
++				return;
++			}
++		}
+ 	}
+ 	mode = reaper_should_inject(handler, file);
+ 	if (overlay && mode == 6)
+diff --git a/release/src/router/www/Reaper_System.asp b/release/src/router/www/Reaper_System.asp
+index 81fd05015d8..c204e8bbba8 100644
+--- a/release/src/router/www/Reaper_System.asp
++++ b/release/src/router/www/Reaper_System.asp
+@@ -65,6 +65,27 @@ table.classes{max-width:760px}
+ .cbd i.dn{background:var(--cb-data,#3987e5)} .cbd i.up{background:var(--cb-alert,#4FB286)}
+ .cbd.before{--cb-acc:initial;--cb-acc-rgb:initial;--cb-acc-deep:initial;--cb-acc-deep-rgb:initial;--cb-acc-dim:initial;--cb-acc-dim-rgb:initial;--cb-acc-hi:initial;--cb-acc-hi-rgb:initial;--cb-tint:initial;--cb-tint-rgb:initial;--cb-tint-deep:initial;--cb-tint-deep-rgb:initial;--cb-ok:initial;--cb-ok-rgb:initial;--cb-ok-deep:initial;--cb-ok-deep-rgb:initial;--cb-ok-pale:initial;--cb-ok-pale-rgb:initial;--cb-data:initial;--cb-data-rgb:initial;--cb-warn:initial;--cb-warn-rgb:initial;--cb-warn-deep:initial;--cb-warn-deep-rgb:initial;--cb-warn-hi:initial;--cb-warn-hi-rgb:initial;--cb-warn-tint:initial;--cb-warn-tint-rgb:initial;--cb-alert:initial;--cb-alert-rgb:initial;--cb-alert-deep:initial;--cb-alert-deep-rgb:initial;--cb-alert-dim:initial;--cb-alert-dim-rgb:initial;--cb-alert-pale:initial;--cb-alert-pale-rgb:initial;--cb-alert-tint:initial;--cb-alert-tint-rgb:initial;--cb-s1:initial;--cb-s1-rgb:initial;--cb-s2:initial;--cb-s2-rgb:initial;--cb-s3:initial;--cb-s3-rgb:initial;--cb-s4:initial;--cb-s4-rgb:initial;--cb-s5:initial;--cb-s5-rgb:initial;--cb-s6:initial;--cb-s6-rgb:initial;--cb-s7:initial;--cb-s7-rgb:initial;--cb-alert-wash:initial}
+ .cbd.after{--cb-acc:#3B82F6;--cb-acc-rgb:59,130,246;--cb-acc-deep:#2563EB;--cb-acc-deep-rgb:37,99,235;--cb-acc-dim:#1E3A8A;--cb-acc-dim-rgb:30,58,138;--cb-acc-hi:#60A5FA;--cb-acc-hi-rgb:96,165,250;--cb-tint:#1E293B;--cb-tint-rgb:30,41,59;--cb-tint-deep:#0F172A;--cb-tint-deep-rgb:15,23,42;--cb-ok:#38BDF8;--cb-ok-rgb:56,189,248;--cb-ok-deep:#0284C7;--cb-ok-deep-rgb:2,132,199;--cb-ok-pale:#BAE6FD;--cb-ok-pale-rgb:186,230,253;--cb-data:#7DD3FC;--cb-data-rgb:125,211,252;--cb-warn:#FACC15;--cb-warn-rgb:250,204,21;--cb-warn-deep:#CA8A04;--cb-warn-deep-rgb:202,138,4;--cb-warn-hi:#FDE047;--cb-warn-hi-rgb:253,224,71;--cb-warn-tint:#17150A;--cb-warn-tint-rgb:23,21,10;--cb-alert:#FB923C;--cb-alert-rgb:251,146,60;--cb-alert-deep:#EA580C;--cb-alert-deep-rgb:234,88,12;--cb-alert-dim:#9A3412;--cb-alert-dim-rgb:154,52,18;--cb-alert-pale:#FED7AA;--cb-alert-pale-rgb:254,215,170;--cb-alert-tint:#1C1208;--cb-alert-tint-rgb:28,18,8;--cb-s1:#3B82F6;--cb-s1-rgb:59,130,246;--cb-s2:#E69F00;--cb-s2-rgb:230,159,0;--cb-s3:#F0E442;--cb-s3-rgb:240,228,66;--cb-s4:#CC79A7;--cb-s4-rgb:204,121,167;--cb-s5:#D55E00;--cb-s5-rgb:213,94,0;--cb-s6:#56B4E9;--cb-s6-rgb:86,180,233;--cb-s7:#009E73;--cb-s7-rgb:0,158,115;--cb-alert-wash:rgba(251,146,60,.16)}
++/* REAPER-AURA-TAB (owner 2026-12-08): the Aura RGB tab (GT-BE98, GT-BE98 Pro, GT-BE19000). The effect buttons, zone
++   preview, hue bar and gradient swatches wrap and shrink with the window. The LED colours themselves (preview, hue bar,
++   swatches) are data the script sets, not interface colours; everything else uses the kit's variables. */
++.fxgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:8px;width:100%;max-width:700px}
++.fxgrid .win{min-height:40px;padding:8px 10px;text-align:center}
++.zones{display:grid;gap:6px;width:100%;max-width:520px}
++.zones .z{height:34px;border-radius:8px;border:1px solid var(--line-soft);background:var(--panel-2)}
++.hueline{display:flex;gap:12px;align-items:center;width:100%;max-width:520px}
++input.hue{-webkit-appearance:none;appearance:none;flex:1 1 200px;min-width:0;height:14px;border-radius:7px;margin:6px 0;outline:none;cursor:pointer}
++input.hue::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bone);border:3px solid var(--bg);box-shadow:0 0 0 1px var(--bone)}
++input.hue::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bone);border:3px solid var(--bg)}
++.pals{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:8px;width:100%;max-width:700px}
++.pals button{height:34px;border-radius:8px;border:1px solid var(--line-soft);cursor:pointer;padding:0}
++.pals button.on{box-shadow:0 0 0 2px var(--bone)}
++.frow.rulesrow{grid-template-columns:minmax(0,1fr)}
++.frow .fh.warn{color:var(--amber)}
++.rules{display:flex;flex-direction:column;gap:8px;width:100%;max-width:780px}
++.rule{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;background:var(--panel-2);border:1px solid var(--line-soft);border-radius:10px;padding:10px 12px}
++.rule .tm{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
++.rule .tm select{min-width:0;width:auto}
++.rule .grow{flex:1 1 auto}
+ /* REAPER-PHONEFIT-BEGIN (2026-11-19, iPhone: the Administration tabs shrank a second after this page opened).
+    A framed page wider than the shell's stage makes the shell widen its frame, and the shell's fit.js then
+    squeezed the shell tab bar for that overflow (fixed in reaper_shell.asp, REAPER-TABBAR-KEEP). This page keeps
+@@ -107,6 +128,7 @@ table.classes{max-width:760px}
+   <button type="button" class="win" data-t="time"><span class="cdot"></span><#RADM_36#></button>
+   <button type="button" class="win" data-t="hw"><span class="cdot"></span><#RADM_80#></button>
+   <button type="button" class="win" data-t="maint"><span class="cdot"></span><#RADM_75#></button>
++  <button type="button" class="win" data-t="aura"><span class="cdot"></span><#BoostKey_Aura_RGB#></button>
+   <button type="button" class="win" data-t="a11y"><span class="cdot"></span><#RADM_82#></button>
+ </div>
+ 
+@@ -229,7 +251,7 @@ table.classes{max-width:760px}
+   <div class="panel" id="p_leds">
+     <h2><#RADM_79#></h2>
+     <div class="secerr"><#RADM_78#></div>
+-    <div class="frow"><div class="fl"><#RADM_44#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_AllLED"><span class="track"></span></label></div></div>
++    <div class="frow" id="r_allled"><div class="fl"><#RADM_44#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_AllLED"><span class="track"></span></label></div></div>
+     <div class="frow" id="r_wpsbtn"><div class="fl"><#WPS_btn_behavior#></div><div class="fc"><select id="s_wpsbtn"></select></div></div>
+     <div class="frow" id="r_boost"><div class="fl"><#RADM_47#></div><div class="fc"><select id="s_turbo_mode"><option value="0"><#RADM_46#></option><option value="2">Aura RGB</option><option value="1" id="o_boost_dfs"><#RADM_48#></option></select></div></div>
+   </div>
+@@ -280,6 +302,41 @@ table.classes{max-width:760px}
+   </div>
+ </div>
+ 
++<!-- ================= AURA RGB (REAPER-AURA-TAB, owner 2026-12-08) =================
++     Only where the firmware reports Aura lighting (ui_support "ledg": GT-BE98, GT-BE98 Pro, GT-BE19000 - the models the
++     stock firmware gives its light-effect page); the tab hides itself on every other model. On these models the
++     Hardware tab's Enable LEDs row moves here at load. Same controls as the stock page: on / off, the effect, one colour
++     for every zone (Static, Breathing, Marquee) or a preset gradient, Night Mode, and the two schedules. -->
++<div class="tab rframe" id="tab_aura">
++  <div class="panel" id="p_aura">
++    <h2><#RADM_89#></h2>
++    <div class="sub"><#RADM_90#></div>
++    <div class="secerr"><#RADM_78#></div>
++    <div class="frow" id="r_aura_on"><div class="fl"><#BoostKey_Aura_RGB#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_aura_on"><span class="track"></span></label></div></div>
++    <div class="frow" id="r_aura_night"><div class="fl"><#BoostKey_Aura_NightMode#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_ledg_night_mode"><span class="track"></span></label></div><div class="fh"><#RADM_92#></div></div>
++    <div class="frow" id="r_aura_ledsoff"><div class="fh warn"><#RADM_93#></div></div>
++  </div>
++  <div class="panel" id="p_aurafx">
++    <h2><#RADM_94#></h2>
++    <div class="secerr"><#RADM_78#></div>
++    <div class="frow rulesrow"><div class="fc"><div class="fxgrid" id="aurafx"></div></div></div>
++    <div class="frow"><div class="fl"><#btn_Preview#></div><div class="fc"><div class="zones" id="aurazones" aria-hidden="true"></div></div></div>
++    <div class="frow" id="r_aura_hue"><div class="fl"><#RADM_95#></div><div class="fc"><div class="hueline"><input type="range" class="hue" id="i_aura_hue" min="0" max="359" step="1"></div></div></div>
++    <div class="frow" id="r_aura_pal"><div class="fl"><#AURA_Scheme_Gradient#></div><div class="fc"><div class="pals" id="aurapals"></div></div></div>
++    <div class="frow" id="r_aura_def"><div class="fl"></div><div class="fc"><button type="button" class="btn ghost small" id="b_aura_def"><#Setting_factorydefault_value#></button></div></div>
++    <div class="frow" id="r_aura_fixed"><div class="fh" id="aurafixed"></div></div>
++  </div>
++  <div class="panel" id="p_aurasched">
++    <h2><#weekSche_Schedule#></h2>
++    <div class="sub" id="aurasub"></div>
++    <div class="secerr"><#RADM_78#></div>
++    <div class="frow"><div class="fl"><#Schedule_Aura_Offline#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_aura_timesched"><span class="track"></span></label></div><div class="fh"><#RADM_98#></div></div>
++    <div class="frow rulesrow" id="r_rules_off"><div class="fc"><div class="rules" id="rules_off" data-k="off"></div></div></div>
++    <div class="frow" id="r_nsched"><div class="fl"><#BoostKey_Aura_NightMode#> <#weekSche_Schedule#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_aura_night_timesched"><span class="track"></span></label></div><div class="fh"><#RADM_99#></div></div>
++    <div class="frow rulesrow" id="r_rules_night"><div class="fc"><div class="rules" id="rules_night" data-k="night"></div></div></div>
++  </div>
++</div>
++
+ <!-- ================= ACCESSIBILITY (REAPER-CBMODE, 2026-11-26) ================= -->
+ <div class="tab rframe" id="tab_a11y">
+   <div class="panel" id="p_cb">
+@@ -356,7 +413,16 @@ var NV = {
+   http_username: U('<% nvram_char_to_ascii("","http_username"); %>'),
+   reaper_cbmode: <% nvram_get_js("reaper_cbmode"); %>,
+   reaper_usb_nosuid: <% nvram_get_js("reaper_usb_nosuid"); %>,
+-  reaper_app_allow: <% nvram_get_js("reaper_app_allow"); %>
++  reaper_app_allow: <% nvram_get_js("reaper_app_allow"); %>,
++  /* REAPER-AURA-TAB: read on every model (empty where the model has no Aura lighting; the tab is hidden there) */
++  ledg_scheme: <% nvram_get_js("ledg_scheme"); %>, ledg_scheme_old: <% nvram_get_js("ledg_scheme_old"); %>,
++  ledg_night_mode: <% nvram_get_js("ledg_night_mode"); %>, ledg_sdn: <% nvram_get_js("ledg_sdn"); %>,
++  ledg_rgb1: <% nvram_get_js("ledg_rgb1"); %>, ledg_rgb2: <% nvram_get_js("ledg_rgb2"); %>, ledg_rgb3: <% nvram_get_js("ledg_rgb3"); %>, ledg_rgb7: <% nvram_get_js("ledg_rgb7"); %>,
++  ledg_night_rgb1: <% nvram_get_js("ledg_night_rgb1"); %>, ledg_night_rgb2: <% nvram_get_js("ledg_night_rgb2"); %>, ledg_night_rgb3: <% nvram_get_js("ledg_night_rgb3"); %>, ledg_night_rgb7: <% nvram_get_js("ledg_night_rgb7"); %>,
++  aura_timesched: <% nvram_get_js("aura_timesched"); %>, aura_sched: U('<% nvram_char_to_ascii("","aura_sched"); %>'),
++  aura_night_timesched: <% nvram_get_js("aura_night_timesched"); %>, aura_night_sched: U('<% nvram_char_to_ascii("","aura_night_sched"); %>'),
++  led_timesched: <% nvram_get_js("led_timesched"); %>, led_sched: U('<% nvram_char_to_ascii("","led_sched"); %>'),
++  aura_off_sched_in_effect: <% nvram_get_js("aura_off_sched_in_effect"); %>, aura_night_sched_in_effect: <% nvram_get_js("aura_night_sched_in_effect"); %>
+ };
+ /* an empty nvram value means the default; compare against what the control shows for it, or every Apply
+    would re-post the default and restart its service */
+@@ -809,8 +875,252 @@ section('p_app', 'access', function(){ setChk('t_reaper_app_allow', isOn(NV.reap
+ section('p_cb', 'a11y', function(){ setChk('t_reaper_cbmode', isOn(NV.reaper_cbmode)); },
+   function(c){ c.reaper_cbmode = chk('t_reaper_cbmode'); });
+ 
++/* --- Aura RGB (REAPER-AURA-TAB, owner 2026-12-08). The stock light-effect page's controls on the kit, checked against the
++       stock 3006.102.39393 / 39442 / 39448 images of the three models that have it. Where it shows: ui_support "ledg",
++       which the firmware sets only while /www/light_effect/light_effect.html ships (so that file stays; its address
++       goes to this tab). What differs per model comes from the router, not from this page: the zone count
++       (ui_support ledg_count: 3 on the GT-BE98 / Pro, 4 on the GT-BE19000), the default colours (nvram defaults of each
++       model's own build) and, as on stock, the gradient presets and the wave colours by product id. Applying: the
++       effect, its colour and Night Mode go through set_ledg.cgi exactly as the stock page sends them (it keeps
++       ledg_scheme_old, hands the change to AiMesh and restarts the LED daemon); the colours of the other effects and
++       the schedules are saved with the page's form. Night colours are not offered: stock's page sends them, but
++       set_ledg.cgi never reads them. --- */
++var AURA = sup('ledg');
++var AZ = parseInt(UI.ledg_count, 10) || 4;   /* stock: 0 or absent reads as 4 */
++var PID = <% nvram_get_js("productid"); %>, COBRAND = <% nvram_get_js("CoBrand"); %>;
++var AU_BE98 = ['GT-BE98', 'GT-BE98_PRO', 'GT-BE96'].indexOf(PID) >= 0;
++var AU_BE19 = ['GT-BE19000', 'GT-BE19000AI', 'GT-BE96_AI'].indexOf(PID) >= 0;
++/* the effects in the stock page's order: [ledg_scheme, label, colour control] - 'hue': one colour for every zone,
++   'pal': a gradient preset, '': the effect's own colours */
++var AFX = [['2', `<#BoostKey_AURA_state_static#>`, 'hue'], ['3', `<#BoostKey_AURA_state_breathing#>`, 'hue'],
++  ['6', `<#BoostKey_AURA_state_wave#>`, ''], ['7', `<#AURA_Scheme_Marquee#>`, 'hue'], ['1', `<#AURA_Scheme_Gradient#>`, 'pal'],
++  ['4', `<#AURA_Scheme_Evolution#>`, ''], ['5', `<#BoostKey_AURA_state_rainbow#>`, '']];
++var ADEF = {scheme: '<% nvram_default_get("ledg_scheme"); %>' || '2', 1: '<% nvram_default_get("ledg_rgb1"); %>',
++  2: '<% nvram_default_get("ledg_rgb2"); %>', 3: '<% nvram_default_get("ledg_rgb3"); %>', 7: '<% nvram_default_get("ledg_rgb7"); %>'};
++/* stock specific_schema.js: the eleven gradient presets (half-scale R,G,B per zone) */
++var APAL = AU_BE19 || (!AU_BE98 && AZ === 4) ? [
++  '128,0,0,128,10,0,128,20,0,128,20,0', '128,10,0,128,30,0,128,50,0,128,50,0', '128,60,0,128,80,0,100,90,0,100,90,0',
++  '70,128,0,20,128,10,0,128,30,0,128,30', '0,60,100,0,110,60,0,128,30,0,128,30', '0,128,128,0,60,128,0,30,128,0,30,128',
++  '0,128,100,0,0,128,50,30,128,50,30,128', '0,0,128,20,10,128,50,20,128,50,20,128', '10,10,128,60,0,128,128,0,100,128,0,128',
++  '100,0,0,120,0,30,100,0,128,100,0,128', '128,0,60,128,0,30,128,0,5,128,0,5'] : [
++  '128,0,0,128,10,0,128,20,0', '128,10,0,128,30,0,128,50,0', '128,60,0,128,80,0,100,90,0', '70,128,0,20,128,10,0,128,30',
++  '0,60,100,0,110,60,0,128,30', '0,128,128,0,60,128,0,30,128', '0,128,100,0,0,128,50,30,128', '0,0,128,20,10,128,50,20,128',
++  '20,0,128,110,0,100,128,0,80', AU_BE98 ? '100,0,0,120,0,30,100,0,128' : '128,0,128,128,0,50,128,0,20', '128,0,60,128,0,30,128,0,5'];
++var AU = {on: false, mode: '2', rgb: {}, touched: false};
++function auFx(m){ var i; for (i = 0; i < AFX.length; i++) if (AFX[i][0] === m) return AFX[i]; return AFX[0]; }
++function auNightShown(){ return NV.ledg_night_mode !== '' && sup('ledg_night_mode'); }
++function auRep(rgb3){ var a = [], i; for (i = 0; i < AZ; i++) a.push(rgb3); return a.join(','); }
++/* hue (0-359, full saturation, half lightness) -> R,G,B at the half scale the router stores (0-128), as stock posts it */
++function auHalfOfHue(h){
++  var x = 1 - Math.abs((h / 60) % 2 - 1), t = [[1, x, 0], [x, 1, 0], [0, 1, x], [0, x, 1], [x, 0, 1], [1, 0, x]][Math.floor(h / 60) % 6];
++  return t.map(function(v){ return Math.ceil(Math.round(v * 255) / 2); }).join(',');
++}
++function auHueOf(s){
++  var p = String(s || '').split(',').map(Number), r = p[0] || 0, g = p[1] || 0, b = p[2] || 0, mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, h;
++  if (!d) return 0;
++  h = mx === r ? ((g - b) / d) % 6 : (mx === g ? (b - r) / d + 2 : (r - g) / d + 4);
++  return Math.round((h * 60 + 360) % 360) % 360;
++}
++function auDefault(m){
++  /* stock get_default_static_color(): CoBrand 20 GT-BE98 family Static default is yellow */
++  if (m === '2' && COBRAND === '20' && AU_BE98) return auRep('128,90,12');
++  return ADEF[m] || '';
++}
++function auWave(night){
++  if (AU_BE98) return night ? '50,0,0,58,0,32,50,0,64' : '100,0,0,120,0,30,100,0,128';
++  if (AU_BE19) return night ? '5,5,50,35,0,50,58,0,58,58,0,58' : '10,10,128,60,0,128,128,0,100,128,0,128';
++  return auRep('0,0,128');
++}
++/* a stored half-scale list -> CSS colours, one per zone (the router doubles them, capped at 255) */
++function auCss(s){
++  var p = String(s || '').split(',').map(function(v){ return Math.min(255, (parseInt(v, 10) || 0) * 2); }), out = [], i;
++  for (i = 0; i < AZ; i++) out.push(p.length >= i * 3 + 3 ? 'rgb(' + p[i * 3] + ',' + p[i * 3 + 1] + ',' + p[i * 3 + 2] + ')' : '');
++  return out;
++}
++function auPaint(){
++  var allOn = q('t_AllLED').checked, on = allOn && q('t_aura_on').checked, night = on && auNightShown() && q('t_ledg_night_mode').checked;
++  var f = auFx(AU.mode), kind = f[2], cols, i, h;
++  q('t_aura_on').disabled = !allOn;
++  show('r_aura_night', on && auNightShown()); show('r_aura_ledsoff', !allOn);
++  q('p_aurafx').classList.toggle('off', !on);
++  q('aurafx').innerHTML = AFX.map(function(x){ var a = x[0] === AU.mode; return '<button type="button" class="win' + (a ? ' on' : '') + '" data-m="' + x[0] + '" aria-pressed="' + a + '">' + hx(x[1]) + '</button>'; }).join('');
++  show('r_aura_hue', kind === 'hue'); show('r_aura_pal', kind === 'pal'); show('r_aura_def', kind !== ''); show('r_aura_fixed', kind === '');
++  if (kind === '') q('aurafixed').textContent = `<#RADM_96#>`.replace('%1', f[1]);
++  if (kind === 'hue' && document.activeElement !== q('i_aura_hue')) q('i_aura_hue').value = auHueOf(AU.rgb[AU.mode]);
++  if (kind === 'pal') q('aurapals').innerHTML = APAL.map(function(p, n){
++    var c = auCss(p).filter(Boolean);
++    return '<button type="button" data-p="' + n + '" class="' + (p === AU.rgb['1'] ? 'on' : '') + '" aria-label="' + hx(f[1] + ' ' + (n + 1)) + '" style="background:linear-gradient(90deg,' + c.join(',') + ')"></button>';
++  }).join('');
++  /* the preview: night shows the model's stored night colours (the ones the lights use; the page cannot change them) */
++  if (kind) cols = auCss(night && NV['ledg_night_rgb' + AU.mode] ? NV['ledg_night_rgb' + AU.mode] : AU.rgb[AU.mode]);
++  else if (AU.mode === '6') cols = auCss(auWave(night));
++  else { cols = []; for (i = 0; i < AZ; i++){ h = Math.round(i * 360 / AZ); cols.push('hsl(' + h + ',100%,' + (night ? 22 : 50) + '%)'); } }
++  q('aurazones').style.gridTemplateColumns = 'repeat(' + AZ + ',minmax(0,1fr))';
++  q('aurazones').innerHTML = cols.map(function(c){ return '<div class="z"' + (c ? ' style="background:' + c + '"' : '') + '></div>'; }).join('');
++}
++section('p_aura', 'aura', function(){
++  if (!AURA){ q('p_aura').classList.add('off'); q('p_aurafx').classList.add('off'); return; }
++  /* Enable LEDs moves here from Hardware on these models (owner 2026-12-08): same control, same field, same restart */
++  var r = q('r_allled'), fh = document.createElement('div');
++  q('p_aura').insertBefore(r, q('r_aura_on')); fh.className = 'fh'; fh.textContent = `<#RADM_91#>`; r.appendChild(fh);
++  var s = NV.ledg_scheme, listed = function(v){ return AFX.some(function(x){ return x[0] === v; }); };
++  AU.on = s !== '' && s !== '0';
++  /* off: the tile and colours come from ledg_scheme_old; a scheme the page does not list falls back to the default */
++  AU.mode = AU.on ? (listed(s) ? s : ADEF.scheme) : (listed(NV.ledg_scheme_old) ? NV.ledg_scheme_old : ADEF.scheme);
++  if (!listed(AU.mode)) AU.mode = '2';
++  ['1', '2', '3', '7'].forEach(function(m){ AU.rgb[m] = NV['ledg_rgb' + m] || auDefault(m); });
++  setChk('t_aura_on', AU.on); setChk('t_ledg_night_mode', isOn(NV.ledg_night_mode));
++  var b = [0, 60, 120, 180, 240, 300, 359].map(function(h){ return 'hsl(' + h + ',100%,50%)'; }).join(',');
++  q('i_aura_hue').style.background = 'linear-gradient(90deg,' + b + ')';
++  auPaint();
++}, function(c){
++  if (!AURA) return;
++  /* untouched, the stored effect stays exactly as it is (8, 9 and 10 are effects the page does not list) */
++  c.ledg_scheme = AU.touched ? (q('t_aura_on').checked ? AU.mode : '0') : NV.ledg_scheme;
++  if (auNightShown()) c.ledg_night_mode = chk('t_ledg_night_mode');
++  ['1', '2', '3', '7'].forEach(function(m){ if (AU.rgb[m] !== (NV['ledg_rgb' + m] || auDefault(m))) c['ledg_rgb' + m] = AU.rgb[m]; });
++});
++section('p_aurafx', 'aura', function(){}, function(c){});
++
++/* --- the two Aura schedules (stock ledScheduler.js): rules TEWWHHMMHHMM joined by '<' - T type (new rules 'M'),
++       E on/off, WW days as a hex bit mask (bit 0 Sunday), start and end; an end at or before the start runs past
++       midnight. At most MaxRule_AURA_SCHED (5) rules each. The scheduler daemon reads them every 10 seconds, so they
++       are saved only (no service). A rule that overlaps an active rule of the other Aura schedule or of the LED
++       schedule asks first, and turns that rule off, as stock does. --- */
++var ASCH = {off: [], night: [], led: [], touched: {}}, AMAX = parseInt(UI.MaxRule_AURA_SCHED, 10) || 5;
++var ASCH_KEY = {off: 'aura_sched', night: 'aura_night_sched', led: 'led_sched'}, ASCH_SW = {off: 'aura_timesched', night: 'aura_night_timesched', led: 'led_timesched'};
++var ASCH_NAME = {off: `<#Schedule_Aura_Offline#>`, night: `<#BoostKey_Aura_NightMode#> <#weekSche_Schedule#>`, led: `<#Schedule_LED_Offline#>`};
++function p2(n){ return ('0' + n).slice(-2); }
++function schParse(s){
++  return String(s || '').split('<').filter(Boolean).map(function(t){
++    var m = /^([A-Z])([01])([0-9A-Fa-f]{2})([01][0-9]|2[0-3])([0-5][0-9])([01][0-9]|2[0-3])([0-5][0-9])$/.exec(t);
++    return m ? {t: m[1], en: m[2] === '1', d: parseInt(m[3], 16) & 127, sh: +m[4], sm: +m[5], eh: +m[6], em: +m[7]} : {raw: t};
++  });
++}
++function schSer(list){
++  return list.map(function(r){
++    return r.raw ? r.raw : r.t + (r.en ? '1' : '0') + p2(r.d.toString(16).toUpperCase()) + p2(r.sh) + p2(r.sm) + p2(r.eh) + p2(r.em);
++  }).join('<');
++}
++/* a rule's minutes in the week, [from, to) pieces; past midnight runs into the next day, Saturday into Sunday */
++function schSlots(r){
++  var out = [], s = r.sh * 60 + r.sm, e = r.eh * 60 + r.em, d, a, b;
++  for (d = 0; d < 7; d++) if (r.d & (1 << d)){
++    a = d * 1440 + s; b = d * 1440 + (e > s ? e : e + 1440);
++    if (b <= 10080) out.push([a, b]); else { out.push([a, 10080]); out.push([0, b - 10080]); }
++  }
++  return out;
++}
++function schHit(x, y){ var A = schSlots(x), B = schSlots(y); return A.some(function(a){ return B.some(function(b){ return a[0] < b[1] && b[0] < a[1]; }); }); }
++function schOpts(n, sel){ var h = '', i; for (i = 0; i < n; i++) h += '<option value="' + i + '"' + (i === sel ? ' selected' : '') + '>' + p2(i) + '</option>'; return h; }
++function schPaint(k){
++  var box = q('rules_' + k), list = ASCH[k];
++  box.innerHTML = list.map(function(r, i){
++    if (r.raw) return '';
++    var days = DAYS.map(function(dn, d){ return '<label class="chk"><input type="checkbox" data-f="d" data-d="' + d + '"' + (r.d & (1 << d) ? ' checked' : '') + '> ' + hx(dn) + '</label>'; }).join('');
++    return '<div class="rule" data-i="' + i + '"><div class="days">' + days + '</div>' +
++      '<div class="tm"><select data-f="sh">' + schOpts(24, r.sh) + '</select><span class="unit">:</span><select data-f="sm">' + schOpts(60, r.sm) + '</select>' +
++      '<span class="unit">-</span><select data-f="eh">' + schOpts(24, r.eh) + '</select><span class="unit">:</span><select data-f="em">' + schOpts(60, r.em) + '</select></div>' +
++      '<div class="grow"></div><label class="tswitch" title="' + hx(`<#RADM_104#>`) + '"><input type="checkbox" data-f="en" aria-label="' + hx(`<#RADM_104#>`) + '"' + (r.en ? ' checked' : '') + '><span class="track"></span></label>' +
++      '<button type="button" class="btn ghost small" data-f="del">' + hx(`<#CTL_del#>`) + '</button></div>';
++  }).join('') + '<div><button type="button" class="btn ghost small" data-f="add"' + (list.length >= AMAX ? ' disabled title="' + hx(`<#RADM_103#>`.replace('%1', AMAX)) + '"' : '') + '>' + hx(`<#CTL_add#>`) + '</button></div>';
++}
++function schSync(){
++  show('r_rules_off', q('t_aura_timesched').checked);
++  show('r_nsched', sup('AURA_NIGHT_SCHED')); show('r_rules_night', sup('AURA_NIGHT_SCHED') && q('t_aura_night_timesched').checked);
++}
++/* switching a schedule on with no rule starts one, as stock opens its "add" editor */
++function schOn(k){
++  if (q('t_' + ASCH_SW[k]).checked && !ASCH[k].some(function(r){ return !r.raw; })){
++    ASCH[k].push({t: 'M', en: true, d: 127, sh: 22, sm: 0, eh: 7, em: 0}); ASCH.touched[k] = 1; schPaint(k);
++  }
++  schSync();
++}
++function schEvent(e){
++  var box = e.target.closest ? e.target.closest('.rules') : null, row, k, i, r, f;
++  if (!box) return;
++  k = box.getAttribute('data-k'); f = e.target.getAttribute('data-f');
++  if (f === 'add'){ if (ASCH[k].length < AMAX) ASCH[k].push({t: 'M', en: true, d: 127, sh: 22, sm: 0, eh: 7, em: 0}); }
++  else {
++    row = e.target.closest('.rule'); if (!row) return;
++    i = parseInt(row.getAttribute('data-i'), 10); r = ASCH[k][i]; if (!r) return;
++    if (f === 'del') ASCH[k].splice(i, 1);
++    else if (f === 'd'){ var b = 1 << parseInt(e.target.getAttribute('data-d'), 10); r.d = e.target.checked ? (r.d | b) : (r.d & ~b); }
++    else if (f === 'en') r.en = e.target.checked;
++    else if (f === 'sh' || f === 'sm' || f === 'eh' || f === 'em') r[f] = parseInt(e.target.value, 10) || 0;
++    else return;
++  }
++  ASCH.touched[k] = 1;
++  if (f === 'add' || f === 'del') schPaint(k);
++  dirty();
++}
++section('p_aurasched', 'aura', function(){
++  if (!AURA || !sup('AURA_SCHED')){ q('p_aurasched').classList.add('off'); return; }
++  q('aurasub').textContent = `<#RADM_97#>`.replace('%1', AMAX);
++  ASCH.off = schParse(NV.aura_sched); ASCH.night = schParse(NV.aura_night_sched); ASCH.led = schParse(NV.led_sched);
++  setChk('t_aura_timesched', isOn(NV.aura_timesched)); setChk('t_aura_night_timesched', isOn(NV.aura_night_timesched));
++  schPaint('off'); schPaint('night'); schSync();
++}, function(c){
++  if (!AURA || !sup('AURA_SCHED')) return;
++  c.aura_timesched = chk('t_aura_timesched');
++  c.aura_sched = ASCH.touched.off ? schSer(ASCH.off) : NV.aura_sched;
++  if (sup('AURA_NIGHT_SCHED')){ c.aura_night_timesched = chk('t_aura_night_timesched'); c.aura_night_sched = ASCH.touched.night ? schSer(ASCH.night) : NV.aura_night_sched; }
++  if (ASCH.touched.led) c.led_sched = schSer(ASCH.led);
++});
++/* Apply's checks for the Aura tab: '' or a message, or validate()'s "post nothing" answer when the user says no */
++function auValidate(c){
++  var ks = ['off', 'night'], i, j, k, o, r, other;
++  if (!AURA) return '';
++  function bad(id, m){   /* as validate()'s: the tab opens and the row is marked */
++    var el = q(id), row = el && el.closest ? el.closest('.frow') : null;
++    showTab('aura');
++    if (row){ row.classList.add('bad'); setTimeout(function(){ row.classList.remove('bad'); }, 6000); }
++    return m;
++  }
++  for (i = 0; i < ks.length; i++){
++    k = ks[i];
++    if (c[ASCH_SW[k]] !== '1') continue;
++    for (j = 0; j < ASCH[k].length; j++){
++      r = ASCH[k][j]; if (r.raw || !r.en) continue;
++      if (!r.d) return bad('rules_' + k, `<#FirewallConfig_LanWan_SelectOne#>`);
++      if (r.sh === r.eh && r.sm === r.em) return bad('rules_' + k, `<#RADM_71#>`);
++    }
++  }
++  /* a changed schedule that overlaps an active rule of another one: ask, then turn the other rule off */
++  for (i = 0; i < ks.length; i++){
++    k = ks[i];
++    if (!ASCH.touched[k] || c[ASCH_SW[k]] !== '1') continue;
++    for (j = 0; j < ASCH[k].length; j++){
++      r = ASCH[k][j]; if (r.raw || !r.en) continue;
++      for (other in ASCH_KEY){
++        if (other === k || !(other === 'led' ? NV.led_timesched === '1' : c[ASCH_SW[other]] === '1')) continue;
++        for (o = 0; o < ASCH[other].length; o++){
++          if (ASCH[other][o].raw || !ASCH[other][o].en || !schHit(r, ASCH[other][o])) continue;
++          if (!confirm(`<#RADM_100#>`.replace('%1', ASCH_NAME[other]))) return NOPOST;
++          ASCH[other][o].en = false; ASCH.touched[other] = 1; c[ASCH_KEY[other]] = schSer(ASCH[other]);
++          if (other !== 'led') schPaint(other);
++        }
++      }
++    }
++  }
++  /* a manual on / off while a schedule is in force holds until the schedule's next change (set_ledg.cgi marks it) */
++  var flip = (c.ledg_scheme === '0') !== (NV.ledg_scheme === '0' || NV.ledg_scheme === '') || (c.ledg_night_mode !== undefined && c.ledg_night_mode !== NV.ledg_night_mode);
++  if (flip && (NV.aura_off_sched_in_effect === '1' || NV.aura_night_sched_in_effect === '1')){
++    var nx = AU_NEXT, when = (nx && nx.next_hour) ? ' (' + (DAYS[parseInt(nx.next_wday, 10)] || '') + ' ' + nx.next_hour + ':' + nx.next_minute + ')' : '';
++    if (!confirm(`<#RADM_101#>`.replace('%1', when))) return NOPOST;
++  }
++  /* a network profile's special LED effect (ledg_sdn): a new effect or colour turns it off, as on stock */
++  var lchg = c.ledg_scheme !== NV.ledg_scheme || ['1', '2', '3', '7'].some(function(m){ return c['ledg_rgb' + m] !== undefined; });
++  if (lchg && /1/.test(NV.ledg_sdn)){
++    if (!confirm(`<#RADM_102#>`)) return NOPOST;
++    c.ledg_sdn = '0<0<0';
++  }
++  return '';
++}
++var AU_NEXT = {}; try { AU_NEXT = [<% get_led_aura_next_sched(); %>][0] || {}; } catch (e) {}
++
+ /* ---------- tabs ---------- */
+-var TABS = ['access', 'ssh', 'time', 'hw', 'maint', 'a11y'];
++var TABS = ['access', 'ssh', 'time', 'hw', 'maint', 'aura', 'a11y'];
+ function showTab(t){ rp.tabShow(TABS, t, 'rsys_tab'); }
+ function hideEmptyTabs(){
+   TABS.forEach(function(t){
+@@ -818,7 +1128,8 @@ function hideEmptyTabs(){
+     wins().forEach(function(w){ if (w.getAttribute('data-t') === t) w.classList.toggle('gone', !any); });
+   });
+ }
+-function firstTab(){ return rp.tabFirst('rsys_tab', null, 'access'); }
++/* ?tab= opens a tab (REAPER-AURA-TAB: the stock light-effect page's address comes here as ?tab=aura) */
++function firstTab(){ return rp.tabFirst('rsys_tab', /(^|[?&])tab=([a-z0-9]+)/, 'access'); }
+ 
+ /* ---------- collect, unsaved changes ---------- */
+ function collect(){
+@@ -845,6 +1156,8 @@ var FIELD_CTL = {captcha_enable: 't_captcha', misc_http_x: 't_misc_http_x', enab
+   dns_probe: 't_dns_probe', wandog_enable: 't_wandog_enable', AllLED: 't_AllLED', plc_sleep_enabled: 't_plc_sleep_enabled',
+   usb_idle_enable: 't_usb_idle_enable', reboot_schedule_enable: 't_reboot_schedule_enable', jffs2_scripts: 't_jffs2_scripts',
+   nat_redirect_enable: 't_nat_redirect_enable', reaper_cbmode: 't_reaper_cbmode', reaper_app_allow: 't_reaper_app_allow', reaper_usb_nosuid: 't_reaper_usb_nosuid'};
++/* REAPER-AURA-TAB: the Aura tab's switches */
++FIELD_CTL.ledg_night_mode = 't_ledg_night_mode'; FIELD_CTL.aura_timesched = 't_aura_timesched'; FIELD_CTL.aura_night_timesched = 't_aura_night_timesched';
+ function dirty(){ var changed; try { changed = diff(collect()); } catch (e) { return; } rp.dirtyMark(changed, FIELD_TAB); }
+ 
+ /* ---------- validate: returns '' or the message; the offending field's tab opens and the row is marked ---------- */
+@@ -914,6 +1227,8 @@ function applyAll(){
+   msg('');
+   var c = collect(), err = validate(c), changed, n, k;
+   if (err){ if (err !== NOPOST) msg(err); return; }
++  err = auValidate(c);   /* REAPER-AURA-TAB: the schedules' rules, overlaps and the questions stock asks */
++  if (err){ if (err !== NOPOST) msg(err); return; }
+   changed = diff(c); n = 0; for (k in changed) n++;
+   if (!n){ msg(`<#RADM_63#>`); return; }
+   var S = [], has = function(){ for (var i = 0; i < arguments.length; i++) if (Object.prototype.hasOwnProperty.call(changed, arguments[i])) return true; return false; };
+@@ -934,9 +1249,26 @@ function applyAll(){
+   if (httpd || has('enable_acc_restriction', 'http_client', 'restrict_rulelist', 'sshd_enable', 'sshd_port', 'nat_redirect_enable', 'ntpd_enable', 'ntpd_server_redir')) S.push('restart_firewall');
+   if (has('pwrsave_mode')) S.push('pwrsave');
+   if (has('pagecache_ratio')) S.push('pagecache_ratio');
++  if (has('ledg_sdn')) S.push('restart_ledg');
++  /* REAPER-AURA-TAB: the effect, its colour and Night Mode go to set_ledg.cgi first, as the stock page sends them; the
++     form then saves the rest (with nothing left it is not posted) */
++  var LG = auLedg(c, changed), left = 0;
++  for (k in changed) left++;
+   var script = S.length ? S.join(';') : 'saveNvram', wait = S.length ? (httpd ? 10 : 5) : 1;
+   rp.applying(`<#Reaper_c_applying#>`, httpd ? `<#RADM_62#>` : `<#RADM_61#>`);
+-  rp.post(document.form, changed, script, wait, false);
++  if (LG){
++    var x = new XMLHttpRequest();
++    x.open('GET', '/set_ledg.cgi?' + LG, true);
++    x.onload = function(){
++      var ok = false; try { ok = String((JSON.parse(x.responseText) || {}).statusCode) === '200'; } catch (e) {}
++      if (!ok){ q('applying').className = 'applying'; msg(`<#RADM_105#>`); return; }
++      finish();
++    };
++    x.onerror = function(){ q('applying').className = 'applying'; msg(`<#RADM_105#>`); };
++    x.send();
++  } else finish();
++  function finish(){
++  if (left) rp.post(document.form, changed, script, wait, false); else wait = 1;
+   setTimeout(function(){
+     if (httpd){
+       /* the web interface moved: follow it (https when it still speaks https, else http) */
+@@ -947,6 +1279,19 @@ function applyAll(){
+     } else if (has('reaper_cbmode')) top.location.reload();   /* the shell / dashboard chrome changes colour too */
+     else location.reload();
+   }, (wait + 4) * 1000);
++  }
++}
++/* REAPER-AURA-TAB: the set_ledg.cgi query for this Apply ('' when the effect, its colour and Night Mode are unchanged);
++   the keys it carries leave `changed`. ledg_rgb is the colour of the effect being set (stock posts it for 1, 2, 3, 7). */
++function auLedg(c, changed){
++  if (!AURA) return '';
++  var sc = c.ledg_scheme, rk = 'ledg_rgb' + sc, has = function(x){ return Object.prototype.hasOwnProperty.call(changed, x); };
++  if (!has('ledg_scheme') && !has('ledg_night_mode') && !(/^[1237]$/.test(sc) && has(rk))) return '';
++  var lg = 'ledg_scheme=' + encodeURIComponent(sc);
++  if (/^[1237]$/.test(sc) && AU.rgb[sc]) lg += '&ledg_rgb=' + encodeURIComponent(AU.rgb[sc]);
++  if (c.ledg_night_mode !== undefined) lg += '&ledg_night_mode=' + encodeURIComponent(c.ledg_night_mode);
++  delete changed.ledg_scheme; delete changed.ledg_night_mode; if (/^[1237]$/.test(sc)) delete changed[rk];
++  return lg;
+ }
+ 
+ /* ---------- credentials (rule 28: chpass + the full stock apply) ---------- */
+@@ -998,6 +1343,23 @@ function boot(){
+   /* which tab each posted field lives on (for the unsaved-change dots) */
+   SECTIONS.forEach(function(s){ if (BROKEN[s.panel]) return; var c = {}, k; try { s.collect(c); } catch (e) { return; } for (k in c) FIELD_TAB[k] = s.tab; });
+   FIELD_TAB.http_client = FIELD_TAB.http_clientlist = FIELD_TAB.dns_probe_content = '';
++  /* REAPER-AURA-TAB: Enable LEDs lives on the Aura RGB tab on these models; the rules' dots follow their tab */
++  if (AURA && !BROKEN.p_aura){ FIELD_TAB.AllLED = 'aura'; FIELD_TAB.led_sched = FIELD_TAB.ledg_sdn = 'aura'; ['1', '2', '3', '7'].forEach(function(m){ FIELD_TAB['ledg_rgb' + m] = 'aura'; }); }
++  if (AURA){
++    on('t_AllLED', 'change', auPaint);
++    on('t_aura_on', 'change', function(){ AU.touched = true; auPaint(); });
++    on('t_ledg_night_mode', 'change', auPaint);
++    on('aurafx', 'click', function(e){ var b = e.target.closest ? e.target.closest('[data-m]') : null; if (!b) return; AU.mode = b.getAttribute('data-m'); AU.touched = true; auPaint(); dirty(); });
++    on('aurapals', 'click', function(e){ var b = e.target.closest ? e.target.closest('[data-p]') : null; if (!b) return; AU.rgb['1'] = APAL[parseInt(b.getAttribute('data-p'), 10)]; auPaint(); dirty(); });
++    on('i_aura_hue', 'input', function(){ AU.rgb[AU.mode] = auRep(auHalfOfHue(parseInt(q('i_aura_hue').value, 10) || 0)); auPaint(); });
++    on('b_aura_def', 'click', function(){ AU.rgb[AU.mode] = auDefault(AU.mode); auPaint(); dirty(); });
++    on('t_aura_timesched', 'change', function(){ schOn('off'); });
++    on('t_aura_night_timesched', 'change', function(){ schOn('night'); });
++    ['rules_off', 'rules_night'].forEach(function(id){
++      on(id, 'change', schEvent);
++      on(id, 'click', function(e){ if (e.target && e.target.tagName === 'BUTTON') schEvent(e); });
++    });
++  }
+ 
+   wins().forEach(function(w){ w.addEventListener('click', function(){ showTab(w.getAttribute('data-t')); }); });
+   on('applybtn', 'click', applyAll);
+-- 
+2.25.1
+

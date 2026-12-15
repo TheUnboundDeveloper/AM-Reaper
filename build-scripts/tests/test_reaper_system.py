@@ -115,8 +115,9 @@ check("httpd sends the stock page's address to Reaper_System.asp and keeps the q
 # and its .tab rules drew a red border and a red hover fill on the page's tab containers.
 check("httpd treats the page as native (bounce, no stock reaper_content.css)", '\t"Reaper_System.asp",' in inj
       and inj.index('\t"Reaper_System.asp",') > inj.index("static const char *reaper_native[]"))
+# 7 tab bodies since 2026-12-08: Aura RGB (REAPER-AURA-TAB; hidden on models without Aura lighting)
 check("each tab body sits in the kit's static frame (.rframe; quiet since 2026-11-28: a trace of the accent, the kit's line), with no hover state",
-      t.count('<div class="tab rframe" id="tab_') == 6 and ".rframe{background:rgba(255,255,255,.022);border:1px solid var(--line)}" in rpcss
+      t.count('<div class="tab rframe" id="tab_') == 7 and ".rframe{background:rgba(255,255,255,.022);border:1px solid var(--line)}" in rpcss
       and not re.search(r"\.(tab|rframe)(\.on)?:hover\s*[,{]", t + rpcss))
 unlisted = sorted(f for f in os.listdir(www) if f.endswith(".asp") and '<meta name="reaper-native" content="1">' in rd(os.path.join(www, f))
                   and ('"%s"' % f) not in inj)
@@ -159,7 +160,8 @@ check("validate(): a page open over IPv6 (':' in location.hostname) asks RADM_81
       ACLQ in VAL and VAL.rstrip().endswith(ACLQ.rstrip() + "\n" + APPQ + "  return '';\n}"), VAL[-700:])
 check("Cancel posts nothing and shows no error",
       "var NOPOST = '\\x01';" in t and "  var c = collect(), err = validate(c), changed, n, k;\n  if (err){ if (err !== NOPOST) msg(err); return; }\n" in t
-      and t.count("NOPOST") == 4)	# the definition, applyAll, the IPv6 question, the app opt-in question
+      and t.count("NOPOST") == 8)	# the definition, applyAll (twice), the IPv6 question, the app opt-in question, and
+				# (REAPER-AURA-TAB, 2026-12-08) the Aura tab's three: schedule overlap, schedule in force, profile LED effect
 fwc = rd(os.path.join(SRC, "rc", "firewall.c"))
 f0 = fwc.find("void write_access_restriction(FILE *fp_ipv4, FILE *fp_ipv6)\n{"); f1 = fwc.find("\n}\n", f0)
 FWA = fwc[f0:f1] if f0 > 0 else ""

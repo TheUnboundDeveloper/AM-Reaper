@@ -16,6 +16,11 @@ WHAT IT CHECKS, by running the shell where there is shell:
       run against a stubbed `ip`;
   (5) the corrected page texts (RWDN_11/18/111/118, RSHD_133) in every pack.
 Exit 0 pass, 1 fail, 77 skipped (no router source tree).
+
+2026-12-11 (review 2026-12-10, REAPER-NODE-MAINLAN): the AiMesh RETURN of the Encrypted DNS block names the main
+bridge. The chain is hooked on every bridge and the node set holds MAC addresses only, so a device on a guest network
+that copied a node's MAC used to leave the block. Check (1) keeps its place test and expects the interface in the
+line, the name checked before it is printed.
 """
 import json, os, re, shutil, subprocess, sys, tempfile
 
@@ -43,9 +48,16 @@ check("the block creates the AiMesh set before the rules and fills it once",
       'eval("ipset", "create", REAPER_AIMESH_SET, "hash:mac", "-exist");' in ens and 'eval("/sbin/reaper_aimesh_sync");' in ens)
 ebr = enc[enc.find("void edns_block_rules(FILE *fp, int v6)"):]
 ebr = ebr[:ebr.find("\n}\n")]
-i_un, i_am, i_rj = ebr.find("DNSF_SRV_UNFILTERED"), ebr.find('"-A REAPER_EDNS -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\\n"'), ebr.find("-j REJECT")
-check("the AiMesh RETURN comes after the No-filtering exemptions and before every REJECT (one line, both families)",
-      0 < i_un < i_am < i_rj and ebr.count("REAPER_AIMESH_SET") == 1, (i_un, i_am, i_rj))
+# 2026-12-11: the line carries the main bridge's name (-i %s, lif); the name is lan_ifname, held to interface-name
+# characters and under 16 of them, br0 otherwise - and that test stands before the line is printed
+i_un, i_am, i_rj = ebr.find("DNSF_SRV_UNFILTERED"), ebr.find('"-A REAPER_EDNS -i %s -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\\n", lif'), ebr.find("-j REJECT")
+check("the AiMesh RETURN comes after the No-filtering exemptions and before every REJECT (one line, both families), on the main bridge only",
+      0 < i_un < i_am < i_rj and ebr.count("REAPER_AIMESH_SET") == 1
+      and '"-A REAPER_EDNS -m set --match-set " REAPER_AIMESH_SET' not in ebr, (i_un, i_am, i_rj))
+i_lif = ebr.find('const char *lif = nvram_safe_get("lan_ifname");')
+i_chk = ebr.find('if (!*lif || strlen(lif) >= 16 || lif[strspn(lif, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")])\n\t\t\tlif = "br0";')
+check("the bridge name in that line is lan_ifname, checked (interface-name characters, under 16) before it is printed; br0 otherwise",
+      0 < i_un < i_lif < i_chk < i_am, (i_lif, i_chk, i_am))
 check("REAPER_AIMESH_SET is the shared set's name", re.search(r'#define REAPER_AIMESH_SET "reaper_aimesh"', rd("rc/rc.h")) is not None)
 
 # ---- (2) Wallguard Save
@@ -60,6 +72,11 @@ st_lists() { :; }
 feed_ok() { [ -n "$2" ]; }
 list_path() { [ -f "$L/$1" ] && echo "$L/$1"; }
 '''
+    # 2026-12-11 (REAPER-SRC-ORIGIN): sync asks the real origin check too - its two functions are lifted from the script
+    # (the bundled lists of these cases are not own sources, so the check passes them)
+    _so = re.search(r"^src_rec\(\) \{[^\n]*\n", wgs, re.M); _sk = re.search(r"^src_ok\(\) \{\n.*?^\}\n", wgs, re.S | re.M)
+    check("wallguard.sh has the origin check sync uses (src_rec, src_ok)", bool(_so and _sk))
+    STUB += 'SRCREC=/nonexistent/lists.src\n' + (_so.group(0) if _so else "") + (_sk.group(0) if _sk else "src_ok() { return 0; }\n")
     w = tempfile.mkdtemp(prefix="wgsync_")
     try:
         D, L = os.path.join(w, "d"), os.path.join(w, "l"); os.makedirs(D); os.makedirs(L)

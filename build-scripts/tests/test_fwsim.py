@@ -27,6 +27,14 @@ drives it two ways.
   negative on the real table.
 Exit 0 pass, 1 fail, 77 skipped (no gcc, or no router source tree - pass release/src/router as
 argv[1] or REAPER_ROUTER_SRC).
+
+2026-12-11 (review 2026-12-10, REAPER-FWSIM-SETMAC and REAPER-NODE-MAINLAN): the walker asked every
+set with the packet's address, so the AiMesh node set (MAC addresses) never matched and a rule
+behind a node's RETURN was shown as enforced for a node the kernel returns before. A set match on
+the source is now asked with the witness's MAC as well. New rows near the end: a node's MAC on the
+main bridge passes a rules-engine DROP; the same MAC on a guest bridge does not, because the RETURN
+names the main bridge; the old rule form (no interface) would let it pass; a MAC that is not in
+the set, a witness with no MAC and a set of addresses are judged as before.
 """
 import json, os, re, shutil, subprocess, sys, tempfile
 
@@ -318,7 +326,7 @@ try:
     addr_tun = ADDR + "4: v6tun0    inet6 2001:db8:4::2/64 scope global \\       valid_lft forever preferred_lft forever\n"
     j6, _, _ = run(witness=None, save6=save6_tun, addr=addr_tun, nv=NV + "ipv6_service=6in4\nipv6_tun_v4end=203.0.113.1\n", tag="g6in4")
     x = wit(j6, "A1v6"); check("v1.9 6in4: A1v6 leaves over v6tun0 and is judged by the tunnel accept", x and x["state"] == "green" and "-o v6tun0" in x["rule"], x)
-    check("v1.9 6in4: the walker reports itself as 1.16 (v1.16 = the opt-in guest paths: G5 / G6 / F2 with the zone switch)", j6.get("ver") == "1.16", j6.get("ver"))
+    check("v1.9 6in4: the walker reports itself as 1.17 (v1.17 = the picked IPv6 destination, IPv6 on WAN unit 0)", j6.get("ver") == "1.17", j6.get("ver"))
     j6b, _, _ = run(witness=None, save6=save6_tun, addr=addr_tun, tag="g6in4neg")
     x = wit(j6b, "A1v6"); check("v1.9 no tunnel service: the same table is red at the tail DROP (the pre-fix picture, still honest)", x and x["state"] == "red" and x["rule"].endswith("-j DROP"), x)
     j6c, _, _ = run(witness=None, nv=NV + "ipv6_service=6in4\n", tag="g6in4v4")
@@ -562,7 +570,7 @@ try:
                      .replace(fwd, fwd + "-A VSERVER -p udp -m udp --dport 51820 -j DNAT --to-destination 192.168.50.1:51820\n"),
                      nv=wgnv, witness=None, tag="c3d")
     x = wit(j, "C3"); check("C3: forwarded to the router's own address but nothing accepts it: red", x and x["state"] == "red", x)
-    check("the simulator reports version 1.16", '"1.16"' in json.dumps(j), str(j)[:200])
+    check("the simulator reports version 1.17", '"1.17"' in json.dumps(j), str(j)[:200])
 
     # D5 - the escape hatch. Gatekeeper enforcement is FORWARD-side; a rule
     # that reached INPUT would lock the admin out of their own router.
@@ -759,7 +767,7 @@ try:
 
     # ---- pass 2 (owner, 2026-09-16): no mislabelled working firewalls ----
     j, out, rc = run(save4=SAVE4, nv=NV, witness=None, tag="p2v")
-    check("pass2: walker is v1.16", j.get("ver") == "1.16", j.get("ver"))
+    check("pass2: walker is v1.17", j.get("ver") == "1.17", j.get("ver"))
 
     # ---- v1.10 (owner, 2026-10-09): a stand-in is never an address a device holds ----
     # The Devices page listed a phone on 192.168.50.123 - the walker's LAN stand-in,
@@ -922,6 +930,59 @@ try:
     s6 = SAVE6[:SAVE6.rfind("COMMIT")] + "-A FORWARD -m set --match-set rw_threat6 src -j DROP\nCOMMIT\n"
     j, out, rc = run(save6=s6, members=MEMBERS + "rw_threat6 2001:db8:ffff::7\n", witness=None, tag="v6p")
     check("v6 picker: the documentation address is claimed, the next candidate is used", j.get("wan6src") == "2606:4700:4700::1111" and "2001:db8:ffff::7" in j.get("wan6src_note", ""), (j.get("wan6src"), j.get("wan6src_note")))
+
+    # ---- v1.17 (field report 2026-12-13, REAPER-FWSIM-V6DST): the IPv6 WAN-bound DESTINATION is picked too ----
+    # A1v6 aimed at one fixed resolver address on tcp/443. With the Encrypted DNS block on, that address is in the
+    # DoH set and "LAN host reaches the WAN over IPv6" read Unsuccessful on a router whose IPv6 worked (a tester with
+    # static IPv6; the IPv4 rows were cured of the same thing on 2026-11-06). The old address stays first.
+    check("v6 dst picker: the old address while nothing claims it (same witness text as before)",
+          j.get("wan6dst") == "2606:4700:4700::1111" and j.get("wan6dst_note") == "", (j.get("wan6dst"), j.get("wan6dst_note")))
+    e6 = SAVE6.replace(":OUTPUT ACCEPT [0:0]\n", ":OUTPUT ACCEPT [0:0]\n:REAPER_EDNS - [0:0]\n") \
+              .replace("-A FORWARD -i br0 -j ACCEPT\n", "-A FORWARD -i br+ -j REAPER_EDNS\n-A FORWARD -i br0 -j ACCEPT\n")
+    e6 = e6[:e6.rfind("COMMIT")] + "-A REAPER_EDNS -p tcp -m tcp --dport 443 -m set --match-set redns_doh6 dst -j REJECT --reject-with tcp-reset\nCOMMIT\n"
+    check("v6 dst fixture: the DoH block is in the table", "REAPER_EDNS -p tcp" in e6 and "-A FORWARD -i br+ -j REAPER_EDNS" in e6)
+    m6 = MEMBERS + "redns_doh6 2606:4700:4700::1111\n"
+    j, out, rc = run(save6=e6, members=m6, witness=None, tag="v6d1")
+    x = wit(j, "A1v6")
+    check("v6 dst picker: with the DoH block on, A1v6 is green and aims at the next candidate",
+          x and x["state"] == "green" and j.get("wan6dst") == "2620:fe::fe" and "2620:fe::fe" in x["witness"]
+          and "2606:4700:4700::1111" in j.get("wan6dst_note", ""), (x, j.get("wan6dst"), j.get("wan6dst_note")))
+    j, out, rc = run(save6=e6, members=m6, tag="v6d2",
+                     witness="X1|the blocked resolver itself over IPv6|6|br0|2001:db8:50::23|2606:4700:4700::1111|tcp|443|NEW|ACCEPT\n")
+    x = wit(j, "X1")
+    check("v6 dst neg: a row that MEANS the blocked address is still refused at the DoH block (the field picture)",
+          x and x["state"] == "red" and "REAPER_EDNS" in x["rule"], x)
+    check("v1.17: the walker reports itself as 1.17", j.get("ver") == "1.17", j.get("ver"))
+
+    # ---- v1.17 (REAPER-FWSIM-V6UNIT): IPv6 is WAN unit 0 whichever unit is primary ----
+    # This firmware has no per-WAN IPv6: shared/rtstate.c wan_primary_ifunit_ipv6() answers 0, and stock writes its v6
+    # WAN rules against get_wan6_ifname(0). With the second WAN primary the walker aimed the v6 rows at that WAN.
+    a2 = ADDR + "5: eth4    inet 203.0.113.9/24 brd 203.0.113.255 scope global eth4\\       valid_lft forever preferred_lft forever\n"
+    s6u = SAVE6.replace("-A FORWARD -i br0 -j ACCEPT", "-A FORWARD -i br0 -o eth0 -j ACCEPT\n-A FORWARD -j DROP")
+    j, out, rc = run(addr=a2, save6=s6u, nv=NV + "wan1_primary=1\nwan1_ifname=eth4\nwan1_proto=dhcp\nipv6_service=dhcp6\n", witness=None, tag="v6u1", wan=None)
+    x4 = wit(j, "A4"); x6 = wit(j, "A4v6"); x = wit(j, "A1v6")
+    check("v6 unit: wan1 primary - the IPv4 WAN rows enter on wan1, the IPv6 WAN rows on wan0",
+          x4 and x6 and x4["witness"].startswith("eth4 ") and x6["witness"].startswith("eth0 "), (x4 and x4["witness"], x6 and x6["witness"]))
+    check("v6 unit: wan1 primary - A1v6 leaves over wan0 and is judged by stock's accept there",
+          x and x["state"] == "green" and "-o eth0" in x["rule"], x)
+    j, out, rc = run(addr=a2, save6=s6u, nv=NV + "wan1_primary=1\nwan1_ifname=eth4\nwan1_proto=dhcp\nipv6_service=disabled\n", witness=None, tag="v6u2", wan=None)
+    x6 = wit(j, "A4v6")
+    check("v6 unit: IPv6 off - nothing changes (the v6 face follows the IPv4 one as before)",
+          x6 and x6["witness"].startswith("eth4 "), x6 and x6["witness"])
+
+    # ---- REAPER-NTP-V6 (2026-12-13): with the NTP intercept on, NTP over IPv6 is refused on the way out. The rule
+    # is a shape the walker must judge by itself (an unknown option would turn every row through it "inconclusive").
+    n6 = SAVE6.replace("-A FORWARD -i br0 -j ACCEPT\n",
+                       "-A FORWARD -i br0 -p udp -m udp --dport 123 -j REJECT --reject-with icmp6-port-unreachable\n-A FORWARD -i br0 -j ACCEPT\n")
+    j, out, rc = run(save6=n6, tag="ntp6",
+                     witness="N1|NTP over IPv6 is refused on the way out|6|br0|2001:db8:50::23|2001:db8:ffff::9|udp|123|NEW|DROP\n"
+                             "N2|other UDP over IPv6 still leaves|6|br0|2001:db8:50::23|2001:db8:ffff::9|udp|4500|NEW|ACCEPT\n")
+    x = wit(j, "N1"); y = wit(j, "N2")
+    check("ntp v6: the refusal is judged (not inconclusive), by its own rule", x and x["state"] == "green" and "--dport 123" in x["rule"], x)
+    check("ntp v6: other UDP is not touched", y and y["state"] == "green", y)
+    j, out, rc = run(save6=n6, witness=None, tag="ntp6g")
+    x = wit(j, "A1v6")
+    check("ntp v6: the generated IPv6 rows are as before with the refusal in the table", x and x["state"] == "green" and j["summary"]["depends"] == 0, (x, j["summary"]))
 
     # ---- 2026-11-16 (bug review A1): G1 reads the Access Intranet pair, G3 witnesses it ----
     # sdn_access_rl is "<a>b" pairs of network indexes; a pair is two-way forwarding between exactly those two
@@ -1588,6 +1649,48 @@ try:
     x = wit(j, "H6")
     check("H6: the out-of-scope row is n/a - never green, never red",
           x and x["state"] == "na" and "reverse-path" in x["note"], x)
+
+    # ------- tier 1: a set of MAC addresses is asked with the witness's MAC (2026-12-11) -------
+    # The AiMesh node set holds MACs. The rules engine's forward chain opens with a RETURN on it, on the main bridge
+    # only (rc/reaper_fw.c: -i "$LANIF"); behind it stands an engine DROP for every source. br54 is a guest bridge
+    # whose way to the WAN the stock rules accept. AA:BB:CC:00:00:05 is the node.
+    NODE = "AA:BB:CC:00:00:05"
+    NRET = "-A REAPER_FWF -i br0 -m set --match-set reaper_aimesh src -j RETURN"
+    NDROP = "-A REAPER_FWF -p tcp -m tcp --dport 8025 -j DROP"
+    def ntable(ret=NRET):
+        t = gx_table(gx_guf("br54"), gx_gui("br54", False), (), [ret, NDROP])
+        return t.replace("-A FORWARD -j REAPER_GUA\n", "-A FORWARD -j REAPER_GUA\n-A FORWARD -i br54 -o eth0 -j ACCEPT\n")
+    NWIT = ("M1|a node on the main bridge leaves the engine before its DROP|4|br0|192.168.50.60|1.1.1.1|tcp|8025|NEW|ACCEPT||%s\n"
+            "M2|another device on the main bridge meets the DROP|4|br0|192.168.50.61|1.1.1.1|tcp|8025|NEW|DROP||AA:BB:CC:00:00:77\n"
+            "M3|a witness with no MAC meets the DROP|4|br0|192.168.50.61|1.1.1.1|tcp|8025|NEW|DROP\n"
+            "M4|a node's MAC on a guest bridge meets the DROP|4|br54|192.0.2.50|1.1.1.1|tcp|8025|NEW|DROP||%s\n"
+            "M5|a set of addresses is still asked with the address|4|eth0|198.51.100.66|192.168.50.10|tcp|445|NEW|DROP||AA:BB:CC:00:00:77\n"
+            "M6|the node's other traffic on the main bridge is accepted as any device's|4|br0|192.168.50.60|1.1.1.1|tcp|443|NEW|ACCEPT||%s\n"
+            % (NODE, NODE, NODE))
+    NMEM = MEMBERS + "reaper_aimesh %s\n" % NODE
+    FWF2 = "filter/REAPER_FWF#2 -p tcp -m tcp --dport 8025 -j DROP"
+    j, out, rc = run(save4=ntable(), addr=ZADDR, members=NMEM, witness=NWIT, tag="nm1")
+    x = wit(j, "M1"); check("node set: a node's MAC on the main bridge matches the set - RETURN at the chain's first rule, then the stock accept (the DROP behind it is not what the kernel applies)",
+                            x and x["state"] == "green" and x["verdict"] == "ACCEPT" and "REAPER_FWF#1 RETURN" in x["path"] and "REAPER_FWF#2" not in x["rule"], x)
+    x = wit(j, "M2"); check("node set: a MAC that is not in the set does not match it - the engine's DROP decides", x and x["state"] == "green" and x["rule"] == FWF2, x)
+    x = wit(j, "M3"); check("node set: a witness that carries no MAC is judged as before", x and x["state"] == "green" and x["rule"] == FWF2, x)
+    x = wit(j, "M4"); check("node set: the SAME node MAC on a guest bridge is not exempt - the RETURN names the main bridge, the engine's DROP decides",
+                            x and x["state"] == "green" and x["verdict"] == "DROP" and x["rule"] == FWF2 and "REAPER_FWF#1 RETURN" not in x["path"], x)
+    x = wit(j, "M5"); check("node set: a set of addresses matches by address when the witness has a MAC too", x and x["state"] == "green" and "RW_DROP#1" in x["rule"], x)
+    x = wit(j, "M6"); check("node set: the node's ordinary traffic is accepted by the stock rule", x and x["state"] == "green" and x["verdict"] == "ACCEPT", x)
+    # the rule as it was before (no interface): the guest-bridge row turns red - this row tells the two forms apart
+    j, out, rc = run(save4=ntable("-A REAPER_FWF -m set --match-set reaper_aimesh src -j RETURN"), addr=ZADDR, members=NMEM, witness=NWIT, tag="nm2")
+    x = wit(j, "M4"); check("node set, the old rule form (no interface): a node's MAC on a guest bridge leaves the engine and is accepted - red",
+                            x and x["state"] == "red" and x["verdict"] == "ACCEPT" and "REAPER_FWF#1 RETURN" in x["path"], x)
+    # the set without the node: the main-bridge row meets the DROP (the set is really asked, not the rule's shape)
+    j, out, rc = run(save4=ntable(), addr=ZADDR, members=MEMBERS, witness=NWIT, tag="nm3")
+    x = wit(j, "M1"); check("node set: with the node not in the set the same row meets the DROP (red: the set's content decides)",
+                            x and x["state"] == "red" and x["verdict"] == "DROP" and x["rule"] == FWF2, x)
+    # the destination side is asked with the address only: a MAC is a source fact
+    j, out, rc = run(save4=ntable("-A REAPER_FWF -i br0 -m set --match-set reaper_aimesh dst -j RETURN"), addr=ZADDR, members=NMEM, witness=NWIT, tag="nm4")
+    x = wit(j, "M1"); check("node set: a match on the DESTINATION is not asked with the source's MAC", x and x["verdict"] == "DROP" and x["rule"] == FWF2, x)
+    check("the walker source: the set match asks mac_in_set() only for a source match and a well-formed MAC",
+          "if (!m && r->set_dir != 2 && p->mac[0] && mac_shape(p->mac, strlen(p->mac)))\n\t\t\tm = mac_in_set(r->set, p->mac);" in open(walker, encoding="utf-8", errors="replace").read())
 
     # ---------------- tier 2: the private fixtures ----------------
     fx = os.environ.get("REAPER_FW_FIXTURES", "")

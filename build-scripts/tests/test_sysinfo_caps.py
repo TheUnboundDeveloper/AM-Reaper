@@ -34,7 +34,28 @@ check("only mapped tokens are shown, one chip per name",
 check("Wi-Fi 6 only where the router is not Wi-Fi 7", "if(tok.indexOf('wifi7')<0) CAPN['11AX']='Wi-Fi 6';" in page)
 check("the raw token chips are gone", "split(/\\s+/).filter(Boolean).sort();" not in page)
 check("page: plain ASCII", all(ord(c) < 0x7f for c in page))
-used = sorted(set(re.findall(r"`<#([A-Za-z0-9_]+)#>`", body)))
+# REAPER-SYSINFO-CAPS (owner 2026-12-12, "Package List = Capabilities"): Hardware QoS by its token; Reaper's own later
+# features named by the page (built into every image), not by new rc_support tokens (the nvram wall: an over-long
+# add_rc_support() fails silently and drops every later token); Aura only with ui_support "ledg".
+check("Hardware QoS: the token Reaper sets (hwqos_classful) has a name", "hwqos_classful:`<#RQOS_75#>`" in body)
+bm = re.search(r"var BUILTIN=\[(.*?)\];", page)
+builtin = re.findall(r"`<#([A-Za-z0-9_]+)#>`", bm.group(1)) if bm else []
+check("built-in features: rules engine, Policy Routing, Wallguard, Dreadwatch, Alerts, Encrypted DNS",
+      builtin == ["RFW_167", "RVR_00", "RSHD_00", "RDWT_00", "RALR_0", "RENC_00"], builtin)
+check("Aura RGB only where the firmware reports the lighting (ui_support ledg)",
+      "var ui={}; try{ ui=[<% get_ui_support(); %>][0]||{}; }catch(e){}" in page
+      and "if(ui.ledg) BUILTIN.push(`<#BoostKey_Aura_RGB#>`);" in page)
+check("built-in features only on a Reaper image, one chip per name",
+      "if(tok.indexOf('reaper')>=0) BUILTIN.forEach(function(b){ var n=String(b).trim(); if(n && !seen[n]){ seen[n]=1; caps.push(n); } });" in page)
+check("no page global for the ui_support reading (rp kit shadow trap): it lives inside the caps function",
+      re.search(r"^var ui\b", page, re.M) is None)
+init = ""
+ip = os.path.join(SRC, "rc", "init.c")
+if os.path.isfile(ip):
+    init = open(ip, encoding="latin1").read()
+check("rc_support does not grow for them (nvram wall): no add_rc_support for the built-in features",
+      not re.search(r'add_rc_support\("(reaper_fw|reaper_pbr|wallguard|dreadwatch|reaper_alerts|ralerts|rednsd|reaper_aura)"\)', init))
+used = sorted(set(re.findall(r"`<#([A-Za-z0-9_]+)#>`", body)) | set(builtin) | {"BoostKey_Aura_RGB"})
 www = os.path.join(SRC, "www")
 packs = sorted(f for f in os.listdir(www) if re.fullmatch(r"[A-Z]{2}\.dict", f))
 bad = {}

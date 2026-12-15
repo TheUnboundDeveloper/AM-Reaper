@@ -1,0 +1,1154 @@
+From 421f0901b8d38b3cb3fa8e894ff6a1867fa6158e Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Mon, 14 Dec 2026 16:23:54 -0500
+Subject: [PATCH] IPv6 client list built in one pass; leases, reservations and
+ Pin IP on networks of their own
+
+The IPv6 client list behind the Wireless Log, the IPv6 log and the DHCP leases is built once for
+a page from the neighbour table of every bridge (up to 1024 neighbours), not once for each
+radio. A device on a network with a subnet of its own (Guest Network Pro, IoT, VLAN) shows its
+IPv6 addresses and its name. DHCP leases list a device's IPv6 addresses under its IPv4 address.
+The Manually Assigned IP list names each reservation's device again. Pin IP is offered only for
+devices on the main LAN subnet.
+
+httpd.h also carries one declaration of the web server change (the remembered sign-ins).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/httpd/Makefile             |   1 +
+ release/src/router/httpd/data_arrays.c        | 103 ++---
+ release/src/router/httpd/httpd.h              |   5 +-
+ release/src/router/httpd/reaper_v6cl.c        | 382 ++++++++++++++++++
+ release/src/router/httpd/reaper_v6cl.h        |  64 +++
+ .../router/httpd/sysdeps/web-broadcom-am.c    |  65 +--
+ release/src/router/rc/rv6names.c              |  72 +++-
+ release/src/router/shared/reaper_leases.c     |   4 +-
+ release/src/router/shared/reaper_v6names.c    |  30 +-
+ release/src/router/www/Reaper_Devices.asp     |  19 +-
+ release/src/router/www/Reaper_Leases.asp      |  19 +-
+ release/src/router/www/Reaper_Network.asp     |   9 +-
+ 12 files changed, 650 insertions(+), 123 deletions(-)
+ create mode 100644 release/src/router/httpd/reaper_v6cl.c
+ create mode 100644 release/src/router/httpd/reaper_v6cl.h
+
+diff --git a/release/src/router/httpd/Makefile b/release/src/router/httpd/Makefile
+index 48f5572522a..7e935a6aca5 100644
+--- a/release/src/router/httpd/Makefile
++++ b/release/src/router/httpd/Makefile
+@@ -153,6 +153,7 @@ OBJS += reaper_inject.o	# reaper: serve-time theme injection
+ OBJS += reaper_survey.o	# reaper: Site Survey escan parser (Reaper_Survey.asp)
+ OBJS += reaper_devname.o	# reaper 2026-11-15: one rule for every device label (Name / Hostname)
+ OBJS += reaper_rand.o	# reaper (review 2026-11-11, B-C2): rand() for every object in httpd, see the file
++OBJS += reaper_v6cl.o	# reaper 2026-12-14 REAPER-V6CL: the IPv6 client list, built in one pass in memory
+ OBJS += apps.o
+ OBJS += sysinfo.o data_arrays.o web-broadcom-am.o
+ 
+diff --git a/release/src/router/httpd/data_arrays.c b/release/src/router/httpd/data_arrays.c
+index 2a4489abc35..9ba5732ba74 100644
+--- a/release/src/router/httpd/data_arrays.c
++++ b/release/src/router/httpd/data_arrays.c
+@@ -54,6 +54,7 @@
+ 
+ #include "data_arrays.h"
+ #include "reaper_devname.h"	/* reaper 2026-11-15: the device-label rule */
++#include "reaper_v6cl.h"	/* reaper 2026-12-14 REAPER-V6CL: the IPv6 client list */
+ #include "httpd.h"
+ #include "iptraffic.h"
+ 
+@@ -101,7 +102,16 @@ static void lease_js_escape(char *out, size_t olen, const char *in)
+ 	out[0] = '\0';
+ 	if (!in)
+ 		return;
+-	for (; *in && o + 5 < olen; in++) {
++	for (; *in && o + 6 < olen; in++) {
++		/* review 2026-11-30 (latent, REAPER-LEASE-LSEP): U+2028 / U+2029 (bytes E2 80 A8 / A9) end a line inside a
++		 * string literal in a pre-2019 browser: written as escapes */
++		if ((unsigned char)in[0] == 0xE2 && (unsigned char)in[1] == 0x80 &&
++		    ((unsigned char)in[2] == 0xA8 || (unsigned char)in[2] == 0xA9)) {
++			memcpy(out + o, (unsigned char)in[2] == 0xA8 ? "\\u2028" : "\\u2029", 6);
++			o += 6;
++			in += 2;
++			continue;
++		}
+ 		if (*in == '<') {
+ 			memcpy(out + o, "\\x3c", 4);
+ 			o += 4;
+@@ -760,20 +770,53 @@ ej_get_route_array(int eid, webs_t wp, int argc, char_t **argv)
+ }
+ 
+ #ifdef RTCONFIG_IPV6
++/* reaper 2026-12-14 REAPER-V6CL (review 2026-12-13, C5): the rows of ipv6clientarray, from the list httpd keeps in
++ * memory (httpd/reaper_v6cl.c: one neighbour dump, one sort; a name from the device's own network). One row is one
++ * MAC on one network. The stock code signalled every dnsmasq and slept 100 ms first; that only rewrites the time
++ * left in the lease files, which no row here prints. */
++static int rv6cl_client_rows(webs_t wp)
++{
++	const struct rv6cl_row *rows;
++	char addrs[RV6CL_ADDRS_LEN], host[40];
++	char host_esc[160];	/* hostname <= 32, lease_js_escape() <= 4x */
++	int n = rv6cl_rows(&rows, 1), i, ret = 0;
++
++	for (i = 0; i < n; i++) {
++		/* REAPER-LEASE-MACSHAPE: a row goes into the page's inline script only for a MAC of the one shape */
++		if (!rv6cl_mac_ok(rows[i].mac) || !rv6cl_addrs(&rows[i], addrs, sizeof(addrs), ", "))
++			continue;
++		/* "<unknown>" = no name: the stock list's own word, which the pages read as empty */
++		if (strlen(rows[i].host) > 32)
++			snprintf(host, sizeof(host), "%.29s...", rows[i].host);
++		else
++			strlcpy(host, rows[i].host[0] ? rows[i].host : "<unknown>", sizeof(host));
++		/* the hostname comes from the client (DHCP / lease): escaped for the inline array */
++		lease_js_escape(host_esc, sizeof(host_esc), host);
++		ret += websWrite(wp, "[\"%s\", \"%s\", \"%s\"],", host_esc, rows[i].mac, addrs);
++	}
++	return ret;
++}
++
++/* <% get_ipv6net_array(); %> writes ipv6cfgarray and ipv6clientarray; <% get_ipv6net_array("clients"); %> the
++ * client array alone (REAPER-V6CL: the DHCP leases page uses nothing else) */
+ int
+ ej_lan_ipv6_network_array(int eid, webs_t wp, int argc, char_t **argv)
+ {
+-	FILE *fp;
+-	char buf[64+32+8192+1];
+-	char *hostname, *macaddr, ipaddrs[8192+1];
+-	char host_esc[160];	/* hostname <= 32 + "...", lease_js_escape() <= 4x */
+ 	char ipv6_dns_str[1024];
+-	char *wan_type, *wan_dns, *p;
+-	int service, i, ret = 0;
++	char *wan_type, *wan_dns, *mode = "";
++	int service, i, ret = 0, on = ipv6_enabled() && is_routing_enabled();
++
++	if (ejArgs(argc, argv, "%s", &mode) >= 1 && mode && !strcmp(mode, "clients")) {
++		ret += websWrite(wp, "var ipv6clientarray = [");
++		if (on)
++			ret += rv6cl_client_rows(wp);
++		ret += websWrite(wp, "[]];\n");
++		return ret;
++	}
+ 
+ 	ret += websWrite(wp, "var ipv6cfgarray = [");
+ 
+-	if (!(ipv6_enabled() && is_routing_enabled())) {
++	if (!on) {
+ 		ret += websWrite(wp, "[]];\n");
+ 		ret += websWrite(wp, "var ipv6clientarray = [");
+ 		ret += websWrite(wp, "[]];\n");
+@@ -840,49 +883,7 @@ ej_lan_ipv6_network_array(int eid, webs_t wp, int argc, char_t **argv)
+ 	ret += websWrite(wp, "[]];\n");
+ 
+ 	ret += websWrite(wp, "var ipv6clientarray = [");
+-
+-	/* Refresh lease file to get actual expire time */
+-	killall("dnsmasq", SIGUSR2);
+-	usleep(100 * 1000);
+-
+-	get_ipv6_client_info();
+-	get_ipv6_client_list();
+-
+-	if ((fp = fopen(IPV6_CLIENT_LIST, "r")) == NULL) {
+-		_dprintf("can't open %s: %s", IPV6_CLIENT_LIST, strerror(errno));
+-		/* reaper 2026-10-23: close the array - returning here left it open and the page script did not parse */
+-		ret += websWrite(wp, "[]];\n");
+-		return ret;
+-	}
+-
+-	while (fgets(buf, sizeof(buf), fp) != NULL) {
+-		char *ptr = buf;
+-
+-		ptr = strsep(&ptr, "\n");
+-		hostname = strsep(&ptr, " ");
+-		macaddr = strsep(&ptr, " ");
+-		if (!macaddr || *macaddr == '\0' ||
+-		    !ptr || *ptr == '\0')
+-			continue;
+-
+-		if (strlen(hostname) > 32)
+-			sprintf(hostname + 29, "...");
+-
+-		ipaddrs[0] = '\0';
+-		p = ipaddrs;
+-		while (ptr && *ptr) {
+-			char *next = strsep(&ptr, ",\n");
+-			if (next && *next)
+-				p += snprintf(p, sizeof(ipaddrs) + ipaddrs - p, "%s%s", *ipaddrs ? ", " : "", next);
+-		}
+-
+-		/* reaper 2026-10-23: the hostname comes from the client (DHCP/lease); escape it for the inline array */
+-		lease_js_escape(host_esc, sizeof(host_esc), hostname);
+-		ret += websWrite(wp, "[\"%s\", \"%s\", \"%s\"],",
+-				 host_esc, macaddr, ipaddrs);
+-	}
+-	fclose(fp);
+-
++	ret += rv6cl_client_rows(wp);
+ 	ret += websWrite(wp, "[]];\n");
+ 	return ret;
+ }
+diff --git a/release/src/router/httpd/httpd.h b/release/src/router/httpd/httpd.h
+index d9000605b1e..eaf979a7998 100644
+--- a/release/src/router/httpd/httpd.h
++++ b/release/src/router/httpd/httpd.h
+@@ -54,7 +54,7 @@
+ #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+ #endif
+ 
+-#define IPV6_CLIENT_LIST        "/tmp/ipv6_client_list"
++/* reaper 2026-12-14 REAPER-V6CL: the IPv6 client list is no file any more (httpd/reaper_v6cl.c) */
+ 
+ /* Generic MIME type handler */
+ struct mime_handler {
+@@ -475,8 +475,6 @@ extern void add_asus_token(char *token);
+ extern int check_token_timeout_in_list(void);
+ extern asus_token_t* search_timeout_in_list(asus_token_t **prev, int fromapp_flag);
+ extern asus_token_t* create_list(char *token);
+-extern void get_ipv6_client_info(void);
+-extern void get_ipv6_client_list(void);
+ extern int inet_raddr6_pton(const char *src, void *dst, void *buf);
+ extern int delete_logout_from_list(char *cookies);
+ extern void set_referer_host(void);
+@@ -536,6 +534,7 @@ extern char HTTPD_LOGIN_FAIL_WAN[32];
+ extern long reaper_login_src_locked(const uaddr *u, int side);	/* side: 0 = LAN, 1 = WAN (REAPER-LL-B1) */
+ extern int reaper_login_src_fail(const uaddr *u, int side);
+ extern void reaper_login_src_ok(const uaddr *u, int side);
++extern void reaper_ll_good_save(void);	/* REAPER-LL-GOODKEEP: after a login try changed the remembered good logins */
+ extern int reaper_login_side_fail(int side);
+ extern long reaper_login_side_locked(const uaddr *u, int side);
+ extern char HTTPD_LAST_LOGIN_FAIL_TS[32];
+diff --git a/release/src/router/httpd/reaper_v6cl.c b/release/src/router/httpd/reaper_v6cl.c
+new file mode 100644
+index 00000000000..04e5d03d4b8
+--- /dev/null
++++ b/release/src/router/httpd/reaper_v6cl.c
+@@ -0,0 +1,382 @@
++/* SPDX-License-Identifier: GPL-2.0-only
++ * Copyright (C) 2026 the Reaper project maintainer
++ * Part of the Reaper hardened Asuswrt-Merlin build. See LICENSE / LICENSE.reaper.
++ *
++ * reaper_v6cl.c - the IPv6 client list httpd prints, built in one pass (REAPER-V6CL, 2026-12-14; review
++ * 2026-12-13, finding C5).
++ *
++ * The Wireless Log, the IPv6 page and the DHCP leases page each show a device's IPv6 addresses. The stock code
++ * behind them wrote one row per address to a file in /tmp, then read that file again from its first line for every
++ * row it compared, clearing 8 KB per line read: the work grew with the square of the address count for every
++ * device, and httpd serves one request at a time. It also took each name from the main network's lease file only,
++ * by MAC alone.
++ *
++ * Here: one netlink neighbour dump (shared/reaper_nd: every br* bridge), one sort by (bridge, MAC), rows kept in
++ * memory for two seconds. No file, no fork, no signal.
++ *
++ *   - A row is one MAC on one bridge. The same MAC seen on two networks is two rows: a lease names a neighbour
++ *     only on the bridge whose DHCP server gave it (the REAPER-V6N-LEASE-NET rule of rc/rv6names.c), so a guest
++ *     that sends DHCP with a main-network device's MAC is not listed under that device.
++ *   - Listed addresses: global unicast 2000::/3, the stock list's own filter (its first-character test).
++ *   - The name is the Hostname of reaper_devname.c: what the client announced, else its lease name unless that is
++ *     the reservation's. Display only.
++ *   - Bounds, all fixed: RV6CL_ND_MAX neighbours, RV6CL_ROW_MAX rows, RV6CL_ADDR_MAX addresses per row,
++ *     RV6CL_LEASE_MAX leases. What is over a bound is left out, in sort order, never half written.
++ *
++ * The first half of this file is pure (tables in, tables out) and is what the host test compiles, with
++ * RV6CL_HOST_TEST defined.
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/types.h>
++#include <sys/socket.h>
++#include <netinet/in.h>
++#include <arpa/inet.h>
++
++#include "reaper_v6cl.h"
++
++int rv6cl_listed(const unsigned char *ip6)
++{
++	return ip6 && (ip6[0] & 0xe0) == 0x20;
++}
++
++int rv6cl_mac_ok(const char *m)
++{
++	int i;
++
++	if (!m || strlen(m) != 17)
++		return 0;
++	for (i = 0; i < 17; i++) {
++		char c = m[i];
++
++		if (i % 3 == 2) {
++			if (c != ':')
++				return 0;
++		} else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
++			return 0;
++	}
++	return 1;
++}
++
++/* qsort() carries no context: the table being sorted. httpd handles one request at a time. */
++static const struct reaper_nd *v6cl_sort_nd;
++
++static int v6cl_cmp(const void *a, const void *b)
++{
++	const struct reaper_nd *x = &v6cl_sort_nd[*(const int *)a], *y = &v6cl_sort_nd[*(const int *)b];
++	int c = strcmp(x->br, y->br);
++
++	if (!c)
++		c = strcasecmp(x->mac, y->mac);
++	if (!c)
++		c = memcmp(x->ip, y->ip, 16);
++	return c;
++}
++
++int rv6cl_build(const struct reaper_nd *nd, int n, struct rv6cl_row *rows, int maxrows, int *order)
++{
++	int i, k = 0, w = 0, nr = 0;
++
++	if (!nd || !rows || !order || n <= 0 || maxrows <= 0)
++		return 0;
++	for (i = 0; i < n; i++)
++		if (rv6cl_listed(nd[i].ip) && rv6cl_mac_ok(nd[i].mac))
++			order[k++] = i;
++	if (!k)
++		return 0;
++	v6cl_sort_nd = nd;
++	qsort(order, (size_t)k, sizeof(order[0]), v6cl_cmp);
++	/* the same address twice for one MAC on one bridge is one address */
++	for (i = 0; i < k; i++)
++		if (!w || v6cl_cmp(&order[w - 1], &order[i]) != 0)
++			order[w++] = order[i];
++	for (i = 0; i < w; i++) {
++		const struct reaper_nd *e = &nd[order[i]];
++		struct rv6cl_row *r = nr ? &rows[nr - 1] : NULL;
++
++		if (r && !strcmp(r->br, e->br) && !strcasecmp(r->mac, e->mac)) {
++			if (r->count < RV6CL_ADDR_MAX)
++				r->count++;
++			else
++				r->more++;
++			continue;
++		}
++		if (nr >= maxrows)
++			break;
++		r = &rows[nr++];
++		memset(r, 0, sizeof(*r));
++		snprintf(r->mac, sizeof(r->mac), "%s", e->mac);
++		snprintf(r->br, sizeof(r->br), "%s", e->br);
++		r->first = i;
++		r->count = 1;
++	}
++	return nr;
++}
++
++void rv6cl_names(struct rv6cl_row *rows, int nrows, const struct rv6cl_lease *ls, int nl)
++{
++	int i, j;
++
++	for (i = 0; rows && i < nrows; i++) {
++		rows[i].host[0] = 0;
++		for (j = 0; ls && j < nl; j++)
++			if (ls[j].br[0] && ls[j].host[0] && !strcmp(ls[j].br, rows[i].br) && !strcasecmp(ls[j].mac, rows[i].mac)) {
++				snprintf(rows[i].host, sizeof(rows[i].host), "%s", ls[j].host);
++				break;
++			}
++	}
++}
++
++int rv6cl_join(const struct reaper_nd *nd, const int *order, const struct rv6cl_row *r, char *out, size_t len,
++	       const char *sep, int append)
++{
++	char a[INET6_ADDRSTRLEN];
++	size_t used, sl, al;
++	int i, w = 0;
++
++	if (!out || !len)
++		return 0;
++	if (!append)
++		out[0] = 0;
++	if (!nd || !order || !r || !sep)
++		return 0;
++	used = strnlen(out, len);
++	if (used >= len)
++		return 0;
++	sl = strlen(sep);
++	for (i = 0; i < r->count; i++) {
++		if (inet_ntop(AF_INET6, nd[order[r->first + i]].ip, a, sizeof(a)) == NULL)
++			continue;
++		al = strlen(a);
++		if (used + (used ? sl : 0) + al + 1 > len)
++			break;		/* whole addresses only */
++		if (used) {
++			memcpy(out + used, sep, sl);
++			used += sl;
++		}
++		memcpy(out + used, a, al);
++		used += al;
++		out[used] = 0;
++		w++;
++	}
++	return w;
++}
++
++#ifndef RV6CL_HOST_TEST
++/* ------------------------------------------------------------------------------------------------------------ */
++#include <dirent.h>
++
++#include <bcmnvram.h>
++#include <shared.h>
++#include "reaper_devname.h"
++
++static struct reaper_nd v6cl_nd[RV6CL_ND_MAX];
++static int v6cl_order[RV6CL_ND_MAX];
++static struct rv6cl_row v6cl_row[RV6CL_ROW_MAX];
++static int v6cl_n;
++static long v6cl_at;		/* uptime of the build; 0 = never built */
++static int v6cl_named;
++
++#define V6CL_LEASE_DIR	"/var/lib/misc"
++
++/* The bridge of the network whose dnsmasq instance writes this lease file: the main file is lan_ifname's,
++ * dnsmasq-<idx>.leases the network of that index (rc/sdn.c). "" = nobody's: its leases name no neighbour. */
++#ifdef RTCONFIG_MULTILAN_CFG
++static void v6cl_lease_br(const char *fname, char *br, size_t len, const MTLAN_T *pmtl, size_t sz)
++#else
++static void v6cl_lease_br(const char *fname, char *br, size_t len)
++#endif
++{
++	br[0] = 0;
++	if (!strcmp(fname, "dnsmasq.leases")) {
++		strlcpy(br, nvram_safe_get("lan_ifname"), len);
++		return;
++	}
++#ifdef RTCONFIG_MULTILAN_CFG
++	{
++		size_t i;
++		int idx = -1;
++		char tail[8] = "";
++
++		if (!pmtl || sscanf(fname, "dnsmasq-%d.lease%7s", &idx, tail) != 2 || strcmp(tail, "s") != 0 || idx <= 0)
++			return;
++		for (i = 0; i < sz; i++)
++			if (pmtl[i].sdn_t.sdn_idx == idx) {
++				strlcpy(br, pmtl[i].nw_t.ifname, len);
++				return;
++			}
++	}
++#endif
++}
++
++/* every network's DHCPv4 leases that carry a name, each with its network's bridge */
++static int v6cl_read_leases(struct rv6cl_lease *ls, int max)
++{
++	DIR *d;
++	struct dirent *e;
++	FILE *f;
++	char path[300], line[512], fbr[16];
++	int n = 0;
++#ifdef RTCONFIG_MULTILAN_CFG
++	MTLAN_T *pmtl = (MTLAN_T *)INIT_MTLAN(sizeof(MTLAN_T));
++	size_t sz = 0;
++
++	if (pmtl)
++		get_mtlan(pmtl, &sz);
++#endif
++	if ((d = opendir(V6CL_LEASE_DIR)) != NULL) {
++		while (n < max && (e = readdir(d)) != NULL) {
++			/* reaper_leases_name_ok() is the one rule for which files are lease files; it also passes
++			 * the announced-name store, which is not one */
++			if (strncmp(e->d_name, "dnsmasq", 7) != 0 || !reaper_leases_name_ok(e->d_name))
++				continue;
++#ifdef RTCONFIG_MULTILAN_CFG
++			v6cl_lease_br(e->d_name, fbr, sizeof(fbr), pmtl, sz);
++#else
++			v6cl_lease_br(e->d_name, fbr, sizeof(fbr));
++#endif
++			if (!fbr[0])
++				continue;
++			snprintf(path, sizeof(path), "%s/%s", V6CL_LEASE_DIR, e->d_name);
++			if ((f = fopen(path, "r")) == NULL)
++				continue;
++			while (n < max && fgets(line, sizeof(line), f)) {
++				char mac[64], ip[64], host[64];
++				struct in_addr a4;
++
++				/* <expiry> <mac> <ip> <host> <clientid>; a DHCPv6 line has no MAC and no IPv4 address */
++				host[0] = 0;
++				if (sscanf(line, "%*s %63s %63s %63s", mac, ip, host) < 3)
++					continue;
++				if (inet_pton(AF_INET, ip, &a4) != 1 || !rv6cl_mac_ok(mac) || !strcmp(host, "*"))
++					continue;
++				strlcpy(ls[n].mac, mac, sizeof(ls[n].mac));
++				strlcpy(ls[n].br, fbr, sizeof(ls[n].br));
++				strlcpy(ls[n].host, host, sizeof(ls[n].host));
++				n++;
++			}
++			fclose(f);
++		}
++		closedir(d);
++	}
++#ifdef RTCONFIG_MULTILAN_CFG
++	if (pmtl)
++		FREE_MTLAN((void *)pmtl);
++#endif
++	return n;
++}
++
++static void v6cl_name_rows(void)
++{
++	struct rv6cl_lease *ls = calloc(RV6CL_LEASE_MAX, sizeof(*ls));
++	char h[RDN_NAME_MAX];
++	int i, nl = ls ? v6cl_read_leases(ls, RV6CL_LEASE_MAX) : 0;
++
++	rv6cl_names(v6cl_row, v6cl_n, ls, nl);
++	free(ls);
++	for (i = 0; i < v6cl_n; i++) {
++		/* the Hostname rule: the announced name first, a reservation's name is not the client's */
++		rdn_client_host(v6cl_row[i].mac, v6cl_row[i].host, h, sizeof(h));
++		strlcpy(v6cl_row[i].host, h, sizeof(v6cl_row[i].host));
++	}
++	v6cl_named = 1;
++}
++
++int rv6cl_rows(const struct rv6cl_row **rows, int names)
++{
++	long up = uptime();
++
++	/* one page asks more than once (the Wireless Log: once per radio): two calls less than two seconds apart
++	 * share one build */
++	if (!v6cl_at || up < v6cl_at || up - v6cl_at >= 2) {
++		int n = reaper_nd_load(v6cl_nd, RV6CL_ND_MAX);
++
++		v6cl_n = rv6cl_build(v6cl_nd, n, v6cl_row, RV6CL_ROW_MAX, v6cl_order);
++		v6cl_at = up ? up : 1;
++		v6cl_named = 0;
++	}
++	if (names && !v6cl_named)
++		v6cl_name_rows();
++	if (rows)
++		*rows = v6cl_row;
++	return v6cl_n;
++}
++
++int rv6cl_addrs(const struct rv6cl_row *r, char *out, size_t len, const char *sep)
++{
++	return rv6cl_join(v6cl_nd, v6cl_order, r, out, len, sep, 0);
++}
++
++int rv6cl_addrs_of_mac(const char *mac, char *out, size_t len)
++{
++	int i, w = 0;
++
++	if (!out || !len)
++		return 0;
++	out[0] = 0;
++	if (!mac || !*mac)
++		return 0;
++	rv6cl_rows(NULL, 0);
++	for (i = 0; i < v6cl_n; i++)
++		if (!strcasecmp(v6cl_row[i].mac, mac))
++			w += rv6cl_join(v6cl_nd, v6cl_order, &v6cl_row[i], out, len, ",", 1);
++	return w;
++}
++
++#define V6CL_TEXT_FILE	(256 * 1024)	/* one lease file */
++#define V6CL_TEXT_ALL	(1024 * 1024)	/* all of them */
++
++/* append one file to *buf (NUL kept); a file that does not end its last line gets the line end */
++static void v6cl_slurp(const char *path, char **buf, size_t *used)
++{
++	FILE *f = fopen(path, "r");
++	char chunk[4096], *nb;
++	size_t r, got = 0;
++
++	if (!f)
++		return;
++	while (got < V6CL_TEXT_FILE && *used < V6CL_TEXT_ALL && (r = fread(chunk, 1, sizeof(chunk), f)) > 0) {
++		if ((nb = realloc(*buf, *used + r + 2)) == NULL)
++			break;
++		*buf = nb;
++		memcpy(*buf + *used, chunk, r);
++		*used += r;
++		got += r;
++		(*buf)[*used] = 0;
++	}
++	fclose(f);
++	if (got && *buf && (*buf)[*used - 1] != '\n') {
++		(*buf)[(*used)++] = '\n';
++		(*buf)[*used] = 0;
++	}
++}
++
++char *rv6cl_lease_text(void)
++{
++	char *buf = NULL;
++	size_t used = 0;
++
++	v6cl_slurp(V6CL_LEASE_DIR "/dnsmasq.leases", &buf, &used);
++#ifdef RTCONFIG_MULTILAN_CFG
++	{
++		MTLAN_T *pmtl = (MTLAN_T *)INIT_MTLAN(sizeof(MTLAN_T));
++		size_t sz = 0, i;
++		char path[128];
++
++		if (pmtl) {
++			get_mtlan(pmtl, &sz);
++			for (i = 1; i < sz; i++) {
++				if (!pmtl[i].enable || !pmtl[i].nw_t.dhcp_enable)
++					continue;
++				snprintf(path, sizeof(path), V6CL_LEASE_DIR "/dnsmasq-%d.leases", pmtl[i].sdn_t.sdn_idx);
++				v6cl_slurp(path, &buf, &used);
++			}
++			FREE_MTLAN((void *)pmtl);
++		}
++	}
++#endif
++	return buf;
++}
++#endif /* RV6CL_HOST_TEST */
+diff --git a/release/src/router/httpd/reaper_v6cl.h b/release/src/router/httpd/reaper_v6cl.h
+new file mode 100644
+index 00000000000..ee2e5d06349
+--- /dev/null
++++ b/release/src/router/httpd/reaper_v6cl.h
+@@ -0,0 +1,64 @@
++/* SPDX-License-Identifier: GPL-2.0-only
++ * Copyright (C) 2026 the Reaper project maintainer
++ * Part of the Reaper hardened Asuswrt-Merlin build. See LICENSE / LICENSE.reaper.
++ *
++ * reaper_v6cl.h - the IPv6 client list httpd prints (Wireless Log, IPv6 page, DHCP leases), built in one pass
++ * (REAPER-V6CL, 2026-12-14; see reaper_v6cl.c).
++ */
++#ifndef REAPER_V6CL_H
++#define REAPER_V6CL_H
++
++#include <stddef.h>
++#include "reaper_nd.h"
++
++#define RV6CL_ND_MAX	1024	/* neighbours read: link-local and other unlisted entries take slots too */
++#define RV6CL_ROW_MAX	512	/* devices listed (one row = one MAC on one bridge) */
++#define RV6CL_LEASE_MAX	512	/* DHCPv4 leases read for the names */
++#define RV6CL_ADDR_MAX	16	/* addresses listed per row */
++#define RV6CL_HOST_MAX	64
++#define RV6CL_ADDRS_LEN	(RV6CL_ADDR_MAX * 48)	/* a row's addresses joined: 45 characters + a 2-byte separator each */
++
++struct rv6cl_lease {
++	char mac[18];
++	char br[16];			/* the bridge of the network whose DHCP server gave the lease; "" = unknown */
++	char host[RV6CL_HOST_MAX];	/* the lease file's name; "" = none */
++};
++
++struct rv6cl_row {
++	char mac[18];
++	char br[16];
++	char host[RV6CL_HOST_MAX];	/* filled by rv6cl_names(); "" = none */
++	int first;			/* index into order[] of the row's first address */
++	int count;			/* addresses listed, RV6CL_ADDR_MAX at most */
++	int more;			/* addresses the row has beyond that, not listed */
++};
++
++/* ---- the pure part: no kernel, no nvram, no file (the host test compiles this alone) ---- */
++
++/* 1 = an address the list shows: global unicast 2000::/3, the stock list's own rule */
++int rv6cl_listed(const unsigned char *ip6);
++/* 1 = six hex pairs with colons, nothing else */
++int rv6cl_mac_ok(const char *mac);
++/* Group the listed neighbours by (bridge, MAC). order[] (n ints at least) receives the kept neighbours' indexes,
++ * each row's addresses side by side and sorted. Returns the number of rows (maxrows at most). */
++int rv6cl_build(const struct reaper_nd *nd, int n, struct rv6cl_row *rows, int maxrows, int *order);
++/* Name each row from the lease of its MAC given on its OWN bridge's network; no such lease = "". */
++void rv6cl_names(struct rv6cl_row *rows, int nrows, const struct rv6cl_lease *ls, int nl);
++/* The row's addresses, printed and joined with sep; an address that does not fit whole is left out. Appends to
++ * what out already holds when append is set. Returns the number of addresses written. */
++int rv6cl_join(const struct reaper_nd *nd, const int *order, const struct rv6cl_row *r, char *out, size_t len,
++	       const char *sep, int append);
++
++/* ---- httpd's side: one list, built at most once in two seconds ---- */
++
++/* the rows; names != 0 also fills each row's host (the Hostname rule, reaper_devname.c) */
++int rv6cl_rows(const struct rv6cl_row **rows, int names);
++/* one row's addresses joined with sep; returns how many */
++int rv6cl_addrs(const struct rv6cl_row *r, char *out, size_t len, const char *sep);
++/* every listed address of this MAC, on any bridge, joined with "," (the Wireless Log's field); returns how many */
++int rv6cl_addrs_of_mac(const char *mac, char *out, size_t len);
++/* every DHCP lease file's text in one malloc'd string (the main network's first, then each network with its own
++ * DHCP server), read in this process. NULL = none could be read. The caller frees it. */
++char *rv6cl_lease_text(void);
++
++#endif
+diff --git a/release/src/router/httpd/sysdeps/web-broadcom-am.c b/release/src/router/httpd/sysdeps/web-broadcom-am.c
+index 36b78196d63..a0c7b7139be 100644
+--- a/release/src/router/httpd/sysdeps/web-broadcom-am.c
++++ b/release/src/router/httpd/sysdeps/web-broadcom-am.c
+@@ -37,6 +37,7 @@
+ #include <bcmdevs.h>
+ extern int reaper_node_of_sta(const char *mac, char *out, size_t n);	/* web.c, reaper 2026-11-07: the AiMesh node of a backhaul station */
+ #include <sysinfo.h>
++#include <reaper_v6cl.h>	/* reaper 2026-12-14 REAPER-V6CL: the IPv6 client list and the lease text */
+ 
+ const char *phy_type_str_fmt[7] = {
+         "a",
+@@ -89,9 +90,7 @@ static const uint wf_chspec_bw_mhz[] = {5, 10, 20, 40, 80, 160, 320};
+ #define WF_NUM_BW \
+         (sizeof(wf_chspec_bw_mhz)/sizeof(uint))
+ 
+-#ifdef RTCONFIG_MULTILAN_CFG
+-#define MERGED_LEASE_FILE "/tmp/dnsmasq-merged.leases"
+-#endif
++/* reaper 2026-12-14 REAPER-V6CL: no merged lease file in /tmp any more (rv6cl_lease_text) */
+ 
+ #ifdef RTCONFIG_MLO
+ void get_mld_name(void *wl, char *scb_client, char *mld_client);
+@@ -358,11 +357,13 @@ ej_wl_unit_status_array(int eid, webs_t wp, int argc, char_t **argv, int unit)
+ 	char name_vif[] = "wlX.Y_XXXXXXXXXX";
+ 	struct maclist *auth;
+ 	int mac_list_size;
+-	int i, ii, val = 0, ret = 0, subunit = 0, maxunit;
++	int ii, val = 0, ret = 0, subunit = 0, maxunit;
+ 	char *arplist = NULL, *arplistptr;
+ 	char *leaselist = NULL, *leaselistptr;
+ 	char rawea[18] = "", nodemac[18] = "";	/* reaper 2026-11-07: the station MAC as associated, and its AiMesh node */
+-	char *ipv6list = NULL, *ipv6listptr;
++#ifdef RTCONFIG_IPV6
++	int v6on = 0;	/* reaper 2026-12-14 REAPER-V6CL */
++#endif
+ 	char *line;
+ 	char hostnameentry[65];
+ 	char ipentry_arp[16], ipentry_dhcp[16], ipentry_ipv6[1024], macentry[18];
+@@ -384,9 +385,6 @@ ej_wl_unit_status_array(int eid, webs_t wp, int argc, char_t **argv, int unit)
+ 	char guestssid[SSID_FMT_BUF_LEN];
+ #ifdef RTCONFIG_MULTILAN_CFG
+ 	int guestvlan;
+-	MTLAN_T *pmtl = NULL;
+-	size_t mtl_sz = 0;
+-	char leasefile_path[128] = {0};
+ #endif
+ #ifdef RTCONFIG_MULTILAN_MWL
+ 	char fh_prefix[] = "wlXXXXXXXXXX_";
+@@ -517,33 +515,15 @@ sta_list:
+ 
+ 	/* Obtain lease list - we still need the arp list for
+ 	   cases where a device uses a static IP rather than DHCP */
+-#ifdef RTCONFIG_MULTILAN_CFG
+-	/* Merge all SDN lease files into one */
+-	eval("cp", "/var/lib/misc/dnsmasq.leases", MERGED_LEASE_FILE);
+-	pmtl = (MTLAN_T *)INIT_MTLAN(sizeof(MTLAN_T));
+-	if (pmtl) {
+-		get_mtlan(pmtl, &mtl_sz);
+-		for (i = 1; i < mtl_sz; i++) {
+-			if (pmtl[i].enable && pmtl[i].nw_t.dhcp_enable) {
+-				snprintf(leasefile_path, sizeof(leasefile_path), "/var/lib/misc/dnsmasq-%d.leases", pmtl[i].sdn_t.sdn_idx);
+-				doSystem("cat %s >> %s", leasefile_path, MERGED_LEASE_FILE);
+-			}
+-		}
+-		FREE_MTLAN((void *)pmtl);
+-	}
+-	leaselist = read_whole_file(MERGED_LEASE_FILE);
+-	unlink(MERGED_LEASE_FILE);
+-#else
+-	leaselist = read_whole_file("/var/lib/misc/dnsmasq.leases");
+-#endif
++	/* reaper 2026-12-14 REAPER-V6CL: every network's lease file (the main one, then each network with its own
++	 * DHCP server), read in this process. Stock ran `cp` and one `cat` per network into a file in /tmp, once per
++	 * radio on every poll of the Wireless Log. */
++	leaselist = rv6cl_lease_text();
+ 
+ #ifdef RTCONFIG_IPV6
+-	/* Obtain IPv6 info */
+-	if (ipv6_enabled()) {
+-		get_ipv6_client_info();
+-		get_ipv6_client_list();
+-		ipv6list = read_whole_file("/tmp/ipv6_client_list");
+-	}
++	/* reaper 2026-12-14 REAPER-V6CL: the IPv6 addresses come from the list httpd keeps in memory
++	 * (httpd/reaper_v6cl.c), asked per station below; the radios of one poll share one build */
++	v6on = ipv6_enabled();
+ #endif
+ 
+ 
+@@ -664,20 +644,12 @@ sta_list:
+ 					ret += websWrite(wp, "\"\",");
+ 				}
+ 
++// Retrieve IPv6 (REAPER-V6CL: every listed address of this MAC, joined with commas as before)
++				foundipv6 = 0;
+ #ifdef RTCONFIG_IPV6
+-// Retrieve IPv6
+-				if (ipv6list) {
+-					ipv6listptr = ipv6list;
+-					foundipv6 = 0;
+-					while ((ipv6listptr < ipv6list+strlen(ipv6list)-2) && (sscanf(ipv6listptr,"%*s %17s %1023s", macentry, ipentry_ipv6) == 2)) {
+-						if (strcasecmp(macentry, ea) == 0) {
+-							ret += websWrite(wp, "\"%s\",", ipentry_ipv6);
+-							foundipv6 = 1;
+-							break;
+-						} else {
+-							ipv6listptr = strstr(ipv6listptr,"\n")+1;
+-						}
+-					}
++				if (v6on && rv6cl_addrs_of_mac(ea, ipentry_ipv6, sizeof(ipentry_ipv6)) > 0) {
++					ret += websWrite(wp, "\"%s\",", ipentry_ipv6);
++					foundipv6 = 1;
+ 				}
+ #endif
+ 
+@@ -814,7 +786,6 @@ exit:
+ 	if (auth) free(auth);
+ 	if (arplist) free(arplist);
+ 	if (leaselist) free(leaselist);
+-	if (ipv6list) free(ipv6list);
+ 
+ 	return ret;
+ }
+diff --git a/release/src/router/rc/rv6names.c b/release/src/router/rc/rv6names.c
+index ce7b34de4a3..6767ab783b1 100644
+--- a/release/src/router/rc/rv6names.c
++++ b/release/src/router/rc/rv6names.c
+@@ -70,7 +70,7 @@
+ static volatile sig_atomic_t g_stop;
+ static void on_sig(int s) { (void)s; g_stop = 1; }
+ 
+-struct v4name { char mac[18]; char ip4[16]; char name[RV6N_NAME_MAX]; };
++struct v4name { char mac[18]; char ip4[16]; char name[RV6N_NAME_MAX]; char br[16]; };	/* br: REAPER-V6N-LEASE-NET */
+ 
+ static struct reaper_nd nd[V6N_ND_MAX];
+ static struct v4name v4[V6N_LEASE_MAX];
+@@ -119,22 +119,73 @@ static int v6n_on(void)
+ #endif
+ }
+ 
++/* REAPER-V6N-LEASE-NET (review 2026-12-10, D-10): the bridge whose dnsmasq instance writes this lease file - the
++ * main file belongs to lan_ifname, dnsmasq-<idx>.leases to the network of that index (rc/sdn.c). "" = nobody's:
++ * its leases name no neighbour. A lease used to be matched to a neighbour by MAC alone across every file, so a
++ * guest that sent DHCP with a main-network device's MAC chose the name the main DNS published for that device. */
++/* REAPER-V6N-MTLONCE (2026-12-14; review 2026-12-13): read_leases() reads the network list ONCE per tick and
++ * leaves it here for the files it walks - lease_file_br() built the whole list again for every lease file, every
++ * 60 seconds. Outside read_leases() it still reads its own. */
++#ifdef RTCONFIG_MULTILAN_CFG
++static MTLAN_T *v6n_mtl;
++static size_t v6n_mtl_sz;
++#endif
++static void lease_file_br(const char *fname, char *br, size_t len)
++{
++	br[0] = '\0';
++	if (!strcmp(fname, "dnsmasq.leases")) {
++		strlcpy(br, nvram_safe_get("lan_ifname"), len);
++		return;
++	}
++#ifdef RTCONFIG_MULTILAN_CFG
++	{
++		MTLAN_T *pmtl = v6n_mtl;
++		size_t sz = v6n_mtl_sz, i;
++		int idx = -1, own = 0;
++		char tail[8] = "";
++
++		if (sscanf(fname, "dnsmasq-%d.lease%7s", &idx, tail) != 2 || strcmp(tail, "s") != 0 || idx <= 0)
++			return;
++		if (!pmtl) {
++			if ((pmtl = (MTLAN_T *)INIT_MTLAN(sizeof(MTLAN_T))) == NULL)
++				return;
++			sz = 0;
++			get_mtlan(pmtl, &sz);
++			own = 1;
++		}
++		for (i = 0; i < sz; i++)
++			if (pmtl[i].sdn_t.sdn_idx == idx) {
++				strlcpy(br, pmtl[i].nw_t.ifname, len);
++				break;
++			}
++		if (own)
++			FREE_MTLAN((void *)pmtl);
++	}
++#endif
++}
++
+ /* every dnsmasq lease file: the main one and one per SDN instance */
+ static void read_leases(int *n4, int *n6)
+ {
+ 	DIR *d;
+ 	struct dirent *e;
+-	char path[300], line[512], mac[18], name[RV6N_NAME_MAX];
++	char path[300], line[512], mac[18], name[RV6N_NAME_MAX], fbr[16];
+ 	FILE *f;
+ 
+ 	*n4 = *n6 = 0;
+ 	if ((d = opendir("/var/lib/misc")) == NULL)
+ 		return;
++#ifdef RTCONFIG_MULTILAN_CFG
++	v6n_mtl_sz = 0;	/* REAPER-V6N-MTLONCE: the network list, once for every file of this walk */
++	if ((v6n_mtl = (MTLAN_T *)INIT_MTLAN(sizeof(MTLAN_T))) != NULL)
++		get_mtlan(v6n_mtl, &v6n_mtl_sz);
++#endif
+ 	while ((e = readdir(d)) != NULL) {
+ 		size_t l = strlen(e->d_name);
+ 		if (strncmp(e->d_name, "dnsmasq", 7) != 0 || l < 7 || strcmp(e->d_name + l - 7, ".leases") != 0)
+ 			continue;
+ 		snprintf(path, sizeof(path), "/var/lib/misc/%s", e->d_name);
++		lease_file_br(e->d_name, fbr, sizeof(fbr));	/* REAPER-V6N-LEASE-NET */
+ 		if ((f = fopen(path, "r")) == NULL)
+ 			continue;
+ 		while (fgets(line, sizeof(line), f)) {
+@@ -144,6 +195,7 @@ static void read_leases(int *n4, int *n6)
+ 				strlcpy(v4[*n4].mac, mac, sizeof(v4[*n4].mac));
+ 				strlcpy(v4[*n4].ip4, ip4, sizeof(v4[*n4].ip4));
+ 				strlcpy(v4[*n4].name, name, sizeof(v4[*n4].name));
++				strlcpy(v4[*n4].br, fbr, sizeof(v4[*n4].br));
+ 				(*n4)++;
+ 			} else if (k == 6 && *n6 < V6N_LEASE_MAX)
+ 				strlcpy(v6names[(*n6)++], name, RV6N_NAME_MAX);
+@@ -151,14 +203,22 @@ static void read_leases(int *n4, int *n6)
+ 		fclose(f);
+ 	}
+ 	closedir(d);
++#ifdef RTCONFIG_MULTILAN_CFG
++	if (v6n_mtl)
++		FREE_MTLAN((void *)v6n_mtl);
++	v6n_mtl = NULL;
++	v6n_mtl_sz = 0;
++#endif
+ }
+ 
+-/* the DHCPv4 lease of this MAC, or -1 */
+-static int lease_of(const char *mac, int n4)
++/* the DHCPv4 lease of this MAC given on this bridge's own network, or -1 (REAPER-V6N-LEASE-NET) */
++static int lease_of(const char *mac, const char *br, int n4)
+ {
+ 	int i;
++	if (!br || !br[0])
++		return -1;
+ 	for (i = 0; i < n4; i++)
+-		if (!strcasecmp(v4[i].mac, mac))
++		if (v4[i].br[0] && !strcmp(v4[i].br, br) && !strcasecmp(v4[i].mac, mac))
+ 			return i;
+ 	return -1;
+ }
+@@ -349,7 +409,7 @@ static void tick(void)
+ 		int li;
+ 		if (!nd[i].br[0] || !reaper_nd_global(nd[i].ip))
+ 			continue;
+-		if ((li = lease_of(nd[i].mac, n4)) < 0)
++		if ((li = lease_of(nd[i].mac, nd[i].br, n4)) < 0)
+ 			continue;
+ 		nm = v4[li].name;
+ 		/* 2026-10-20 (F-1): a name a hosts source or a dhcp-host line holds for
+diff --git a/release/src/router/shared/reaper_leases.c b/release/src/router/shared/reaper_leases.c
+index eb8a60b5505..ecf105fd1e8 100644
+--- a/release/src/router/shared/reaper_leases.c
++++ b/release/src/router/shared/reaper_leases.c
+@@ -155,7 +155,9 @@ int reaper_leases_valid(const char *name, const char *buf, size_t len)
+ static char *rls_key(const char *name, const char *buf, size_t len)
+ {
+ 	int names = !strcmp(name, RLS_NAMES);
+-	char *k = malloc(len + 1), *o = k;
++	/* review 2026-11-30 L-1 (REAPER-LEASES-KEYLEN): every line gets a newline, so a last line without one needs a byte
++	 * more than the file holds, and the NUL one more again */
++	char *k = malloc(len + 2), *o = k;
+ 	const char *p = buf, *e = buf + len, *nl, *a, *z;
+ 
+ 	if (!k)
+diff --git a/release/src/router/shared/reaper_v6names.c b/release/src/router/shared/reaper_v6names.c
+index c9e28a863e5..9c7250d1408 100644
+--- a/release/src/router/shared/reaper_v6names.c
++++ b/release/src/router/shared/reaper_v6names.c
+@@ -73,9 +73,13 @@ int rv6n_lease_line(const char *line, char *mac, size_t maclen, char *name, size
+ 
+ /* ---- protected names (2026-10-20, security review F-1) ---------------------- */
+ 
+-/* a 17-character xx:xx:xx:xx:xx:xx; out (18 bytes) gets it lower-case */
++/* a 17-character xx:xx:xx:xx:xx:xx; out (18 bytes) gets it lower-case.
++ * REAPER-V6N-MACTMP (review 2026-12-10, D-7): out is written only when the whole text is a MAC. The check used
++ * to write while it read, so a 17-character host name that begins with two hex digits replaced the first
++ * octet of the MAC its dhcp-host line names. */
+ static int prot_mac(const char *s, char *out)
+ {
++	char t[18];
+ 	size_t i;
+ 	if (!s || strlen(s) != 17)
+ 		return 0;
+@@ -83,9 +87,10 @@ static int prot_mac(const char *s, char *out)
+ 		char c = s[i];
+ 		if ((i % 3) == 2 ? c != ':' : !isxdigit((unsigned char)c))
+ 			return 0;
+-		out[i] = (char)tolower((unsigned char)c);
++		t[i] = (char)tolower((unsigned char)c);
+ 	}
+-	out[17] = '\0';
++	t[17] = '\0';
++	memcpy(out, t, sizeof(t));
+ 	return 1;
+ }
+ 
+@@ -206,8 +211,8 @@ int rv6n_prot_hosts_line(const char *line, struct rv6n_prot *tbl, int n, int cap
+ int rv6n_prot_conf_line(const char *line, struct rv6n_prot *tbl, int n, int cap)
+ {
+ 	char buf[512], *s, *f, *save;
+-	char mac[18], ip4[16], names[8][RV6N_NAME_MAX];
+-	int nn = 0, i, host_record;
++	char mac[18], macs[4][18], ip4[16], names[8][RV6N_NAME_MAX];	/* REAPER-V6N-MACTMP: every MAC of the line */
++	int nn = 0, nm = 0, i, k, host_record;
+ 
+ 	if (!line || !tbl)
+ 		return n;
+@@ -238,8 +243,11 @@ int rv6n_prot_conf_line(const char *line, struct rv6n_prot *tbl, int n, int cap)
+ 				snprintf(names[nn++], RV6N_NAME_MAX, "%s", f);
+ 			continue;
+ 		}
+-		if (prot_mac(f, mac))
++		if (prot_mac(f, mac)) {
++			if (nm < 4)
++				memcpy(macs[nm++], mac, sizeof(mac));
+ 			continue;
++		}
+ 		if (!strncmp(f, "set:", 4) || !strncmp(f, "tag:", 4) || !strncmp(f, "id:", 3) || !strncmp(f, "net:", 4)
+ 		    || !strcmp(f, "ignore") || !strcmp(f, "infinite") || prot_leasetime(f) || prot_ip6(f))
+ 			continue;
+@@ -250,8 +258,14 @@ int rv6n_prot_conf_line(const char *line, struct rv6n_prot *tbl, int n, int cap)
+ 		if (nn == 0)
+ 			snprintf(names[nn++], RV6N_NAME_MAX, "%s", f);	/* the first free field is the name */
+ 	}
+-	for (i = 0; i < nn; i++)
+-		n = rv6n_prot_add(tbl, n, cap, names[i], host_record ? NULL : mac, ip4);
++	for (i = 0; i < nn; i++) {
++		if (host_record || nm == 0) {
++			n = rv6n_prot_add(tbl, n, cap, names[i], NULL, ip4);
++			continue;
++		}
++		for (k = 0; k < nm; k++)	/* dnsmasq takes several hardware addresses for one host */
++			n = rv6n_prot_add(tbl, n, cap, names[i], macs[k], ip4);
++	}
+ 	return n;
+ }
+ 
+diff --git a/release/src/router/www/Reaper_Devices.asp b/release/src/router/www/Reaper_Devices.asp
+index 2ccdf851218..9d964b77739 100644
+--- a/release/src/router/www/Reaper_Devices.asp
++++ b/release/src/router/www/Reaper_Devices.asp
+@@ -268,6 +268,21 @@ function errText(j){ return (j && j.ek && DERR[j.ek]) || (j && j.error) || `<#RD
+  * filter left set from a previous glance silently truncating it is the kind of
+  * surprise that makes an export untrustworthy. */
+ var PRODID = <% nvram_get_js("productid"); %>;
++/* REAPER-PIN-MAINLAN (owner 2026-12-12): Pin IP and the IPv6 pin are offered only for a device on the main LAN
++   subnet. Both reserve in the main LAN's own lists (dhcp_staticlist; the main dnsmasq's dhcp-host lines). A device on
++   a Guest Network Pro network with a subnet of its own gets its address from that network's own DHCP server: the
++   httpd refused the IPv4 pin ("not inside the LAN subnet") and an IPv6 pin saved without effect. Its reservations
++   are made on the Network page. A GNP network that shares the main subnet keeps both buttons; an existing
++   reservation can always be removed. LAN settings unreadable = offered as before (the httpd still checks). */
++var PIN_LAN = {ip: <% nvram_get_js("lan_ipaddr"); %>, mask: <% nvram_get_js("lan_netmask"); %>};
++function pinMainLan(ip){
++  function n(a){ var p = String(a || '').split('.'), v = 0, k; if (p.length !== 4) return null;
++    for (k = 0; k < 4; k++){ if (!/^\d{1,3}$/.test(p[k]) || +p[k] > 255) return null; v = v * 256 + (+p[k]); } return v; }
++  var a = n(ip), l = n(PIN_LAN.ip), m = n(PIN_LAN.mask);
++  if (l === null || m === null) return true;
++  if (a === null) return false;
++  return ((a & m) >>> 0) === ((l & m) >>> 0);
++}
+ 
+ function expRows(){
+   /* v2.9.4 (owner decision 2026-08-30): an inventory that blanks the addresses an
+@@ -717,9 +732,9 @@ function renderRows(){
+       '<td>' + (d.resv
+           ? (d.resv_ext ? '<button class="btng btnsm" disabled title="' + esc(DERR.RDEVE_20) + '">' + esc(T('RDEV_35')) + '</button>'
+                        : '<button class="btng btnsm" data-unpin="' + i + '">' + esc(T('RDEV_35')) + '</button>')
+-          : (d.ip ? '<button class="btng btnsm"' + (D.resv_addon ? ' disabled title="' + esc(DERR.RDEVE_20) + '"' : (D.store.used/D.store.cap > .95 ? ' disabled title="' + esc(T('RDEV_13')) + '"' : '')) + ' data-pin="' + i + '">' + esc(T('RDEV_34')) + '</button>' : '')) +
++          : (d.ip && pinMainLan(d.ip) ? '<button class="btng btnsm"' + (D.resv_addon ? ' disabled title="' + esc(DERR.RDEVE_20) + '"' : (D.store.used/D.store.cap > .95 ? ' disabled title="' + esc(T('RDEV_13')) + '"' : '')) + ' data-pin="' + i + '">' + esc(T('RDEV_34')) + '</button>' : '')) +
+         (d.resv6 ? ' <button class="btng btnsm" data-unpin6="' + i + '">' + esc(T('RDEV_101')) + '</button>'
+-                 : (d.ip6 ? ' <button class="btng btnsm" data-pin6="' + i + '">' + esc(T('RDEV_99')) + '</button>' : '')) +
++                 : (d.ip6 && (!d.ip || pinMainLan(d.ip)) ? ' <button class="btng btnsm" data-pin6="' + i + '">' + esc(T('RDEV_99')) + '</button>' : '')) +
+       '</td></tr>';
+   });
+   document.getElementById('rows').innerHTML = el || '<tr><td colspan="8" style="color:var(--steel)">' + esc(T('RDEV_76')) + '</td></tr>';
+diff --git a/release/src/router/www/Reaper_Leases.asp b/release/src/router/www/Reaper_Leases.asp
+index b3f75ad3f3c..646ee4d4eb9 100644
+--- a/release/src/router/www/Reaper_Leases.asp
++++ b/release/src/router/www/Reaper_Leases.asp
+@@ -14,7 +14,10 @@
+      the lease files carry the time left (~1 s per load, so no polling), the main lease file plus every enabled
+      SDN network's; rows [seconds left, MAC, IPv4, hostname, (VLAN on MULTILAN builds), device name] - the device
+      name (custom_clientlist) is always last. Hostname and name are client-influenced: escaped by the emitter for
+-     the inline array and here for HTML. Columns sort with the kit comparator (rp.cmp); IPs sort by octet. -->
++     the inline array and here for HTML. Columns sort with the kit comparator (rp.cmp); IPs sort by octet.
++     2026-12-12 REAPER-LEASE-V6 (field report): a device's IPv6 addresses are listed under its IPv4 address, one per
++     line, as the Wireless Log shows them - from ej_lan_ipv6_network_array, the IPv6 page's own data (every LAN
++     bridge since REAPER-V6ALLBR), joined by MAC. None when IPv6 is off or the device has no global address. -->
+ <link rel="stylesheet" href="/reaper/rp.css">
+ <style>
+ .rtab th{font-family:var(--hdr);font-weight:600;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--steel);text-align:left;padding:7px 10px;border-bottom:1px solid var(--line-soft);cursor:pointer;user-select:none;white-space:nowrap}
+@@ -24,6 +27,7 @@
+ .rtab td{padding:7px 10px;border-bottom:1px solid var(--line-soft);color:var(--bone-dim);vertical-align:top;word-break:break-word}
+ .rtab td.mono{font-family:var(--mono)}
+ .rtab td.name{color:var(--bone)}
++.rtab td .sub2{display:block;color:var(--steel);font-size:11.5px;font-family:var(--mono)}
+ .empty{color:var(--steel);font-size:12.5px;padding:8px 0}
+ </style>
+ </head>
+@@ -57,6 +61,14 @@
+ var q = rp.q, hx = rp.esc;
+ var leasearray = [];
+ <% get_leases_array(); %>
++var ipv6clientarray = [[]];
++<% get_ipv6net_array("clients"); %>
++var V6 = {};	/* REAPER-LEASE-V6: MAC (lower case) -> "addr, addr" */
++(ipv6clientarray || []).forEach(function(r){ if (r && r.length >= 3 && r[1]) V6[String(r[1]).toLowerCase()] = String(r[2] || ''); });
++function v6lines(s){
++  return String(s || '').split(',').map(function(a){ return a.trim(); }).filter(Boolean).map(function(a){
++    return '<span class="sub2">' + hx(a) + '</span>'; }).join('');
++}
+ ReaperBusy.words(`<#RBSY_1#>`, `<#RBSY_2#>`, `<#RBSY_3#>`);	/* 2026-11-15: Refresh shows it was pressed */
+ /* columns: key, header, comparator type, cell class */
+ var COLS = [
+@@ -69,7 +81,8 @@ try { var s = JSON.parse(localStorage.getItem('rlease_sort') || 'null'); if (s &
+ function rows(){
+   return (leasearray || []).filter(function(r){ return r && r.length >= 5; }).map(function(r){
+     var multi = r.length >= 6;
+-    return {left: r[0], mac: r[1], ip: r[2], host: r[3] === '*' ? '' : r[3], vlan: multi ? r[4] : '', dev: r[r.length - 1]};
++    return {left: r[0], mac: r[1], ip: r[2], host: r[3] === '*' ? '' : r[3], vlan: multi ? r[4] : '', dev: r[r.length - 1],
++      ip6: V6[String(r[1] || '').toLowerCase()] || ''};
+   });
+ }
+ /* 2026-11-15: -1 = a device active on a DHCP network with no lease: its address is set on the device itself (leases
+@@ -91,7 +104,7 @@ function draw(){
+   list.forEach(function(r){
+     h += '<tr>' + cols.map(function(c){
+       var v = c.k === 'left' ? leftText(r.left) : r[c.k];
+-      return '<td class="' + c.c + '">' + hx(v || (c.k === 'dev' ? '' : '-')) + '</td>';	/* no Name = empty */
++      return '<td class="' + c.c + '">' + hx(v || (c.k === 'dev' ? '' : '-')) + (c.k === 'ip' ? v6lines(r.ip6) : '') + '</td>';	/* no Name = empty */
+     }).join('') + '</tr>';
+   });
+   q('list').innerHTML = h + '</tbody></table>';
+diff --git a/release/src/router/www/Reaper_Network.asp b/release/src/router/www/Reaper_Network.asp
+index cf349777869..4a4d3ff0800 100644
+--- a/release/src/router/www/Reaper_Network.asp
++++ b/release/src/router/www/Reaper_Network.asp
+@@ -2335,7 +2335,7 @@ function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.cla
+ function clear(n){ while (n.firstChild) n.removeChild(n.firstChild); return n; }
+ function add(p){ var i; for (i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
+ /* a dictionary text that carries markup (a link, a line break) or character entities: keep the words */
+-function plain(s){ var d = document.createElement('div'); d.innerHTML = String(s).replace(/<br\s*\/?>/gi, '\n'); return d.textContent; }
++function plain(s){ var d = new DOMParser().parseFromString('<body>' + String(s).replace(/<br\s*\/?>/gi, '\n'), 'text/html'); return d.body ? d.body.textContent : ''; }
+ function rep(s, map){ var k; s = String(s); for (k in map) if (Object.prototype.hasOwnProperty.call(map, k)) s = s.split(k).join(map[k]); return s; }
+ function own(o, k){ return !!o && Object.prototype.hasOwnProperty.call(o, k); }
+ function btn(cls, text, fn){ var b = el('button', 'btn ' + cls, text); b.type = 'button'; if (fn) b.addEventListener('click', fn); return b; }
+@@ -3370,10 +3370,14 @@ function ruleDialog(r, done){
+ /* --- reservations of a network with its own subnet (saved with Apply) --- */
+ function resDialog(){
+   var F = FM.F, list = F.res.map(function(r){ return {mac: r.mac, ip: r.ip, dns: r.dns, hostname: r.hostname}; }), box = el('div'), rows = el('div'), p = ED.pool(F.addr, F.netmask);
++  /* 2026-12-12 REAPER-NETRES-NAME (field report): each reservation names its device again, as the stock list did
++     (it showed the client's name for the MAC) - the one label rule: the Name the admin gave, else the Hostname;
++     nothing when the router knows neither. The names arrive after the list is drawn. */
+   function paint(){
+     clear(rows);
+     list.forEach(function(r, i){
+-      var row = el('div', 'mrow');
++      var row = el('div', 'mrow'), nm = devLabel(r.mac);
++      if (nm !== r.mac) add(row, el('strong', '', nm), el('span', '', '  '));
+       add(row, el('span', '', r.mac + '  ' + r.ip + (r.dns ? '  DNS ' + r.dns : '') + (r.hostname ? '  ' + r.hostname : '')), el('span', '', ' '),
+         btn('small ghost', `<#CTL_modify#>`, function(){ entry(i); }), btn('small ghost', `<#CTL_del#>`, function(){ list.splice(i, 1); paint(); }));
+       rows.appendChild(row);
+@@ -3409,6 +3413,7 @@ function resDialog(){
+   }
+   add(box, rows, btn('small', '+', function(){ if (list.length >= RESMAX){ info(rep(plain(`<#weekSche_MAX_Num#>`), {'#MAXNUM': RESMAX})); return; } entry(null); }));
+   show0();
++  if (window.ReaperNames) window.ReaperNames.refresh('', function(){ if (document.body.contains(box)) paint(); });
+ }
+ /* ==== part q6b_more.js ==== */
+ 
+-- 
+2.25.1
+

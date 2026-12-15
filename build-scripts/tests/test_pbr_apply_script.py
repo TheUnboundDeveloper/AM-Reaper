@@ -44,6 +44,15 @@ Asserts, on the script text and the recorded calls:
     and the stale delete names the old rule exactly (fwmark + lookup/prohibit + pref).
 Exit 0 pass, 1 fail, 77 skipped (no gcc, or no router source tree - pass the tree's
 release/src/router as argv[1] or REAPER_ROUTER_SRC).
+
+2026-12-11 (review 2026-12-10, REAPER-NODE-MAINLAN): the AiMesh node RETURN of the chain names the
+main bridge. The node set holds MAC addresses only and the chain sees every bridge, so a device on a
+guest network with a copied node MAC used to leave Policy Routing. The checks expect `-i <main
+bridge>` in the rule of both families; new runs hand the script an empty, another and a hostile
+bridge name (empty and hostile must end as br0, and nothing of a hostile name may reach a rule).
+2026-12-11 (REAPER-PBR-DNSGUARD): the script also loads REAPER_PBRD, the lookup guard of the tunnels: a marked
+lookup to the router is refused over IPv6 for a client that sends its devices' lookups to its own DNS, and over IPv4
+when that client's Kill switch is on; with no such client the guard is taken out of the front chain and removed.
 """
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -89,6 +98,9 @@ try:
     defs = []
     for m in re.finditer(r"^#define\s+(PPBR_[A-Z0-9_]+)\s+(.*)$", source, re.M):
         name, val = m.group(1), m.group(2)
+        # 2026-12-14: a define that continues on the next line (PPBR_INPLACE, rc's own shell line - the generator
+        # does not use it) is not one line to copy: copied alone it swallowed the define written after it
+        if val.rstrip().endswith("\\"): continue
         if name == "PPBR_DIR": val = '"%s"' % PDIR
         elif name == "PPBR_BLOG_SKIP": val = '"%s"' % SKIP
         elif name == "PPBR_CACHE": val = '"%s/jffs"' % td
@@ -97,6 +109,11 @@ try:
     with open(os.path.join(os.path.dirname(pbr), "rc.h"), encoding="utf-8", errors="replace") as f:
         m = re.search(r'^#define\s+REAPER_AIMESH_SET\s+("[^"]+")', f.read(), re.M)
     if m: defs.append("#define REAPER_AIMESH_SET %s" % m.group(1))
+    # 2026-12-11 (REAPER-PBR-DNSGUARD): the INPUT front chain's name from reaper_hook.h; the hook run is a marker line
+    with open(os.path.join(os.path.dirname(pbr), "reaper_hook.h"), encoding="utf-8", errors="replace") as f:
+        m = re.search(r'^#define\s+REAPER_HOOK_IN\s+("[^"]+")', f.read(), re.M)
+    if m: defs.append("#define REAPER_HOOK_IN %s" % m.group(1))
+    defs.append('#define REAPER_HOOK_RUN "echo HOOK-RUN >> \\"$PBR_TRACE_HOOK\\" 2>/dev/null; :\\n"')
     m = re.search(r"typedef struct \{\s*int enable;\s*char \*rulelist;[^}]*\} ppbr_cfg_t;", source)
     if not m: die("ppbr_cfg_t typedef not found")
     cfg_t = m.group(0)
@@ -105,6 +122,7 @@ try:
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -128,13 +146,22 @@ int _vstrsep(char *buf, const char *sep, ...) { va_list ap; char **p; int n = 0;
 #define vstrsep(buf, sep, args...) _vstrsep(buf, sep, args, NULL)
 /* the object layer: every named object is a routable host/cidr object here */
 static int ppbr_resolve_object(const char *name, char *out, size_t ol) { snprintf(out, ol, "%%s", name); return 1; }
+/* 2026-12-11: the BSD string helpers the router's C library has and the host's may lack */
+static size_t h_strlcpy(char *d, const char *s, size_t n) { size_t l = strlen(s); if (n) { size_t c = l < n - 1 ? l : n - 1; memcpy(d, s, c); d[c] = 0; } return l; }
+static size_t h_strlcat(char *d, const char *s, size_t n) { size_t l = strlen(d); return l < n ? l + h_strlcpy(d + l, s, n - l) : l + strlen(s); }
+#define strlcpy h_strlcpy
+#define strlcat h_strlcat
 ''' % {"td": td}
     parts = [
         STUBS, "\n".join(defs), cfg_t,
         extract(source, "static int ppbr_ok("),
+        extract(source, "static int ppbr_mac_shape("),	# REAPER-PBR-MACSHAPE (2026-12-11): ppbr_selector() calls it
         extract(source, "static int ppbr_norm_v4("),
         extract(source, "static int ppbr_norm_v6("),
         extract(source, "static int ppbr_target("),
+        extract(source, "static int ppbr_dns_exclusive("),
+        extract(source, "static void ppbr_dnsx_add("),	# REAPER-PBR-DNSX (2026-12-13): ppbr_gen() records the settings its guard was built from
+        extract(source, "static void ppbr_dnsx_line("),
         extract(source, "static int ppbr_selector("),
         extract(source, "static void ppbr_emit_skip_helpers("),
         extract(source, "static int ppbr_gen("),
@@ -178,6 +205,8 @@ int main(int argc, char **argv) {
         'echo "TBL $*" >> "$FAKE_TRACE"; J="$FAKE_TRACE.jumpFAM"; for a; do :; done; o=""; n=""; p=""; pp=""\n'
         'for x; do [ "$pp" = -E ] && n="$x"; [ "$p" = -E ] && o="$x"; pp="$p"; p="$x"; done\n'
         'case " $* " in\n'
+        # 2026-12-14 (REAPER-PBR-ONCE): -C answers from the same jump state (the routing-rules-only mode asks it)
+        '  *" -C PREROUTING -j "*) [ -s "$J" ] && [ "$(cat "$J")" = "$a" ]; exit $?;;\n'
         '  *" -S PREROUTING "*) echo "-P PREROUTING ACCEPT"; [ -s "$J" ] && echo "-A PREROUTING -j $(cat "$J")"; exit 0;;\n'
         '  *" -A PREROUTING -j "*|*" -R PREROUTING "*) echo "$a" > "$J"; exit 0;;\n'
         '  *" -D PREROUTING -j "*) if [ -s "$J" ] && [ "$(cat "$J")" = "$a" ]; then rm -f "$J"; exit 0; fi; exit 1;;\n'
@@ -198,11 +227,14 @@ int main(int argc, char **argv) {
     fake("ipset", 'echo "ipset $*" >> "$FAKE_TRACE"; exit 0\n')
     fake("fc", 'echo "fc $*" >> "$FAKE_TRACE"; exit 0\n')
     fake("logger", 'echo "logger $*" >> "$FAKE_LOG"; exit 0\n')
-    fake("nvram", 'case "$2" in lan_ifname) echo br0;; esac; exit 0\n')
+    # 2026-12-11: FAKE_LANIF, when set, is what `nvram get lan_ifname` answers (default br0)
+    fake("nvram", 'case "$2" in lan_ifname) printf "%s\\n" "${FAKE_LANIF-br0}";; esac; exit 0\n')
     fake("usleep", 'sleep 0.02\n')
     fake("ip", 'echo "ip $*" >> "$FAKE_TRACE"\n'
                'if [ "$1" = "-4" ] && [ "$2" = route ] && [ "$3" = show ]; then echo "192.168.50.0/24 dev br0 proto kernel scope link src 192.168.50.1"; fi\n'
                'if [ "$1" = "-4" ] && [ "$2" = rule ] && [ "$3" = show ] && [ -n "$FAKE_RULES4" ]; then printf "%s\\n" "$FAKE_RULES4"; fi\n'
+               # 2026-12-14: FAKE_IP_FAIL makes every `ip rule add` fail (a routing rule that does not go in)
+               'if [ -n "$FAKE_IP_FAIL" ] && [ "$2" = rule ] && [ "$3" = add ]; then exit 1; fi\n'
                'exit 0\n')
     env = dict(os.environ, PATH=binp + os.pathsep + os.environ.get("PATH", ""))
 
@@ -211,7 +243,7 @@ int main(int argc, char **argv) {
     fails = []
     def check(name, cond, detail=""):
         print(("ok   " if cond else "FAIL ") + name)
-        if not cond: fails.append(name + (" - " + detail if detail else ""))
+        if not cond: fails.append(name + (" - " + str(detail) if detail else ""))	# str(): a detail may be a tuple or a list
 
     def generate():
         script = os.path.join(PDIR, "apply.sh"); glog = os.path.join(td, "genlog")
@@ -225,19 +257,25 @@ int main(int argc, char **argv) {
         with open(script, "w") as f: f.write(S2)
         return script, S
 
-    def run(script, wg_up, live=False, rules4=""):
+    def run(script, wg_up, live=False, rules4="", rules_only=False, keep=False, jump=None):
         # live: a jump to REAPER_PBR is already in PREROUTING; rules4: what `ip -4 rule show` lists
-        for fam in ("4", "6"):
+        # 2026-12-14 (REAPER-PBR-ONCE): rules_only runs the script with PBR_RULES_ONLY=1; keep leaves the records
+        # and the bypass table of the run before in place; jump = (IPv4, IPv6) says per family whether the jump
+        # is there
+        for n, fam in enumerate(("4", "6")):
             jf = os.path.join(td, "trace.jump" + fam)
-            if live:
+            if live if jump is None else jump[n]:
                 with open(jf, "w") as f: f.write("REAPER_PBR\n")
             elif os.path.exists(jf):
                 os.unlink(jf)
         env["FAKE_RULES4"] = rules4
-        for f in ("expect", "expect_rules", "expect_rules6", "failcount", "skipnets"):
-            try: os.unlink(os.path.join(PDIR, f))
-            except OSError: pass
-        with open(SKIP, "w"): pass
+        if rules_only: env["PBR_RULES_ONLY"] = "1"
+        else: env.pop("PBR_RULES_ONLY", None)
+        if not keep:
+            for f in ("expect", "expect_rules", "expect_rules6", "failcount", "skipnets"):
+                try: os.unlink(os.path.join(PDIR, f))
+                except OSError: pass
+            with open(SKIP, "w"): pass
         d = os.path.join(SYSNET, "wgc1")
         if wg_up: os.makedirs(d, exist_ok=True)
         elif os.path.isdir(d): os.rmdir(d)
@@ -289,9 +327,13 @@ int main(int argc, char **argv) {
 
     # 2026-11-01: an AiMesh node's own traffic is never policy-routed - the shared set is refreshed,
     # created, and matched right after the REPLY RETURN, before any restore or mark
-    am = S.find("-m set --match-set reaper_aimesh src -j RETURN")
-    check("AiMesh nodes RETURN right after replies, ahead of every restore (one rule per family loop)",
+    # 2026-12-11: ...and only on the main bridge (the name is read once, above the family loop, and checked)
+    am = S.find('-i "$PBRLAN" -m set --match-set reaper_aimesh src -j RETURN')
+    check("AiMesh nodes on the main bridge RETURN right after replies, ahead of every restore (one rule per family loop)",
           S.count("-m set --match-set reaper_aimesh src -j RETURN") == 1 and rep < am < S.find("--restore-mark"), "")
+    pl = S.find("PBRLAN=\"$(_nv lan_ifname)\"; case \"$PBRLAN\" in ''|*[!A-Za-z0-9._-]*) PBRLAN=br0;; esac\n")
+    check("the main bridge's name is read once before the family loop and held to interface-name characters (br0 otherwise)",
+          0 < pl < S.find("-N $C") and S.count("PBRLAN=") == 2, "")
     check("the shared node set is refreshed and created before the chain is built",
           0 <= S.find("[ -x /sbin/reaper_aimesh_sync ] && /sbin/reaper_aimesh_sync") < S.find("ipset create reaper_aimesh hash:mac -exist")
           < S.find("-N $C"), "")
@@ -299,10 +341,28 @@ int main(int argc, char **argv) {
     # run with wgc1 present
     rc, T, FL, F = run(script, wg_up=True)
     check("wg up: script exits 0", rc == 0, T[-800:])
-    check("wg up: the node set is created and both families match it",
+    # 2026-12-11: both families match it on the main bridge, and no rule matches it without an interface
+    def node_rules(tr):
+        return [l for l in tr.splitlines() if "--match-set reaper_aimesh src" in l]
+    check("wg up: the node set is created and both families match it on the main bridge only",
           "ipset create reaper_aimesh hash:mac -exist" in T
-          and "iptables -t mangle -A REAPER_PBR_N -m set --match-set reaper_aimesh src -j RETURN" in T
-          and "ip6tables -t mangle -A REAPER_PBR_N -m set --match-set reaper_aimesh src -j RETURN" in T, T[-1200:])
+          and node_rules(T) == ["iptables -t mangle -A REAPER_PBR_N -i br0 -m set --match-set reaper_aimesh src -j RETURN",
+                                "ip6tables -t mangle -A REAPER_PBR_N -i br0 -m set --match-set reaper_aimesh src -j RETURN"], T[-1200:])
+    for what, lanif, lif in (("another bridge name (br1) is the one named", "br1", "br1"),
+                             ("an empty name gives br0", "", "br0"),
+                             ("a name with a space and more words gives br0", "br0 -j ACCEPT", "br0"),
+                             ("a name with a quote, a semicolon and a command gives br0", "br0\";touch HOSTILE;\"", "br0")):
+        env["FAKE_LANIF"] = lanif
+        try:
+            rc_l, T_l, FL_l, F_l = run(script, wg_up=True)
+        finally:
+            del env["FAKE_LANIF"]
+        nf = lambda tr: [l for l in tr.splitlines() if l.startswith(("iptables", "ip6tables"))]	# every netfilter call and rule
+        check("wg up, main bridge name: " + what + " - both families, and every other rule as with br0",
+              rc_l == 0 and node_rules(T_l) == [fam + " -t mangle -A REAPER_PBR_N -i " + lif + " -m set --match-set reaper_aimesh src -j RETURN"
+                                                for fam in ("iptables", "ip6tables")]
+              and [l.replace("-i " + lif + " -m set", "-i br0 -m set") for l in nf(T_l)] == nf(T) and len(nf(T)) > 20
+              and not os.path.exists(os.path.join(td, "HOSTILE")), "\n".join(node_rules(T_l)))
     check("wg up: restores issued for both families",
           "iptables -t mangle -A REAPER_PBR_N -m connmark --mark 0x60000/0x000F0000 -j CONNMARK --restore-mark --nfmask 0x000F0000 --ctmask 0x000F0000" in T
           and "ip6tables -t mangle -A REAPER_PBR_N -m connmark --mark 0x20000/0x000F0000 -j CONNMARK --restore-mark" in T
@@ -447,6 +507,188 @@ int main(int argc, char **argv) {
           target("WGC1") == "1 1" and target("WGC2") == "1 0" and target("WGC1", wgc1_enable="0") == "1 0")
     check("the gate reads the client's own keys", 'snprintf(nv, sizeof(nv), "vpn_client%c_rgw", t[4]);' in source
           and 'snprintf(nv, sizeof(nv), "vpn_client%c_if", t[4]);' in source)
+
+    # 2026-12-11 (REAPER-PBR-DNSGUARD): a marked lookup to the router is refused where no redirect catches it -
+    # over IPv6 for every client that sends its devices' lookups to its own DNS, over IPv4 only for such a client
+    # whose Kill switch is on (the redirect is gone while its tunnel is down or while the DNS rules are rebuilt).
+    # WGC1 is code 6 (Kill switch on in the stand-in nvram), OVPN2 code 2 (Kill switch off).
+    G4 = lambda c: ["iptables -t filter -A REAPER_PBRD -m mark --mark 0x%X0000/0x000F0000 -p udp -m udp --dport 53 -j REJECT" % c,
+                    "iptables -t filter -A REAPER_PBRD -m mark --mark 0x%X0000/0x000F0000 -p tcp -m tcp --dport 53 -j REJECT --reject-with tcp-reset" % c]
+    G6 = lambda c: [l.replace("iptables ", "ip6tables ", 1) for l in G4(c)]
+    def guard(trace, fam):
+        pre = "iptables -t filter " if fam == 4 else "ip6tables -t filter "
+        return [l for l in trace.splitlines() if l.startswith(pre) and "REAPER_PBRD" in l and l.split(" ", 3)[3].startswith("-A")]
+    saved = {k: os.environ.get(k) for k in ("NV_wgc1_dns", "NV_vpn_client2_adns", "NV_vpn_client2_rgw", "NV_wgc1_enforce")}
+    try:
+        os.environ.update(NV_wgc1_dns="192.0.2.53", NV_vpn_client2_adns="3", NV_vpn_client2_rgw="1")
+        scr, Sg = generate()
+        p = subprocess.run(["sh", "-n", scr], capture_output=True, text=True)
+        check("DNS guard: the script with the guard passes sh -n", p.returncode == 0, p.stderr)
+        rc, T, FL, F = run(scr, wg_up=True)
+        check("DNS guard: IPv6 - both clients that use their own DNS (codes 2 and 6) refuse a marked lookup, UDP and TCP",
+              guard(T, 6) == G6(2) + G6(6), guard(T, 6))
+        check("DNS guard: IPv4 - only the client whose Kill switch is on (code 6); the other keeps the fail-open it was set to",
+              guard(T, 4) == G4(6), guard(T, 4))
+        check("DNS guard: each family's guard is ONE restore with the chain declared, and the hook runs after it",
+              "iptables -t filter :REAPER_PBRD - [0:0]" in T and "ip6tables -t filter :REAPER_PBRD - [0:0]" in T
+              and Sg.find("REAPER-PBR-DNSGUARD") < Sg.find('echo HOOK-RUN >> "$PBR_TRACE_HOOK"'), "")
+        os.environ["NV_wgc1_enforce"] = "0"
+        scr, Sg = generate(); rc, T, FL, F = run(scr, wg_up=True)
+        check("DNS guard: Kill switch off everywhere - no IPv4 guard, the IPv6 one stays", guard(T, 4) == [] and guard(T, 6) == G6(2) + G6(6), (guard(T, 4), guard(T, 6)))
+        for k in ("NV_wgc1_dns", "NV_vpn_client2_adns", "NV_vpn_client2_rgw", "NV_wgc1_enforce"):
+            os.environ.pop(k, None)
+        scr, Sg = generate(); rc, T, FL, F = run(scr, wg_up=True)
+        check("DNS guard: no client uses its own DNS - no guard is loaded, and a guard left from before is taken out of the front chain and removed",
+              guard(T, 4) == [] and guard(T, 6) == [] and "_g4=''; _g6=''\n" in Sg and "\n_pg " not in Sg   # shape since 2026-12-13: built at run time, per client
+              and "while $T -D REAPER_HOOK -j REAPER_PBRD 2>/dev/null; do :; done" in Sg, Sg[Sg.find("REAPER-PBR-DNSGUARD"):][:600])
+        os.environ.update(NV_vpn_client2_adns="2", NV_vpn_client2_rgw="1", NV_wgc1_dns="dns.example")
+        scr, Sg = generate(); rc, T, FL, F = run(scr, wg_up=True)
+        check("DNS guard: not for OpenVPN in another DNS mode, nor for a WireGuard DNS that is no IPv4 address", guard(T, 4) == [] and guard(T, 6) == [], (guard(T, 4), guard(T, 6)))
+
+        # 2026-12-13 (surface review; REAPER-PBR-NODNS, REAPER-PBR-DNSX). An OpenVPN client whose server sent no DNS
+        # server has no redirect while its tunnel is up: rc marks it (nodns<N>) and its IPv4 lines are left out, so
+        # its devices use the router's resolver (owner decision) instead of having every lookup refused. And the
+        # script records the settings its guard was built from, as DATA, in the form the watcher builds from the
+        # live settings - a difference is how a change no vpnrouting restart followed is found.
+        NX = dict(NV_wgc1_dns="192.0.2.53", NV_vpn_client2_adns="3", NV_vpn_client2_rgw="1", NV_vpn_client2_enforce="1",
+                  NV_vpn_client2_if="tun", NV_wgc3_dns="x'; touch PWN1; $(touch PWN2) `touch PWN3`\tT\rR\nSECOND")
+        os.environ.update(NX)
+        scr, Sg = generate(); rc, T, FL, F = run(scr, wg_up=True)
+        check("no-DNS mark: without it both Kill-switch clients (codes 2 and 6) refuse an IPv4 lookup", guard(T, 4) == G4(2) + G4(6), guard(T, 4))
+        with open(os.path.join(PDIR, "nodns2"), "w") as fh: fh.write("1\n")
+        rc, T, FL, F = run(scr, wg_up=True)
+        check("no-DNS mark: with it that OpenVPN client's IPv4 lines are left out; its IPv6 lines and the other client stay",
+              guard(T, 4) == G4(6) and guard(T, 6) == G6(2) + G6(6), (guard(T, 4), guard(T, 6)))
+        os.unlink(os.path.join(PDIR, "nodns2"))
+        check("no-DNS mark: only an OpenVPN client (codes 1-5) reads one", Sg.count("/nodns") == 1 and "/nodns2 ] || _g4=" in Sg, Sg.count("/nodns"))
+        nvd = dict(wgc1_enforce="1", wgc1_enable="1", vpn_client2_enforce="0", wgc2_enforce="1", wgc2_enable="0")   # the stand-in nvram of STUBS
+        def nvl(k):     # a value as rwatch's batch read hands it over: the first line, no tabs, no carriage returns
+            return os.environ.get("NV_" + k, nvd.get(k, "")).split("\n")[0].replace("\t", "").replace("\r", "")
+        want = ("eas=%s;" % nvl("vpn_clientx_eas")
+                + "".join("a%d=%s;r%d=%s;" % (i, nvl("vpn_client%d_adns" % i), i, nvl("vpn_client%d_rgw" % i)) for i in range(1, 6))
+                + "".join("w%d=%s;d%d=%s;" % (i, nvl("wgc%d_enable" % i), i, nvl("wgc%d_dns" % i)) for i in range(1, 6)))
+        dxf = os.path.join(PDIR, "dnsx")
+        got = open(dxf).read() if os.path.exists(dxf) else None
+        check("settings record: the script writes the settings its guard was built from - one line", got == want + "\n", (got, want))
+        check("settings record: a setting's text is data - nothing in it runs",
+              not [n for d in (td, PDIR, os.getcwd()) for n in os.listdir(d) if n.startswith("PWN")])
+        with open(os.path.join(os.path.dirname(pbr), "rwatch.c"), encoding="latin-1") as fh: rw = fh.read()
+        dl = re.findall(r'^\t  "(  _dx=.*|  for _di in 1 2 3 4 5; do _dx=.*)\\n"$', rw, re.M)
+        check("watcher: the three lines that build the live settings line are in rwatch.c", len(dl) == 3, dl)
+        e2 = dict(os.environ)
+        for k in (["vpn_clientx_eas"] + ["vpn_client%d_%s" % (i, x) for i in range(1, 6) for x in ("adns", "rgw")]
+                  + ["wgc%d_%s" % (i, x) for i in range(1, 6) for x in ("enable", "dns")]):
+            e2["NV_" + k] = nvl(k)
+        wsh = ('_nvc() { eval "_v=\\"\\$NV_$1\\""; printf \'%s\\n\' "$_v"; }\n'
+               + "\n".join(l.replace('\\"', '"') for l in dl) + '\nprintf \'%s\\n\' "$_dx"\n')
+        p = subprocess.run(["sh", "-c", wsh], capture_output=True, text=True, env=e2)
+        check("watcher: the line it builds from the live settings equals the recorded one (same labels, same order)",
+              p.stdout == want + "\n", (p.stdout, p.stderr, want))
+        check("watcher: asks rc once per state, never while a change awaits confirmation, never with a failed batch read",
+              'service start_vpnrouting0 >/dev/null 2>&1' in rw and '[ -n \\"$NVC_LIST\\" ] && [ ! -d /tmp/reaper_pbr/armed ]' in rw
+              and 'cat /tmp/reaper_pbr/dnsx.asked' in rw)
+        for k in NX: os.environ.pop(k, None)
+    finally:
+        for k, v in saved.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+    check("DNS guard: the stop path takes the guard out of the front chain, empties and removes it",
+          'while $T -D " REAPER_HOOK_IN " -j REAPER_PBRD 2>/dev/null; do :; done' in source
+          and source.count("$T -F REAPER_PBRD 2>/dev/null; $T -X REAPER_PBRD 2>/dev/null") == 2)
+
+    # 2026-12-14 (REAPER-PBR-ONCE; review 2026-12-13). add_multi_routes() flushes the IPv4 routing rules and
+    # nothing else of Policy Routing; every such site used to run this whole script (sets rebuilt, chain swapped,
+    # guard reloaded) to put a few `ip rule` lines back. rc now runs it with PBR_RULES_ONLY=1 there: the routing
+    # rules are handled exactly as in a whole run and nothing else is touched. The mode checks the chain's jump
+    # first and does the whole job if it is not there.
+    scr, So = generate()
+    setsn = os.path.join(td, "sets.ran"); hookn = os.path.join(td, "hook.ran")
+    with open(os.path.join(td, "sets.sh"), "w") as fh: fh.write('echo ran >> "%s"\n' % setsn)
+    env["PBR_TRACE_HOOK"] = hookn
+    def nlines(p):
+        try:
+            with open(p) as fh: return len(fh.read().split())
+        except OSError: return 0
+    def put(n, v):
+        with open(os.path.join(PDIR, n), "w") as fh: fh.write(v + "\n")
+    def get(n):
+        try:
+            with open(os.path.join(PDIR, n)) as fh: return fh.read()
+        except OSError: return None
+    def xt(tr):     # every netfilter / ipset call of a run
+        return [l for l in tr.splitlines() if l.startswith(("iptables", "ip6tables", "ipset"))]
+    def radd(tr):   # the routing rules a run added
+        return sorted(l for l in tr.splitlines() if l.startswith(("ip -4 rule add", "ip -6 rule add")))
+    p = subprocess.run(["sh", "-n", scr], capture_output=True, text=True)
+    check("rules only: the script with the mode passes sh -n", p.returncode == 0, p.stderr)
+    if shutil.which("busybox"):
+        p = subprocess.run(["busybox", "sh", "-n", scr], capture_output=True, text=True)
+        check("rules only: ... and busybox sh -n", p.returncode == 0, p.stderr)
+    f1 = So.find('if [ -z "$PBR_RULES_ONLY" ]; then\n# ---- swap-in rebuild')
+    e1 = So.find("done\nfi\npbr_wanted() { case")
+    f2 = So.find('if [ -z "$PBR_RULES_ONLY" ]; then\n# ---- REAPER-PBR-DNSGUARD')
+    e2 = So.find("/expect\nfi\necho $NROUTE4 > ")
+    check("rules only: two fenced parts (chain, bypass and jump; guard, hook and the mark-rule record) with the routing rules between them",
+          So.count('if [ -z "$PBR_RULES_ONLY" ]; then\n') == 2 and 0 < f1 < e1 < So.find("pbr_route_set -4 ") < So.find("# stale routing rules") < f2 < e2,
+          (f1, e1, f2, e2))
+    check("rules only: the sets script is skipped in the mode, and run by the fallback",
+          '[ -n "$PBR_SETS_DONE$PBR_RULES_ONLY" ] || pbr_sets\n' in So and So.count("pbr_sets") == 3
+          and "PBR_RULES_ONLY=\n" in So and So.find("PBR_NRULES=") < f1)
+    rc0, T0, FL0, F0 = run(scr, wg_up=True)
+    check("whole run (the reference): exit 0, sets and hook run once, counts 6 / 4 / 4 / 0",
+          rc0 == 0 and nlines(setsn) == 1 and nlines(hookn) == 1
+          and (F0["expect"], F0["expect_rules"], F0["expect_rules6"], F0["failcount"]) == ("6", "4", "4", "0"), repr(F0))
+    check("whole run: the mode's check is not made, and the bypass line is logged", " -C PREROUTING" not in T0 and "LAN-wide flow-cache bypass is in place" in FL0, FL0)
+    dnsx0, skip0 = get("dnsx"), get("skipnets")
+    # the flush has happened: no routing rule is live; the records hold values this run must not write over
+    put("expect", "61"); put("failcount", "7"); put("expect_rules", "0"); put("expect_rules6", "0")
+    rc, T, FL, F = run(scr, wg_up=True, rules_only=True, keep=True, jump=(True, True))
+    check("rules only: exit 0", rc == 0, T[-600:])
+    check("rules only: the only netfilter calls are the two questions about the jump - no set, no chain, no restore, no guard",
+          xt(T) == ["iptables -t mangle -C PREROUTING -j REAPER_PBR", "ip6tables -t mangle -C PREROUTING -j REAPER_PBR"], "\n".join(xt(T)))
+    check("rules only: every routing rule of a whole run is put back, both families, and nothing else is added",
+          radd(T) == radd(T0) and len(radd(T)) == 8 and not [l for l in T.splitlines() if l.startswith("ip ") and " rule del " in l], "\n".join(radd(T)))
+    check("rules only: the sets script, the node-set sync and the hook do not run", nlines(setsn) == 1 and nlines(hookn) == 1 and "reaper_aimesh" not in T)
+    check("rules only: the flow cache is still flushed when a WireGuard rule exists (as before); the bypass line is not logged again",
+          "fc flush" in T and "LAN-wide flow-cache bypass" not in FL, FL)
+    check("rules only: the routing-rule counts are written (4 / 4); the mark-rule count and the last whole run's failure count are left alone",
+          (F["expect_rules"], F["expect_rules6"], F["expect"], F["failcount"]) == ("4", "4", "61", "7"), repr(F))
+    check("rules only: the settings record, the bypass record and the bypass table are untouched",
+          get("dnsx") == dnsx0 and get("skipnets") == skip0 and dnsx0 is not None and skip0 is not None)
+    rc, T, FL, F = run(scr, wg_up=True, rules_only=True, keep=True, jump=(True, True),
+                       rules4="9006:\tfrom all fwmark 0x60000/0xf0000 lookup wgc1")
+    check("rules only: a rule that survived is kept and counted, not added again",
+          rc == 0 and "ip -4 rule add fwmark 0x60000/0x000F0000 lookup wgc1 pref 9006" not in T and len(radd(T)) == 7
+          and (F["expect_rules"], F["expect_rules6"]) == ("4", "4"), "\n".join(radd(T)))
+    env["FAKE_IP_FAIL"] = "1"
+    try:
+        rc, T, FL, F = run(scr, wg_up=True, rules_only=True, keep=True, jump=(True, True))
+    finally:
+        del env["FAKE_IP_FAIL"]
+    check("rules only: a rule that does not go back in is named, counted for the watchdog, and the run exits 2",
+          rc == 2 and "route failed: ip -4 rule add fwmark 0x60000/0x000F0000 lookup wgc1 pref 9006" in FL
+          and "routing rule(s) could not be put back after the routing table was rebuilt" in FL
+          and (F["expect_rules"], F["expect"], F["failcount"]) == ("4", "61", "7"), FL[-600:])
+    for what, jmp in (("the IPv4 jump is gone", (False, True)), ("the IPv6 jump is gone", (True, False))):
+        put("expect", "61"); put("failcount", "7")
+        s0, h0 = nlines(setsn), nlines(hookn)
+        rc, T, FL, F = run(scr, wg_up=True, rules_only=True, keep=True, jump=jmp)
+        check("rules only, but " + what + ": the mode is dropped - sets, chain, jump, guard records and routing rules, the whole job, said in the log",
+              rc == 0 and "the mark chain is not hooked - doing the whole job" in FL and nlines(setsn) == s0 + 1 and nlines(hookn) == h0 + 1
+              and T.count("iptables-restore --noflush") >= 1 and "iptables -t mangle -E REAPER_PBR_N REAPER_PBR" in T
+              and radd(T) == radd(T0) and (F["expect"], F["failcount"]) == ("6", "0"), FL[-500:] + T[-400:])
+    # nothing to mark: no jump is expected, so none is asked for and nothing falls back
+    _keep = RULES
+    RULES = "0>switched off>src>192.0.2.10>>>WGC1"
+    try:
+        scr0, S0 = generate()
+        s0 = nlines(setsn)
+        rc, T, FL, F = run(scr0, wg_up=True, rules_only=True, keep=True, jump=(False, False))
+        check("rules only, no rule in use: no jump is asked for, nothing falls back, nothing is added",
+              rc == 0 and "PBR_NRULES=0\n" in S0 and xt(T) == [] and radd(T) == [] and nlines(setsn) == s0 and "whole job" not in FL, T[-400:] + FL)
+    finally:
+        RULES = _keep
+    env.pop("PBR_TRACE_HOOK", None)
 
     if fails:
         print("\n%d check(s) failed:\n  " % len(fails) + "\n  ".join(fails)); sys.exit(1)

@@ -1,6 +1,6 @@
 # Building the firmware yourself, in GitHub Actions
 
-> **Doc status:** current as of **v4.0.0** · 2026-12-05 <!--@stamp-->
+> **Doc status:** current as of **v4.1.0** · 2026-12-14 <!--@stamp-->
 
 `.github/workflows/public-build.yml` builds a Reaper firmware image from source
 in a clean room, from public inputs only. You can run it in your own fork — you
@@ -190,6 +190,15 @@ than to ship the overlay. It runs even on an RT-BE96U-only build — canon uses 
 overlay, but a broken one committed alongside a canon-only rung is worth catching
 then rather than on the next fleet run.
 
+Since v4.1.0 the gate also pins **identity content** (review 2026-11-30 F-2). The files an overlay may carry on
+identity grounds - closed objects, bootloader files, `target.mak`'s build flags - used to pass with any content, so a
+regeneration from a stale branch could swap a driver blob or drop a flag without a word. `overlays/identity-pins.txt`
+now holds each such file's content per model (git's blob ids for a binary, a hash of the changed lines for text, the
+file modes). A changed, new or vanished pinned file fails the job; a real change is made with
+`python3 build-scripts/ci/check_overlays.py --repin overlays [MODEL ...]`, which prints every difference, and the pin
+file is committed with the overlay. The pins sit in the same repository, so they make a change deliberate and
+reviewable; they do not stop someone who edits both.
+
 The banner art comes from [`reaper-mockups/`](../reaper-mockups/)
 and is **not** interchangeable — `reaper_verify.sh` pins the SHA-256 of each
 model's banner, and `ci/build_one.sh` fails the build if the expected banner is
@@ -349,7 +358,7 @@ If you see any of these, something is genuinely wrong and the job will fail:
 | Toolchains | `Asuswrt-Merlin/am-toolchains` commit `d1af80e6b6686a4edc680386c09a8361453dd5c1` (crosstools gcc-10.3) |
 | Build OS | Ubuntu 20.04 container, non-root user `reaper` (uid 1001) |
 | GitHub Actions | every `uses:` is pinned to a full commit SHA with a `# vN.N.N` comment (`actions/checkout`, `actions/cache`, `actions/cache/restore`, `actions/upload-artifact`); `build-scripts/tests/test_workflow_pins.py` fails the hygiene run on a tag pin, and `.github/dependabot.yml` proposes bumps as pull requests. A major tag is a moving pointer that runs new code in the build job unseen - security review 2026-10-20, F-5. |
-| Reaper version built | `Reaper_v4.0.0` <!--@treever--> (patch series `0001`–`1081` <!--@patchcount-->) — the pinned `EXPECTED_VERSION` in `public-build.yml`. A blank-version dispatch builds exactly this; the pin and the series move together, so if a newer rung has been exported without bumping the pin, a blank dispatch still builds the pinned one and a mismatched override fails the assertion. |
+| Reaper version built | `Reaper_v4.1.0` <!--@treever--> (patch series `0001`–`1103` <!--@patchcount-->) — the pinned `EXPECTED_VERSION` in `public-build.yml`. A blank-version dispatch builds exactly this; the pin and the series move together, so if a newer rung has been exported without bumping the pin, a blank dispatch still builds the pinned one and a mismatched override fails the assertion. |
 
 The version is not something you choose — the patch series sets `EXTENDNO`
 itself. The workflow declares the version it expects (`EXPECTED_VERSION`) and
@@ -389,7 +398,7 @@ commit as the rung, or the next run fails immediately:
 | Patch series | `patches/` | The build *is* the series. A missing rung builds the previous version. |
 | `EXPECTED_VERSION` | `.github/workflows/public-build.yml` | Asserted after the series applies; a mismatch **fails the run** by design. |
 | Provenance entry | `provenance/manifest.json` | Patch count + `source_tree` hash for the new version; CI asserts the tree hash. |
-| Sibling overlays | `overlays/*.patch` | Regenerate if a rung touched per-model files, or the overlay will not apply. |
+| Sibling overlays | `overlays/*.patch` + `overlays/identity-pins.txt` | Regenerate if a rung touched per-model files, or the overlay will not apply; then `check_overlays.py --repin overlays`, read what it prints, commit the pins with the overlays. |
 | `.github/pii-allowlist.txt` | if patches were renumbered | Entries are path-matched — a renumber invalidates them and repo-hygiene fails. |
 
 `EXPECTED_VERSION` is an assertion, not a setting: its whole job is to refuse

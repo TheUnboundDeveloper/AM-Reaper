@@ -1,0 +1,239 @@
+From 8d0a99f8b9d8a8eec265185265b7ed3e361a5726 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Thu, 10 Dec 2026 16:06:26 -0500
+Subject: [PATCH] firmware update: a failed mesh download no longer stops a
+ unit; AiMesh page checks on demand
+
+- reaper_webs_upgrade.sh: a mesh-wide install tore a unit's services down before its image was
+  downloaded and verified, so a failed download left it with services stopped. The teardown now
+  follows a good download only; a failed download leaves the unit running as it was.
+- Reaper_AiMesh.asp / Reaper_Firmware.asp: opening the AiMesh page no longer starts a firmware
+  check on every unit; Check for Update asks the nodes.
+- reaper_webs_update.sh: the offered version carries the offered image's own base (it read
+  3006_102_8 on every model).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../rom/webs_scripts/reaper_webs_update.sh    | 27 +++++++++++-
+ .../rom/webs_scripts/reaper_webs_upgrade.sh   | 24 ++++++++++
+ release/src/router/www/Reaper_AiMesh.asp      |  6 ++-
+ release/src/router/www/Reaper_Firmware.asp    | 44 +++++++++++++++++++
+ 4 files changed, 99 insertions(+), 2 deletions(-)
+
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_update.sh b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+index d834bfdebf6..4641c40d630 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_update.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+@@ -184,6 +184,9 @@ parse_entry() {
+ 	rem_size=$(echo "$1" | cut -d'#' -f6)
+ 	bad=
+ 	case "$rem_ver" in ''|*[!0-9.]*) bad=1 ;; esac
++	# 2026-12-06 (REAPER-FWUPD-BASE): X.Y.Z of at most three digits each. The version reaches the AiMesh daemon inside
++	# webs_state_info, which it splits into fixed-size fields; an over-long one must never get that far.
++	[ ${#rem_ver} -le 11 ] || bad=1
+ 	case "$rem_url" in https://*) ;; *) bad=1 ;; esac
+ 	case "$rem_url" in *[!A-Za-z0-9._:/-]*) bad=1 ;; esac
+ 	if [ -n "$rem_sha" ]; then
+@@ -236,7 +239,29 @@ stable|beta)
+ 	# old "3006.102.8_Reaper_v..." put the word Reaper in the build-number
+ 	# slot (nodes showed "3.0.0.6.Reaper_v..."). Reaper's own pages and
+ 	# webs_note.sh match Reaper_v<ver>, which is unchanged.
+-	nvram set webs_state_info="3006_102_8_Reaper_v${rem_ver}"
++	# 2026-12-06 (REAPER-FWUPD-BASE): the base is the OFFERED image's, taken from its file name
++	# (MODEL_3006_102.10_Reaper_v...). It was the fixed text 3006_102_8 on every model, although every model has
++	# been on 102.10 since v4.0.0. The router's own base is used when the name does not carry one. The fields are
++	# bounded to what the readers hold: the watchdog notice (%4 %3 %2) and the AiMesh daemon (8-byte fields).
++	base_info=""
++	img=${rem_url##*/}
++	rest=${img#"${model}"_}
++	fb=${rest%%_*}; rest=${rest#*_}; bn=${rest%%_*}
++	[ "$img" != "$rest" ] || fb=""
++	case "$fb" in [0-9][0-9][0-9][0-9]) ;; *) fb="" ;; esac
++	case "$bn" in [0-9]*.[0-9]*) case "$bn" in *[!0-9.]*|*.*.*) bn="" ;; esac ;; *) bn="" ;; esac
++	if [ -z "$fb" ] || [ -z "$bn" ]; then
++		fb=$(nvram get firmver | tr -d '.'); bn=$(nvram get buildno)
++		case "$fb" in [0-9][0-9][0-9][0-9]) ;; *) fb="" ;; esac
++		case "$bn" in [0-9]*.[0-9]*) case "$bn" in *[!0-9.]*|*.*.*) bn="" ;; esac ;; *) bn="" ;; esac
++	fi
++	b1=${bn%.*}; b2=${bn#*.}
++	if [ -n "$fb" ] && [ ${#b1} -ge 1 ] && [ ${#b1} -le 3 ] && [ ${#b2} -ge 1 ] && [ ${#b2} -le 2 ]; then
++		base_info="${fb}_${b1}_${b2}"
++	else
++		base_info="3006_102_10"
++	fi
++	nvram set webs_state_info="${base_info}_Reaper_v${rem_ver}"
+ 	# consumed by reaper_webs_upgrade.sh (Phase 2 download+flash)
+ 	nvram set webs_state_url="$rem_url"
+ 	nvram set webs_state_sha256="$rem_sha"
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh b/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
+index 8572c6e2950..4590fafeb27 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
+@@ -39,10 +39,27 @@ fail() {
+ 	rm -f "$FW" "$DL"
+ 	nvram set webs_state_error=$2
+ 	nvram set webs_state_upgrade=1
++	# 2026-12-06 (REAPER-FWUPD-FAILSAFE): the mesh order is "stop_upgrade;start_webs_upgrade 1", so when this
++	# script starts rc has ALREADY stopped the watchdog, SSH, cron, the WAN address client and the Reaper firewall
++	# layers, flushed the connection table and blocked settings saves (the marker file below is written by that
++	# step). Nothing starts them again and no flash follows a failed download: the unit stayed half stopped until
++	# someone power-cycled it. Stock restarts the unit in this state whenever it is not the mesh asking; do it
++	# here too, after the mesh daemon has had a minute to read the result above. The image is gone (rm above), so
++	# a late flash order finds nothing to write.
++	if [ "$cfg_trigger" = "1" ] && [ -f "$UPG_MARK" ]; then
++		echo "---- services were stopped for the mesh upgrade - restarting the unit in 60 s ----" >> "$LOG"
++		logger -t REAPER_UPGRADE "the mesh upgrade stopped this unit's services and the download failed - restarting in 60 s to bring them back"
++		( sleep 60; reboot ) >/dev/null 2>&1 &
++	fi
+ 	exit 0
+ }
+ 
+ cfg_trigger="$1"	# 1 = started by AiMesh (cfg_mnt): download + verify only
++UPG_MARK=/tmp/upgrade	# written by rc's stop_upgrade; nothing removes it before the restart
++# 2026-12-06 (REAPER-FWUPD-FAILSAFE): a run that is stopped by a signal used to leave webs_state_upgrade=0 for
++# good - the page polls it for 30 minutes and the mesh daemon waits on it with no limit. End as a failed run.
++# The trap is switched off below once the image is verified: nothing may remove the image during the flash.
++trap 'trap : TERM INT HUP; fail "stopped by a signal before the image was verified" 1' TERM INT HUP
+ 
+ nvram set webs_state_upgrade=0
+ nvram set webs_state_error=0
+@@ -61,6 +78,10 @@ rm -f "$FW" "$DL" "$WGET_LOG"
+ url=$(nvram get webs_state_url)
+ sha=$(nvram get webs_state_sha256 | tr 'A-F' 'a-f')
+ size=$(nvram get webs_state_size)
++# 2026-12-06 (REAPER-FWUPD-FAILSAFE): this value goes into $(( )) below. The update check stores digits only, but
++# the setting is writable; a value the shell cannot compute ended the script with no state written at all.
++case "$size" in *[!0-9]*) size="" ;; esac
++[ ${#size} -le 10 ] || size=""
+ model=$(nvram get productid)
+ 
+ [ -n "$url" ] || fail "no download url - run the update check first" 1
+@@ -122,6 +143,9 @@ if [ "$got" != "$sha" ]; then
+ fi
+ echo "---- sha256 verified ----" >> "$LOG"
+ logger -t REAPER_UPGRADE "sha256 verified"
++# REAPER-FWUPD-FAILSAFE: the checks below still call fail(); a signal no longer does. A do-nothing handler, not
++# "ignore": an ignored signal would be inherited by every program started from here on.
++trap : TERM INT HUP
+ # 2026-10-09 (audit V3): /tmp/linux.trx is the stock flash path, in the shared
+ # /tmp. It was removed above and written by this root shell, so it must still
+ # be a root-owned regular file nobody else can write - the hash checked above
+diff --git a/release/src/router/www/Reaper_AiMesh.asp b/release/src/router/www/Reaper_AiMesh.asp
+index 248cb8c50ff..8e296db5212 100644
+--- a/release/src/router/www/Reaper_AiMesh.asp
++++ b/release/src/router/www/Reaper_AiMesh.asp
+@@ -2319,7 +2319,11 @@ function init(){
+   refresh(function(){ sysLedRead(); });
+   timer = setInterval(tick, 10000);
+   document.addEventListener('visibilitychange', function(){ if (!document.hidden && reconFlag === '') refresh(); });
+-  setTimeout(function(){ apply({action_mode: 'firmware_check'}, null, true); }, 5000);                          /* W19, as the stock page does */
++  /* reaper 2026-12-06 REAPER-FWCHK-ONDEMAND (W19 removed): the stock page asks the whole mesh to look for new firmware
++     five seconds after every open, and this page did the same. Each time, every unit contacted its update server
++     (this router even with Scheduled Check off), rc stopped every download in flight on this router, and the log
++     gained check lines that read like a cause when a node was in trouble. The "new firmware" mark beside a version
++     now shows what the last check found; Check for Update on the Firmware page asks the nodes too. */
+ }
+ init();
+ })();
+diff --git a/release/src/router/www/Reaper_Firmware.asp b/release/src/router/www/Reaper_Firmware.asp
+index a0262391731..4e924467d43 100644
+--- a/release/src/router/www/Reaper_Firmware.asp
++++ b/release/src/router/www/Reaper_Firmware.asp
+@@ -212,6 +212,8 @@ var BETA_EN = <% nvram_get_js("reaper_fwbeta"); %>;
+    scripts read from the filesystem) - no extra probe needed */
+ var IS_MCP = EXTENDNO.indexOf('_noMCP') < 0;
+ var busy = 0;
++var MESHN = 0;      /* REAPER-FWCHK-ONDEMAND: nodes listed below; above 0, Check for Update asks them too */
++var meshChk = 0;    /* the running check was handed to the mesh */
+ 
+ /* ---- mesh nodes -------------------------------------------------------- *
+  * Firmware versions come from the AiMesh client table via the get_cfg_clientlist
+@@ -228,6 +230,13 @@ function nodeUrl(ip){
+   return 'http://' + ip + '/AiMesh_Node_FirmwareUpgrade.asp';
+ }
+ function openNode(ip){ window.open(nodeUrl(ip), '_blank', 'noopener'); }
++/* a node's version as the mesh reports it, in one form for the comparison below (as the AiMesh page reads it) */
++function nodeFw(v){
++  v = String(v || '');
++  var m = v.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)\.([^_]+)_(\w+)/);
++  if(m && m[5].indexOf('.') > 0) v = v.replace(/^(\d+)\.(\d+)\.(\d+).(\d+)\./, '$1$2$3$4.').replace('_0', '');
++  return v;
++}
+ 
+ function renderNodes(list){
+   var box = $id('nodeBox'), stat = $id('nodeStat'), html = '', shown = 0, i;
+@@ -249,9 +258,12 @@ function renderNodes(list){
+     var fw = String(nd.fwver || '');
+     var on = String(nd.online || '') === '1';
+     var diff = fw && mine && verKey(fw) !== mine;   /* a stock (non-Reaper) node keys to '' = different */
++    var nfw = nodeFw(nd.newfwver);                  /* what the last check found for this node, if anything */
++    var newer = nfw !== '' && nfw !== nodeFw(fw);
+     shown++;
+     html += '<div class="nd"><div class="ndl"><div class="ndn">' + esc(name) +
+             (diff ? ` <span class="badge"><#RFWU_38#></span>` : '') +
++            (newer ? ` <span class="badge"><#FW_new_firmware_available#></span>` : '') +
+             (on ? '' : ` <span class="badge"><#RFWU_37#></span>`) +
+             '</div><div class="ndm">' + esc(ip) + (nd.mac ? ' &middot; ' + esc(nd.mac) : '') +
+             '</div></div><div class="ndv">' + (fw ? esc(fw) : '&mdash;') + '</div><div class="nda">' +
+@@ -259,6 +271,7 @@ function renderNodes(list){
+             '</div></div>';
+   }
+   box.innerHTML = html;
++  MESHN = shown;
+   /* reaper 2026-08-13: distinguish the empty cases. "No nodes" and "the node
+      table could not be read" are different problems, and reporting both as one
+      message is what made the field reports ("some models show nodes, some do
+@@ -402,12 +415,41 @@ function doCheck(){
+   $id('btnCheck').disabled = true;
+   $id('availBox').style.display = 'none';
+   setStat('chkStat', esc(`<#RFWU_4#>`), 'run');
++  /* reaper 2026-12-06 REAPER-FWCHK-ONDEMAND: with a mesh, one press checks every unit - the mesh runs this router's
++     own check (the same script, the same result) and asks each node to look at its own update server. It is the
++     only place Reaper's pages start that; the AiMesh page used to on every open. Without a node, or when the mesh
++     does not take the request, the check runs on this router alone as before. */
++  if(MESHN > 0){ meshCheck(); return; }
++  directCheck();
++}
++function directCheck(){
++  meshChk = 0;
+   post({ action_script: 'start_webs_update' });
+   setTimeout(function(){ pollCheck(0); }, 2500);
+ }
++function meshCheck(){
++  var x = new XMLHttpRequest();
++  var go = once(function(ok){ if(ok){ meshChk = 1; meshWait(0); } else directCheck(); });
++  x.open('GET', '/apply.cgi?action_mode=firmware_check&_=' + Date.now(), true);
++  x.timeout = 8000;
++  x.onreadystatechange = function(){ if(x.readyState === 4) go(x.status === 200); };
++  x.ontimeout = function(){ go(false); };
++  x.send();
++}
++/* The result of the LAST check is still stored when this one starts. Wait until the mesh has cleared it (it does
++   that first) before reading; if it never does, the mesh did not start a check and this router checks alone. */
++function meshWait(tries){
++  nvGet('webs_state_update', function(v){
++    if(v !== '1'){ pollCheck(0); return; }
++    if(tries >= 12){ directCheck(); return; }
++    setTimeout(function(){ meshWait(tries + 1); }, 500);
++  });
++}
+ 
+ function pollCheck(tries){
+   if(tries > 40){ checkDone({ 'webs_state_error': '1' }); return; }
++  /* about 20 s with no result from the mesh's run: start this router's own check once and keep waiting */
++  if(meshChk && tries === 14){ meshChk = 0; post({ action_script: 'start_webs_update' }); }
+   nvGet('webs_state_update', function(v){
+     if(v !== '1'){ setTimeout(function(){ pollCheck(tries + 1); }, 1500); return; }
+     nvGetMany(['webs_state_flag','webs_state_error','webs_state_info','webs_state_url','webs_state_sha256','webs_state_channel'], checkDone);
+@@ -417,6 +459,8 @@ function pollCheck(tries){
+ function checkDone(r){
+   busy = 0;
+   $id('btnCheck').disabled = false;
++  /* the nodes answer after this router does: read the list again for their "new firmware" marks */
++  if(MESHN > 0){ setTimeout(loadNodes, 15000); setTimeout(loadNodes, 45000); }
+   FW.flag = r['webs_state_flag'] || '0';
+   FW.err  = r['webs_state_error'] || '0';
+   FW.info = r['webs_state_info'] || '';
+-- 
+2.25.1
+

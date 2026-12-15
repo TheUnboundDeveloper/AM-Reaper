@@ -171,7 +171,7 @@ env:
   # the version lives. The tag/release jobs read this same resolved value, so
   # an override propagates coherently if publishing.
   EXPECTED_VERSION: >-
-    ${{ inputs.version == '' && 'Reaper_v4.0.0'
+    ${{ inputs.version == '' && 'Reaper_v4.1.0'
     || startsWith(inputs.version, 'Reaper_') && inputs.version
     || startsWith(inputs.version, 'v') && format('Reaper_{0}', inputs.version)
     || format('Reaper_v{0}', inputs.version) }}
@@ -213,9 +213,12 @@ jobs:
           fetch-depth: 1
           filter: blob:none
           sparse-checkout-cone-mode: false
+          # check_overlays.py imports build-scripts/reaper_patchpaths.py (the one patch reader the gates
+          # share): without it here the gate stops before it checks anything, and no model builds
           sparse-checkout: |
             /overlays/
             /build-scripts/ci/
+            /build-scripts/reaper_patchpaths.py
 
       - name: Retry checkout
         if: steps.checkout.outcome == 'failure'
@@ -224,14 +227,43 @@ jobs:
           fetch-depth: 1
           filter: blob:none
           sparse-checkout-cone-mode: false
+          # check_overlays.py imports build-scripts/reaper_patchpaths.py (the one patch reader the gates
+          # share): without it here the gate stops before it checks anything, and no model builds
           sparse-checkout: |
             /overlays/
             /build-scripts/ci/
+            /build-scripts/reaper_patchpaths.py
 
       - name: Assert overlays carry identity only
         run: |
           set -euo pipefail
           python3 build-scripts/ci/check_overlays.py overlays
+
+      # REAPER-ARCHLIST (2026-12-14): every archive under overlays/ against its per-file list, once, before any
+      # model build starts. Each build checks its own archives again before it unpacks them; this step turns a
+      # wrong archive into one failure in a minute, not one inside every model build.
+      - name: Archives match their per-file lists
+        run: |
+          set -euo pipefail
+          c=build-scripts/ci/check_platform_archive.py
+          n=0
+          for a in overlays/*-platform.tar.gz; do
+            m=$(basename "$a" -platform.tar.gz)
+            python3 "$c" "$m" "$a" "overlays/$m-platform.list"; n=$((n+1))
+          done
+          python3 "$c" --kind openssl openssl-3.5 overlays/openssl-3.5-source.tar.gz overlays/openssl-3.5-source.list; n=$((n+1))
+          for a in overlays/uboot-rtl8372-*.tar.gz; do
+            b=$(basename "$a" .tar.gz)
+            python3 "$c" --kind rtl8372 "${b#uboot-rtl8372-}" "$a" "overlays/$b.list"; n=$((n+1))
+          done
+          python3 "$c" --kind wlcsm wlcsm-42015 overlays/wlcsm-42015-blobs.tar.gz overlays/wlcsm-42015-blobs.list; n=$((n+1))
+          # an archive this step does not name is an archive nobody checks
+          t=$(ls overlays/*.tar.gz | wc -l)
+          if [ "$t" != "$n" ]; then
+            echo "::error::overlays/ holds $t archive(s) and $n were checked - give the new archive a per-file list and name it in this step"
+            exit 1
+          fi
+          echo "$n archive(s) match their lists"
 
   # ---------------------------------------------------------------------------
   # Fetch the pinned crosstools once and cache them, so the two variant jobs
@@ -429,14 +461,20 @@ jobs:
       # the same second while the other 16 jobs got through. Fall back to the
       # AWS ECR Public mirror of the Docker official images (same image and digest),
       # retagged so the steps below run the local ubuntu:20.04 without pulling again.
+      # review 2026-11-30 (F-6), 2026-12-06: pulled BY DIGEST. The tag ubuntu:20.04 can be
+      # moved upstream at any time; the digest cannot. This is the one every job of the
+      # v4.0.0 run recorded. To move to a newer image: take the digest from a run's
+      # "image:" line after a deliberate test, and change IMG_DIGEST in one commit.
       - name: Pull the clean-room image
         run: |
           set -uo pipefail
           IMG=ubuntu:20.04
-          MIRROR=public.ecr.aws/docker/library/ubuntu:20.04
+          IMG_DIGEST=sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214
+          SRC="ubuntu@$IMG_DIGEST"
+          MIRROR="public.ecr.aws/docker/library/ubuntu@$IMG_DIGEST"
           for i in 1 2 3 4 5; do
-            docker pull -q "$IMG" && break
-            echo "::warning::docker pull $IMG failed (attempt $i/5)"
+            docker pull -q "$SRC" && docker tag "$SRC" "$IMG" && break
+            echo "::warning::docker pull $SRC failed (attempt $i/5)"
             [ "$i" -lt 5 ] && sleep $((i * 15))
           done
           if ! docker image inspect "$IMG" >/dev/null 2>&1; then
@@ -446,8 +484,14 @@ jobs:
               [ "$i" -lt 3 ] && sleep $((i * 15))
             done
           fi
-          docker image inspect "$IMG" >/dev/null 2>&1 || { echo "::error::could not pull $IMG"; exit 1; }
-          echo "image: $(docker image inspect --format '{{index .RepoDigests 0}}' "$IMG")"
+          docker image inspect "$IMG" >/dev/null 2>&1 || { echo "::error::could not pull $SRC"; exit 1; }
+          # the image the steps below run must carry the pinned digest, whichever registry it came from
+          if ! docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMG" | grep -q "@$IMG_DIGEST\$"; then
+            echo "::error::the clean-room image does not carry the pinned digest $IMG_DIGEST"
+            docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMG"
+            exit 1
+          fi
+          echo "image: $(docker image inspect --format '{{index .RepoDigests 0}}' "$IMG") (pinned $IMG_DIGEST)"
 
       # Safety net only: the local WSL flow builds without emulation (Samba
       # cross-compiles via cross-answers). Registering ARM binfmt on the host
@@ -498,6 +542,7 @@ jobs:
             -e TOOLCHAIN_COMMIT="$TOOLCHAIN_COMMIT" \
             -e EXPECTED_VERSION="$EXPECTED_VERSION" \
             -e REAPER_BETA="${{ github.ref == 'refs/heads/Dev-Uni' && '1' || '0' }}" \
+            -e REAPER_PUBLISH="${{ inputs.publish && '1' || '0' }}" \
             -e MODEL="${{ matrix.model }}" \
             -e VARIANT="${{ matrix.variant }}" \
             -e REPO_DIR=/work/reaper \
@@ -694,6 +739,23 @@ jobs:
           # Creating a ref that points at a commit ALREADY on the remote moves no
           # objects and writes no tree, so that check does not apply. Two calls
           # keep the tag ANNOTATED, exactly as `git tag -a` did.
+          # review 2026-12-13: a tag that exists must name THIS run's commit. It was skipped unread, and the publish
+          # job then attached this run's images to it: after a run that created tags and failed further on, a later
+          # run on a newer commit released its build under tags naming the older one - the release's "source at this
+          # tag" was not what had been compiled. All tags are read before any is created, so a refusal leaves none
+          # behind. To release this version from another commit, delete its tags first.
+          stale=""
+          for M in $MODELS; do
+            T="$V-$M"
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$T" >/dev/null 2>&1; then
+              have=$(gh api "repos/$GITHUB_REPOSITORY/commits/$T" --jq .sha 2>/dev/null || true)
+              [ "$have" = "$GITHUB_SHA" ] || stale="$stale $T(${have:-unreadable})"
+            fi
+          done
+          if [ -n "$stale" ]; then
+            echo "::error::tag(s) that exist and do not name this run's commit $GITHUB_SHA:$stale -- nothing is tagged or published"
+            exit 1
+          fi
           for M in $MODELS; do
             T="$V-$M"
             # Idempotent by design: a version can only auto-release once. Re-runs

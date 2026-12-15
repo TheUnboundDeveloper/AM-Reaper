@@ -1,0 +1,757 @@
+From 2bf4eee8fd381d1b3e210a3c6004af9bd39d3484 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Mon, 14 Dec 2026 22:09:07 -0500
+Subject: [PATCH] System Log: one line for one thing (Wi-Fi leave, DNS status
+ lines, hosts file, daemon names)
+
+- hostapd: a station's leave is logged once, after the station lookup and only for a station
+  that is still associated; a second report for the same leave wrote the line again.
+- dnsmasq: the status lines ("using nameserver ...", the names answered locally) are written
+  once per start and once per reload. The reload code no longer repeats the check that reading
+  the servers file has just made; the check before the event loop does its work and leaves its
+  status lines to the check that follows; a servers file that cannot be read still ends with
+  its check.
+- The generated configuration says no-hosts beside addn-hosts=/etc/hosts, for the main DNS
+  server and for a network's own, so the hosts file is read once.
+- rpunctd, rtrafd, rednsd: the program's name is given once (openlog), no longer at the start
+  of every message as well.
+---
+ .../hostapd/src/ap/drv_callbacks.c            | 13 +++-
+ release/src/router/dnsmasq/src/dnsmasq.c      | 19 +++++-
+ release/src/router/dnsmasq/src/network.c      | 29 ++++++---
+ release/src/router/dnsmasq/src/option.c       |  4 ++
+ release/src/router/rc/sdn.c                   |  5 +-
+ release/src/router/rc/services.c              |  7 ++-
+ release/src/router/rednsd/rednsd.c            | 22 +++----
+ release/src/router/rpunctd/rpunctd.c          | 60 ++++++++++---------
+ release/src/router/rtrafd/rtrafd.c            | 48 ++++++++-------
+ 9 files changed, 128 insertions(+), 79 deletions(-)
+
+diff --git a/release/src-rt-5.04behnd.4916/bcmdrivers/broadcom/net/wl/impl103/main/components/opensource/router_tools/hostapd/src/ap/drv_callbacks.c b/release/src-rt-5.04behnd.4916/bcmdrivers/broadcom/net/wl/impl103/main/components/opensource/router_tools/hostapd/src/ap/drv_callbacks.c
+index b1172a44e41..2e5246da755 100644
+--- a/release/src-rt-5.04behnd.4916/bcmdrivers/broadcom/net/wl/impl103/main/components/opensource/router_tools/hostapd/src/ap/drv_callbacks.c
++++ b/release/src-rt-5.04behnd.4916/bcmdrivers/broadcom/net/wl/impl103/main/components/opensource/router_tools/hostapd/src/ap/drv_callbacks.c
+@@ -803,9 +803,6 @@ void hostapd_notif_disassoc(struct hostapd_data *hapd, const u8 *addr)
+ 		return;
+ 	}
+ 
+-	hostapd_logger(hapd, addr, HOSTAPD_MODULE_IEEE80211,
+-		       HOSTAPD_LEVEL_INFO, "disassociated");
+-
+ 	sta = ap_get_sta(hapd, addr);
+ 	if (sta == NULL) {
+ 		wpa_printf(MSG_DEBUG,
+@@ -814,6 +811,16 @@ void hostapd_notif_disassoc(struct hostapd_data *hapd, const u8 *addr)
+ 		return;
+ 	}
+ 
++	/* reaper 2026-12-14 (REAPER-HOSTAPD-LEAVE-ONCE): "disassociated" is logged for a station this
++	 * AP still holds as associated, once. The line stood above the lookup, so a second report for
++	 * the same leave - the station already freed by the first - wrote it again: two identical
++	 * system-log lines in one second for one device leaving (7 such pairs among 23 lines of one
++	 * boot). A report for a station that is not here, or is here and no longer associated, is
++	 * handled as before and says nothing. */
++	if (sta->flags & WLAN_STA_ASSOC)
++		hostapd_logger(hapd, addr, HOSTAPD_MODULE_IEEE80211,
++			       HOSTAPD_LEVEL_INFO, "disassociated");
++
+ 	ap_sta_set_authorized(hapd, sta, 0);
+ 	sta->flags &= ~(WLAN_STA_AUTH | WLAN_STA_ASSOC);
+ #ifdef CONFIG_DRIVER_BRCM
+diff --git a/release/src/router/dnsmasq/src/dnsmasq.c b/release/src/router/dnsmasq/src/dnsmasq.c
+index 63dfd50cbd3..c3e77b46b41 100644
+--- a/release/src/router/dnsmasq/src/dnsmasq.c
++++ b/release/src/router/dnsmasq/src/dnsmasq.c
+@@ -1106,7 +1106,17 @@ int main (int argc, char **argv)
+     close(err_pipe[1]);
+   
+   if (daemon->port != 0)
+-    check_servers(0);
++    {
++      /* reaper 2026-12-14 (REAPER-DNSMASQ-STARTBLOCK): with a servers file, the first
++	 event (EVENT_INIT, already waiting in the pipe) reads the file and checks the
++	 servers again, with the whole status block. This first check keeps its work and
++	 its warnings and leaves the status lines to that one: a start writes them once. */
++      extern int reaper_servers_quiet;
++
++      reaper_servers_quiet = (daemon->servers_file != NULL);
++      check_servers(0);
++      reaper_servers_quiet = 0;
++    }
+   
+   pid = getpid();
+ 
+@@ -1613,8 +1623,13 @@ static void async_event(int pipe, time_t now)
+ 
+ 	    if (daemon->servers_file)
+ 	      {
++		/* reaper 2026-12-14 (REAPER-DNSMASQ-ONEBLOCK): read_servers_file() ends with
++		   check_servers(0) itself. Asking for it once more below did the same work a
++		   second time and wrote the whole status block ("using nameserver ...", "using
++		   only locally-known addresses for ...") twice into the log on every start and
++		   every reload. With a servers file the check has been done when we get here. */
+ 		read_servers_file();
+-		check = 1;
++		check = 0;
+ 	      }
+ 
+ 	    if (check)
+diff --git a/release/src/router/dnsmasq/src/network.c b/release/src/router/dnsmasq/src/network.c
+index 9015b346469..241ff284764 100644
+--- a/release/src/router/dnsmasq/src/network.c
++++ b/release/src/router/dnsmasq/src/network.c
+@@ -1561,6 +1561,17 @@ void pre_allocate_sfds(void)
+       }  
+ }
+ 
++/* reaper 2026-12-14 (REAPER-DNSMASQ-STARTBLOCK): set by main() for the one check it makes
++   before the event loop, when a servers file is configured. That check comes before the
++   file is read; the first event then reads the file and checks again at once, so every
++   status line of the first check ("using only locally-known addresses for ...", "using N
++   more local addresses") was in the log a second time at each start. The first check
++   still does all of its work. Only its LOG_INFO status lines are left to the second one,
++   which has the complete list. Its warnings are written as before: a server the first
++   check drops is no longer there for the second. */
++int reaper_servers_quiet = 0;
++#define rsq_syslog(...) do { if (!reaper_servers_quiet) my_syslog(__VA_ARGS__); } while (0)
++
+ void check_servers(int no_loop_check)
+ {
+   struct irec *iface;
+@@ -1625,7 +1636,7 @@ void check_servers(int no_loop_check)
+ 	serv->sfd->used = 1;
+       
+       if (count == SERVERS_LOGGED)
+-	my_syslog(LOG_INFO, _("more servers are defined but not logged"));
++	rsq_syslog(LOG_INFO, _("more servers are defined but not logged"));
+       
+       if (++count > SERVERS_LOGGED)
+ 	continue;
+@@ -1641,16 +1652,16 @@ void check_servers(int no_loop_check)
+ 	  else
+ 	    s1 = _("domain"), s2 = serv->domain, s4 = (serv->flags & SERV_WILDCARD) ? "*" : "";
+ 	  
+-	  my_syslog(LOG_INFO, _("using nameserver %s#%d for %s %s%s %s"), daemon->namebuff, port, s1, s4, s2, s3);
++	  rsq_syslog(LOG_INFO, _("using nameserver %s#%d for %s %s%s %s"), daemon->namebuff, port, s1, s4, s2, s3);
+ 	}
+ #ifdef HAVE_LOOP
+       else if (serv->flags & SERV_LOOP)
+-	my_syslog(LOG_INFO, _("NOT using nameserver %s#%d - query loop detected"), daemon->namebuff, port); 
++	rsq_syslog(LOG_INFO, _("NOT using nameserver %s#%d - query loop detected"), daemon->namebuff, port); 
+ #endif
+       else if (serv->interface[0] != 0)
+-	my_syslog(LOG_INFO, _("using nameserver %s#%d(via %s)"), daemon->namebuff, port, serv->interface); 
++	rsq_syslog(LOG_INFO, _("using nameserver %s#%d(via %s)"), daemon->namebuff, port, serv->interface); 
+       else
+-	my_syslog(LOG_INFO, _("using nameserver %s#%d"), daemon->namebuff, port); 
++	rsq_syslog(LOG_INFO, _("using nameserver %s#%d"), daemon->namebuff, port); 
+ 
+     }
+   
+@@ -1665,16 +1676,16 @@ void check_servers(int no_loop_check)
+ 	 {
+ 	   count--;
+ 	   if (++locals <= LOCALS_LOGGED)
+-	     my_syslog(LOG_INFO, _("using only locally-known addresses for %s"), serv->domain);
++	     rsq_syslog(LOG_INFO, _("using only locally-known addresses for %s"), serv->domain);
+ 	 }
+        else if (serv->flags & SERV_USE_RESOLV && serv->domain_len != 0)
+-	 my_syslog(LOG_INFO, _("using standard nameservers for %s"), serv->domain);
++	 rsq_syslog(LOG_INFO, _("using standard nameservers for %s"), serv->domain);
+     }
+   
+   if (locals > LOCALS_LOGGED)
+-    my_syslog(LOG_INFO, _("using %d more local addresses"), locals - LOCALS_LOGGED);
++    rsq_syslog(LOG_INFO, _("using %d more local addresses"), locals - LOCALS_LOGGED);
+   if (count - 1 > SERVERS_LOGGED)
+-    my_syslog(LOG_INFO, _("using %d more nameservers"), count - SERVERS_LOGGED - 1);
++    rsq_syslog(LOG_INFO, _("using %d more nameservers"), count - SERVERS_LOGGED - 1);
+ 
+   /* Remove unused sfds */
+   for (sfd = daemon->sfds, up = &daemon->sfds; sfd; sfd = tmp)
+diff --git a/release/src/router/dnsmasq/src/option.c b/release/src/router/dnsmasq/src/option.c
+index 13c77cfc4ee..54afad44058 100644
+--- a/release/src/router/dnsmasq/src/option.c
++++ b/release/src/router/dnsmasq/src/option.c
+@@ -5896,6 +5896,10 @@ void read_servers_file(void)
+   if (!(f = fopen(daemon->servers_file, "r")))
+     {
+        my_syslog(LOG_ERR, _("cannot read %s: %s"), daemon->servers_file, strerror(errno));
++       /* reaper 2026-12-14 (REAPER-DNSMASQ-ONEBLOCK): the caller leaves the check to this
++	  function, so it is made here as well when the file cannot be read. A start or a
++	  reload ends with one check either way, as it did before. */
++       check_servers(0);
+        return;
+     }
+   
+diff --git a/release/src/router/rc/sdn.c b/release/src/router/rc/sdn.c
+index babdd132d5e..91595e024e6 100644
+--- a/release/src/router/rc/sdn.c
++++ b/release/src/router/rc/sdn.c
+@@ -1153,8 +1153,9 @@ static int _gen_sdn_dnsmasq_conf(const MTLAN_T *pmtl, char *config_file, const s
+ 
+ 		if (reaper_sdn_hide_lan_names(pmtl))	/* 2026-11-13 (owner): REAPER-GUESTDNS */
+ 			fprintf(fp, "no-hosts\n");
+-		else if(pmtl->sdn_t.ahs_sw)
+-			fprintf(fp, "addn-hosts=/etc/hosts\n");
++		else if(pmtl->sdn_t.ahs_sw)	/* REAPER-DNSMASQ-HOSTS-ONCE: named once, the default read of the same file off */
++			fprintf(fp, "no-hosts\n"
++				    "addn-hosts=/etc/hosts\n");
+ 
+ 		/* 2026-10-19: Warden threat domains for this network's clients too; the
+ 		 * helper answers NULL unless the file exists (a missing include is fatal
+diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index bb48e081508..5faa0992ad1 100644
+--- a/release/src/router/rc/services.c
++++ b/release/src/router/rc/services.c
+@@ -1988,7 +1988,12 @@ void start_dnsmasq(void)
+ 	if (nvram_get_int("reaper_dns_strict"))
+ 		fprintf(fp, "strict-order\n");
+ 
+-	fprintf(fp, "addn-hosts=/etc/hosts\n");
++	/* reaper 2026-12-14 (REAPER-DNSMASQ-HOSTS-ONCE): /etc/hosts is named here, and the DNS server also reads
++	 * that file by default - so it read it twice on every start and reload ("read /etc/hosts - N names" twice
++	 * in the log, every name held twice). no-hosts switches the default read off; the named one stays, so the
++	 * same names are read once. */
++	fprintf(fp, "no-hosts\n"
++		    "addn-hosts=/etc/hosts\n");
+ 
+ 	/* limit number of outstanding requests */
+ 	{
+diff --git a/release/src/router/rednsd/rednsd.c b/release/src/router/rednsd/rednsd.c
+index 15d0a8b9329..6f13f90aa9c 100644
+--- a/release/src/router/rednsd/rednsd.c
++++ b/release/src/router/rednsd/rednsd.c
+@@ -626,7 +626,7 @@ static void refused_note(const sockaddr_u *a)
+ 	seen[i].fam = fam;
+ 	seen[i].at = t ? t : 1;
+ 	inet_ntop(fam, b, txt, sizeof(txt));
+-	logmsg(LOG_NOTICE, "rednsd: refused %s - DNS Director sends this device to another DNS server", txt);
++	logmsg(LOG_NOTICE, "refused %s - DNS Director sends this device to another DNS server", txt);
+ }
+ 
+ /* ---- DNS message surgery: just enough to find and edit the OPT RR */
+@@ -2500,11 +2500,11 @@ static void drop_privileges(void)
+ 	if (getuid() != 0)
+ 		return;
+ 	if (!pw) {	/* review 2026-10-24 (S-A-9): never keep root for want of the account */
+-		logmsg(LOG_ERR, "rednsd: no 'nobody' account - stopping rather than serving as root");
++		logmsg(LOG_ERR, "no 'nobody' account - stopping rather than serving as root");
+ 		exit(1);
+ 	}
+ 	if (setgroups(0, NULL) || setgid(pw->pw_gid) || setuid(pw->pw_uid)) {
+-		logmsg(LOG_ERR, "rednsd: cannot drop to nobody, stopping");
++		logmsg(LOG_ERR, "cannot drop to nobody, stopping");
+ 		exit(1);
+ 	}
+ 	prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+@@ -2525,9 +2525,11 @@ int main(int argc, char **argv)
+ 		if (opt == 'f') foreground = 1;
+ 		else if (opt == 'c') conf_path = optarg;
+ 	}
++	/* REAPER-LOG-NAMEONCE (2026-12-14): the name is given here, once. The messages no longer start with
++	 * the name and a colon as well - the System Log showed the name twice in every line. */
+ 	openlog("rednsd", LOG_PID, LOG_DAEMON);
+ 	if (load_conf(conf_path, &cfg, 0) || !*cfg.cert || !*cfg.key) {
+-		logmsg(LOG_ERR, "rednsd: no usable configuration in %s", conf_path);
++		logmsg(LOG_ERR, "no usable configuration in %s", conf_path);
+ 		return 1;
+ 	}
+ 	signal(SIGPIPE, SIG_IGN);
+@@ -2542,12 +2544,12 @@ int main(int argc, char **argv)
+ 	/* the second context and nghttp2 only when a DoH listener is configured: without one
+ 	   this is the DoT daemon it was */
+ 	if (!(ctx = tls_setup(P_DOT)) || (doh && !(ctx_doh = tls_setup(P_DOH)))) {
+-		logmsg(LOG_ERR, "rednsd: cannot load the certificate %s / key %s", cfg.cert, cfg.key);
++		logmsg(LOG_ERR, "cannot load the certificate %s / key %s", cfg.cert, cfg.key);
+ 		write_status("cert_error");
+ 		return 1;
+ 	}
+ 	if (doh && h2_setup()) {
+-		logmsg(LOG_ERR, "rednsd: cannot set up HTTP/2");
++		logmsg(LOG_ERR, "cannot set up HTTP/2");
+ 		return 1;
+ 	}
+ 	cert_describe();
+@@ -2555,7 +2557,7 @@ int main(int argc, char **argv)
+ 		if (bind_listener(&cfg.listen[i]) == 0)
+ 			bound++;
+ 		else
+-			logmsg(LOG_WARNING, "rednsd: cannot listen on %s port %d: %s",
++			logmsg(LOG_WARNING, "cannot listen on %s port %d: %s",
+ 			       cfg.listen[i].addr, cfg.listen[i].port, strerror(cfg.listen[i].err));
+ 	}
+ 	udp4 = udp_socket(AF_INET);
+@@ -2585,7 +2587,7 @@ int main(int argc, char **argv)
+ 	write_status("running");
+ 	last_status = now_ms();
+ 	next_status = last_status + STATUS_MS;
+-	logmsg(LOG_NOTICE, "rednsd: encrypted DNS for devices on %d address(es)", bound);
++	logmsg(LOG_NOTICE, "encrypted DNS for devices on %d address(es)", bound);
+ 
+ 	while (!got_term) {
+ 		struct pollfd pfd[MAX_LISTEN + 2 + MAX_CONN + MAX_TCPRE];
+@@ -2598,7 +2600,7 @@ int main(int argc, char **argv)
+ 		if (got_hup) {
+ 			got_hup = 0;
+ 			if (load_conf(conf_path, &cfg, 1) == 0)
+-				logmsg(LOG_NOTICE, "rednsd: peers and policy reloaded");
++				logmsg(LOG_NOTICE, "peers and policy reloaded");
+ 			/* re-point open connections at their (possibly new) network */
+ 			for (i = 0; i < MAX_CONN; i++)
+ 				if (conns[i].state != C_FREE && (!(conns[i].net = peer_of(&cfg, &conns[i].peer))
+@@ -2735,7 +2737,7 @@ int main(int argc, char **argv)
+ 	for (i = 0; i < MAX_TCPRE; i++)
+ 		tcpre_close(&tre[i]);
+ 	write_status("stopped");
+-	logmsg(LOG_NOTICE, "rednsd: stopped");
++	logmsg(LOG_NOTICE, "stopped");
+ 	return 0;
+ }
+ #endif
+diff --git a/release/src/router/rpunctd/rpunctd.c b/release/src/router/rpunctd/rpunctd.c
+index 89aceb9260b..50eb1b94214 100644
+--- a/release/src/router/rpunctd/rpunctd.c
++++ b/release/src/router/rpunctd/rpunctd.c
+@@ -281,7 +281,7 @@ static int read_geometry(struct radio *r, long now, int *changed)
+ 		return 1;	/* same channel, whatever its width: nothing to re-read */
+ 	case PC_CS_HOLD:
+ 		r->cs_held = 1;
+-		syslog(LOG_INFO, "rpunctd: %s read %s once while on %s - waiting for a second read before monitoring afresh",
++		syslog(LOG_INFO, "%s read %s once while on %s - waiting for a second read before monitoring afresh",
+ 			r->ifn, buf, r->cs);
+ 		return 1;
+ 	case PC_CS_ACCEPT:
+@@ -386,7 +386,7 @@ static int read_phy(struct radio *r)
+ 	if (ok && (gl < 0 || bp < 0 || gl > 1000000 || bp > 1000000)) ok = 0;
+ 	if (!ok) {
+ 		if (!r->phy_warned)
+-			syslog(LOG_NOTICE, "rpunctd: %s PHY figures not readable from chanim_stats - the impairment trigger is idle", r->ifn);
++			syslog(LOG_NOTICE, "%s PHY figures not readable from chanim_stats - the impairment trigger is idle", r->ifn);
+ 		r->phy_warned = 1; r->phy_ok = 0;
+ 		return 0;
+ 	}
+@@ -501,7 +501,7 @@ bad:
+ 	if (!r->sta_warned) {
+ 		int i;
+ 		for (i = 0; hdr[i]; i++) if ((unsigned char)hdr[i] < 0x20 || hdr[i] == '"') hdr[i] = ' ';
+-		syslog(LOG_NOTICE, "rpunctd: %s station table not understood (%.120s) - client evidence off for this radio", r->ifn, hdr);
++		syslog(LOG_NOTICE, "%s station table not understood (%.120s) - client evidence off for this radio", r->ifn, hdr);
+ 	}
+ 	r->sta_warned = 1; r->sta_off = 1;
+ 	return -1;
+@@ -603,7 +603,7 @@ static void sta_sample(struct radio *r, long now)
+ 		if (m.c[i].acked < RP_STA_MIN_PK) continue;
+ 		if ((k = width_class(&m.c[i])) < 0) {
+ 			if (!r->bw_warned)
+-				syslog(LOG_NOTICE, "rpunctd: %s station width reads as %llu MHz per packet - the client tie-breaker is off",
++				syslog(LOG_NOTICE, "%s station width reads as %llu MHz per packet - the client tie-breaker is off",
+ 					r->ifn, m.c[i].bw / m.c[i].acked);
+ 			r->bw_warned = 1;
+ 			return;
+@@ -638,7 +638,7 @@ static void run_proof(struct radio *r, long now)
+ 	snprintf(r->last_proof, sizeof(r->last_proof), "after %s 0x%x: %d client(s) compared, %d worse, %d better%s",
+ 		r->proof_restore ? "clearing" : "applying", r->proof_mask, k, worse, better,
+ 		!hurt ? "" : r->proof_restore ? " | the next restore waits longer" : " | CLEAR next, not retried on this channel");
+-	syslog(hurt ? LOG_WARNING : LOG_NOTICE, "rpunctd: %s client evidence %s", r->ifn, r->last_proof);
++	syslog(hurt ? LOG_WARNING : LOG_NOTICE, "%s client evidence %s", r->ifn, r->last_proof);
+ }
+ 
+ /* ---- the applier: write the choice, run it, read its verdict ----
+@@ -762,7 +762,7 @@ static void execute_apply(struct radio *r, unsigned want, long now)
+ 			snprintf(r->last_apply_note, sizeof(r->last_apply_note), "applier: %s (rc %d, set 0x%x, radio %s0x%x)",
+ 				result[0] ? result : "no verdict", rc, set, have_live ? "" : "?", live);
+ 	}
+-	syslog(res == PC_APPLY_OK ? LOG_NOTICE : LOG_WARNING, "rpunctd: %s %s bitmap 0x%x -> %s",
++	syslog(res == PC_APPLY_OK ? LOG_NOTICE : LOG_WARNING, "%s %s bitmap 0x%x -> %s",
+ 		r->ifn, want ? "applied" : "cleared", want, r->last_apply_note);
+ 	pc_report_apply(&r->pc, res, now);
+ 	r->last_change_epoch = (long)time(NULL);
+@@ -782,7 +782,7 @@ static void execute_apply(struct radio *r, unsigned want, long now)
+ 		dyn_write();
+ 		run_applier();
+ 		r->pc.cur = 0;
+-		syslog(LOG_WARNING, "rpunctd: %s bitmap 0x%x taken off again after a disruptive apply; timers x3 from now", r->ifn, want);
++		syslog(LOG_WARNING, "%s bitmap 0x%x taken off again after a disruptive apply; timers x3 from now", r->ifn, want);
+ 	}
+ 	/* the file says what the core believes is on the radio - a refused or failed
+ 	 * apply must not leave its bitmap there for the next applier run to send again */
+@@ -805,14 +805,14 @@ static void reconcile(struct radio *r, long now)
+ 	applier_verdict(r, result, sizeof(result), &set);
+ 	if (!result[0] || set == r->pc.cur) return;
+ 	if (set == 0) {
+-		syslog(LOG_NOTICE, "rpunctd: %s bitmap 0x%x is no longer on the radio (applier: %s) - monitoring afresh",
++		syslog(LOG_NOTICE, "%s bitmap 0x%x is no longer on the radio (applier: %s) - monitoring afresh",
+ 			r->ifn, r->pc.cur, result);
+ 		pc_report_lost(&r->pc, now);
+ 		r->dyn_bitmap = 0;
+ 		dyn_write();
+ 		return;
+ 	}
+-	syslog(LOG_NOTICE, "rpunctd: %s radio carries 0x%x, which this controller did not choose (it holds 0x%x) - taking it off",
++	syslog(LOG_NOTICE, "%s radio carries 0x%x, which this controller did not choose (it holds 0x%x) - taking it off",
+ 		r->ifn, set, r->pc.cur);
+ 	r->dyn_bitmap = r->pc.cur;
+ 	dyn_write();
+@@ -951,7 +951,7 @@ static void execute_scan(struct radio *r, unsigned mask, long now)
+ 		}
+ 		fclose(p);
+ 		if (rp_scan_st != 0)
+-			syslog(LOG_INFO, "rpunctd: %s scan command returned an error; reading whatever the driver holds", r->ifn);
++			syslog(LOG_INFO, "%s scan command returned an error; reading whatever the driver holds", r->ifn);
+ 	}
+ 	snprintf(cmd, sizeof(cmd), "/usr/sbin/wl -i %s chanim_stats all 2>/dev/null", r->ifn);
+ 	if ((p = reaper_popen_bounded(cmd, RP_CMD_SECS, NULL)) != NULL) {
+@@ -976,7 +976,7 @@ static void execute_scan(struct radio *r, unsigned mask, long now)
+ 	 * (Passive from now) until the setting is saved again or rpunctd restarts. */
+ 	if (before >= 1 && after < before && !r->pc.scan_blocked) {
+ 		pc_block_scans(&r->pc);
+-		syslog(LOG_WARNING, "rpunctd: %s a client left during the confirmation scan (%d -> %d): scans are off on this radio until its setting is saved again or rpunctd restarts",
++		syslog(LOG_WARNING, "%s a client left during the confirmation scan (%d -> %d): scans are off on this radio until its setting is saved again or rpunctd restarts",
+ 			r->ifn, before, after);
+ 	}
+ 	r->last_scan_epoch = (long)time(NULL);
+@@ -988,7 +988,7 @@ static void execute_scan(struct radio *r, unsigned mask, long now)
+ 				if (r->nb_rssi[i]) k += snprintf(rd + k, sizeof(rd) - k, "%d", r->nb_rssi[i]);
+ 				else k += snprintf(rd + k, sizeof(rd) - k, "-");
+ 			}
+-		syslog(LOG_NOTICE, "rpunctd: %s scanned %d channel(s) passive (clients %d -> %d), %d network(s) heard; ch:busy/phy/dBm:%s",
++		syslog(LOG_NOTICE, "%s scanned %d channel(s) passive (clients %d -> %d), %d network(s) heard; ch:busy/phy/dBm:%s",
+ 			r->ifn, n, before, after, r->n_nb, rd);
+ 	}
+ 	pc_report_scan_ex(&r->pc, busy, impair, nbw, now);
+@@ -1101,19 +1101,19 @@ static int sweep_config(void)
+ 		snprintf(key, sizeof(key), "wl%d_punct", u);
+ 		v = nvram_safe_get(key);
+ 		if (!ifn[0] || !parse_cfg(v, &pre, &tier, &gain, &hold)) {
+-			if (r->dyn) { syslog(LOG_NOTICE, "rpunctd: %s no longer Dynamic", r->ifn); r->dyn = 0; r->dyn_bitmap = 0; }
++			if (r->dyn) { syslog(LOG_NOTICE, "%s no longer Dynamic", r->ifn); r->dyn = 0; r->dyn_bitmap = 0; }
+ 			continue;
+ 		}
+ 		if (!ifname_ok(ifn)) {
+ 			if (!r->ifn_bad)
+-				syslog(LOG_WARNING, "rpunctd: wl%d: the interface name in nvram wl%d_ifname is not one - radio skipped", u, u);
++				syslog(LOG_WARNING, "wl%d: the interface name in nvram wl%d_ifname is not one - radio skipped", u, u);
+ 			r->ifn_bad = 1;
+ 			if (r->dyn) { r->dyn = 0; r->dyn_bitmap = 0; }
+ 			continue;
+ 		}
+ 		r->ifn_bad = 0;
+ 		snprintf(key, sizeof(key), "wl%d_radio", u);
+-		if (nvram_match(key, "0")) { if (r->dyn) { r->dyn = 0; syslog(LOG_NOTICE, "rpunctd: %s radio off", ifn); } continue; }
++		if (nvram_match(key, "0")) { if (r->dyn) { r->dyn = 0; syslog(LOG_NOTICE, "%s radio off", ifn); } continue; }
+ 		snprintf(key, sizeof(key), "wl%d_nband", u);
+ 		r->nband = nvram_get_int(key);
+ 		if (r->nband != 1 && r->nband != 4) continue;
+@@ -1143,7 +1143,7 @@ static int sweep_config(void)
+ 			r->snLast.ok = 0; r->win[0].n = r->win[1].n = r->pre.n = r->post.n = 0; r->win_at = 0; r->proof_due = 0;
+ 			r->nbase_ok = 0;
+ 			r->sta_off = 0; r->sta_warned = 0; r->bw_warned = 0; r->sta_at = 0; r->last_proof[0] = 0;
+-			syslog(LOG_NOTICE, "rpunctd: %s Dynamic: %s preset, %s source, min gain %d%%, min interval %d s",
++			syslog(LOG_NOTICE, "%s Dynamic: %s preset, %s source, min gain %d%%, min interval %d s",
+ 				r->ifn, pre == PC_BALANCED ? "Balanced" : pre == PC_AGGRESSIVE ? "Aggressive" : "Conservative",
+ 				tier == PC_TIER_IDLE_SCAN ? "passive + idle scan" : tier == PC_TIER_ACTIVE_SCAN ? "active scan" : "passive",
+ 				r->pc.p.min_gain / 10, r->pc.p.min_interval_s);
+@@ -1155,7 +1155,7 @@ static int sweep_config(void)
+ 		snprintf(key, sizeof(key), "wl%d_rmit", u);
+ 		v = nvram_safe_get(key);
+ 		if (strcmp(v, r->mit)) {
+-			syslog(LOG_NOTICE, "rpunctd: %s interference mitigation %s - noise baseline and PHY average restarted",
++			syslog(LOG_NOTICE, "%s interference mitigation %s - noise baseline and PHY average restarted",
+ 				r->ifn, v[0] ? "adds hardware ACI mitigation" : "is the driver default");
+ 			strlcpy(r->mit, v, sizeof(r->mit));
+ 			r->nbase_ok = 0;
+@@ -1196,14 +1196,14 @@ static int seed_from_driver(struct radio *r)
+ 	if (live == want && !strcmp(fcs, r->cs)) {
+ 		r->pc.cur = want; r->pc.want = want; r->dyn_bitmap = want;
+ 		r->pc.state = PC_MONITORING;
+-		syslog(LOG_NOTICE, "rpunctd: %s resumes with bitmap 0x%x already on the radio", r->ifn, want);
++		syslog(LOG_NOTICE, "%s resumes with bitmap 0x%x already on the radio", r->ifn, want);
+ 		return 1;
+ 	}
+ 	r->dyn_bitmap = 0;
+ 	dyn_write();
+ 	if (live == want)
+ 		run_applier();		/* on the air from another channel: the applier takes off what it set */
+-	syslog(LOG_NOTICE, "rpunctd: %s forgets bitmap 0x%x chosen on %s (now %s, radio carries 0x%x) - monitoring afresh",
++	syslog(LOG_NOTICE, "%s forgets bitmap 0x%x chosen on %s (now %s, radio carries 0x%x) - monitoring afresh",
+ 		r->ifn, want, fcs[0] ? fcs : "?", r->cs, live);
+ 	return 1;
+ }
+@@ -1244,23 +1244,25 @@ int main(int argc, char **argv)
+ {
+ 	(void)argc; (void)argv;
+ 	if (daemon(0, 0) < 0) return 1;
++	/* REAPER-LOG-NAMEONCE (2026-12-14): the name is given here, once. The messages no longer start with
++	 * the name and a colon as well - the System Log showed the name twice in every line. */
+ 	openlog("rpunctd", LOG_PID, LOG_DAEMON);
+ 	signal(SIGTERM, on_term);
+ 	signal(SIGINT, on_term);
+ 	memset(R, 0, sizeof(R));
+-	syslog(LOG_NOTICE, "rpunctd: started (dynamic preamble puncturing controller)");
++	syslog(LOG_NOTICE, "started (dynamic preamble puncturing controller)");
+ 
+ 	while (running) {
+ 		long t0 = mono_s(), now;
+ 		int u, changed, q;
+ 
+ 		if (!sweep_config()) {
+-			syslog(LOG_NOTICE, "rpunctd: no radio set to Dynamic, exiting");
++			syslog(LOG_NOTICE, "no radio set to Dynamic, exiting");
+ 			break;
+ 		}
+ 		if ((q = radio_quiet()) != 0) {
+ 			if (q == 2 && !paused) {
+-				syslog(LOG_NOTICE, "rpunctd: wireless is restarting - radio reads paused");
++				syslog(LOG_NOTICE, "wireless is restarting - radio reads paused");
+ 				paused = 1;
+ 			}
+ 			for (u = 0; u < RP_MAXU; u++) {
+@@ -1271,7 +1273,7 @@ int main(int argc, char **argv)
+ 			continue;
+ 		}
+ 		if (paused) {
+-			syslog(LOG_NOTICE, "rpunctd: wireless is up - radio reads resumed");
++			syslog(LOG_NOTICE, "wireless is up - radio reads resumed");
+ 			paused = 0;
+ 		}
+ 		/* geometry, then arm every radio's window in the same second */
+@@ -1283,11 +1285,11 @@ int main(int argc, char **argv)
+ 				r->proof_due = 0;
+ 				r->nbase_ok = 0;	/* r7: the noise baseline belonged to the old channel */
+ 				if (r->geom_ok) {
+-					syslog(LOG_NOTICE, "rpunctd: %s on %s: %d MHz, block from channel %d, primary slot %d - monitoring afresh",
++					syslog(LOG_NOTICE, "%s on %s: %d MHz, block from channel %d, primary slot %d - monitoring afresh",
+ 						r->ifn, r->cs, r->width, r->start, r->pc.primary);
+ 					r->seed_pending = 1;
+ 				} else
+-					syslog(LOG_NOTICE, "rpunctd: %s on %s: below 80 MHz, nothing to puncture", r->ifn, r->cs);
++					syslog(LOG_NOTICE, "%s on %s: below 80 MHz, nothing to puncture", r->ifn, r->cs);
+ 			}
+ 			if (r->cs_held) { r->armed = 0; continue; }	/* the radio is elsewhere this instant */
+ 			if (r->geom_ok && r->seed_pending && seed_from_driver(r))
+@@ -1320,11 +1322,11 @@ int main(int argc, char **argv)
+ 			pc_step(&r->pc, &s, now, &d);
+ 			/* r6: the impairment trigger's edges, with the raw figures for calibration */
+ 			if (r->pc.imp_bad_since && !r->imp_logged) {
+-				syslog(LOG_NOTICE, "rpunctd: %s PHY impairment above %d%%: glitches %d/s, bad PLCP %d/s, noise %d dBm, baseline %ld dBm (reading %d%%, average %d%%)",
++				syslog(LOG_NOTICE, "%s PHY impairment above %d%%: glitches %d/s, bad PLCP %d/s, noise %d dBm, baseline %ld dBm (reading %d%%, average %d%%)",
+ 					r->ifn, pc_ceil_pct(r->pc.p.imp_trigger), r->phy_gl, r->phy_bp, r->phy_noise, r->nbase_mdb / 1000, pc_ceil_pct(r->phy_imp), pc_ceil_pct(r->pc.imp_s));
+ 				r->imp_logged = r->pc.imp_bad_since;
+ 			} else if (!r->pc.imp_bad_since && r->imp_logged) {
+-				syslog(LOG_NOTICE, "rpunctd: %s PHY impairment back below %d%% (glitches %d/s, bad PLCP %d/s, noise %d dBm)",
++				syslog(LOG_NOTICE, "%s PHY impairment back below %d%% (glitches %d/s, bad PLCP %d/s, noise %d dBm)",
+ 					r->ifn, pc_ceil_pct(r->pc.p.imp_trigger), r->phy_gl, r->phy_bp, r->phy_noise);
+ 				r->imp_logged = 0;
+ 			}
+@@ -1333,7 +1335,7 @@ int main(int argc, char **argv)
+ 				char key[PC_TEXT];
+ 				log_key(d.text, key, sizeof(key));
+ 				if (urgent || strcmp(key, r->last_logged) || now - r->last_log_s >= RP_LOG_REPEAT_S) {
+-					syslog(urgent ? LOG_NOTICE : LOG_INFO, "rpunctd: %s %s | %s", r->ifn, r->cs, d.text);
++					syslog(urgent ? LOG_NOTICE : LOG_INFO, "%s %s | %s", r->ifn, r->cs, d.text);
+ 					strlcpy(r->last_logged, key, sizeof(r->last_logged));
+ 					r->last_log_s = now;
+ 				}
+@@ -1350,7 +1352,7 @@ int main(int argc, char **argv)
+ 	}
+ 	unlink(RP_JSON);
+ 	unlink(RP_DYNSTATE);
+-	syslog(LOG_NOTICE, "rpunctd: stopped");
++	syslog(LOG_NOTICE, "stopped");
+ 	closelog();
+ 	return 0;
+ }
+diff --git a/release/src/router/rtrafd/rtrafd.c b/release/src/router/rtrafd/rtrafd.c
+index 4eb4d1c9ae2..b2a8cfb4d5d 100644
+--- a/release/src/router/rtrafd/rtrafd.c
++++ b/release/src/router/rtrafd/rtrafd.c
+@@ -1163,7 +1163,7 @@ static ssize_t rt_exec_bounded(char *const argv[], char *out, size_t outsz, int
+ 		if (rt_now_ms() >= deadline) { timedout = 1; break; }
+ 		usleep(10000);
+ 	}
+-	syslog(LOG_WARNING, "rtrafd: %s did not answer in %d s - killed", argv[0], secs);
++	syslog(LOG_WARNING, "%s did not answer in %d s - killed", argv[0], secs);
+ 	kill(pid, SIGKILL);
+ 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+ 		;
+@@ -1559,7 +1559,7 @@ static void poll_fcache(void)
+ 
+ 		if (nfl >= FC_MAX) {
+ 			if (!fc_overflow_logged) {
+-				syslog(LOG_NOTICE, "rtrafd: >%d active flows, per-device totals sampled", FC_MAX);
++				syslog(LOG_NOTICE, ">%d active flows, per-device totals sampled", FC_MAX);
+ 				fc_overflow_logged = 1;
+ 			}
+ 			break;
+@@ -1963,7 +1963,7 @@ static void poll_probe(void)
+ 		prb_err++;
+ 		prbw_len = prbw_pos = 0;
+ 		if (prb_err == 1 && (err_logged == 0 || mono_secs() - err_logged >= 600)) {
+-			syslog(LOG_WARNING, "rtrafd: latency probe could not start ping (%s)", strerror(e));
++			syslog(LOG_WARNING, "latency probe could not start ping (%s)", strerror(e));
+ 			err_logged = mono_secs();
+ 		}
+ 		return;
+@@ -2014,10 +2014,10 @@ static void check_quota(void)
+ 	if (cap_gb == 0) return;
+ 	used = r_wan->bm[imcur].rx + r_wan->bm[imcur].tx;
+ 	if (!warned100 && used >= cap_gb * 1000000000ULL) {
+-		syslog(LOG_WARNING, "rtrafd: monthly WAN data cap REACHED (%llu GB cap)", (unsigned long long)cap_gb);
++		syslog(LOG_WARNING, "monthly WAN data cap REACHED (%llu GB cap)", (unsigned long long)cap_gb);
+ 		warned100 = 1;
+ 	} else if (!warned80 && used * 10 >= cap_gb * 1000000000ULL * 8) {
+-		syslog(LOG_WARNING, "rtrafd: monthly WAN usage passed 80%% of the %llu GB cap", (unsigned long long)cap_gb);
++		syslog(LOG_WARNING, "monthly WAN usage passed 80%% of the %llu GB cap", (unsigned long long)cap_gb);
+ 		warned80 = 1;
+ 	}
+ }
+@@ -2270,7 +2270,7 @@ static int hp_open(void)
+ 	if (hp_fd >= 0) return 1;
+ 	if (hp_disabled) return 0;
+ 	if ((hp_fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)) < 0) {
+-		syslog(LOG_WARNING, "rtrafd: health latency disabled (raw ICMP socket: %s)", strerror(errno));
++		syslog(LOG_WARNING, "health latency disabled (raw ICMP socket: %s)", strerror(errno));
+ 		hp_disabled = 1;
+ 		return 0;
+ 	}
+@@ -2673,7 +2673,7 @@ static void health_flush_spool(void)
+ 	if (r != 0)
+ 		return;		/* the spool is kept and flushed next time */
+ 	if (truncate(HSPOOL, 0) != 0)		/* best-effort; a failure just re-flushes the same rows next time */
+-		syslog(LOG_DEBUG, "rtrafd: healthhist spool reset: %s", strerror(errno));
++		syslog(LOG_DEBUG, "healthhist spool reset: %s", strerror(errno));
+ }
+ 
+ /* close the open cycle: any client that never replied counts as loss, then
+@@ -2726,7 +2726,7 @@ static const char *resolve_store(char *buf, size_t len)
+ 		if (rstore_find(RSTORE_MNT, 1, vid, vol, sizeof(vol), base, sizeof(base))) {
+ 			snprintf(vdir, sizeof(vdir), RSTORE_MNT "/%s", vol);
+ 			if (rstore_migrate_rtraf(vdir))
+-				syslog(LOG_NOTICE, "rtrafd: moved the traffic history on %s into " RSTORE_DIR "/", vol);
++				syslog(LOG_NOTICE, "moved the traffic history on %s into " RSTORE_DIR "/", vol);
+ 			snprintf(buf, len, "%s/rtraf.db", base);
+ 			return "usb";
+ 		}
+@@ -2798,7 +2798,7 @@ static void db_park_prev(const char *path)
+ 	int dfd;
+ 	if (!path[0] || (dfd = db_dir(path)) < 0) return;
+ 	if (fstatat(dfd, DB_LEAF, &st, AT_SYMLINK_NOFOLLOW) == 0 && renameat(dfd, DB_LEAF, dfd, DB_LEAF ".prev") == 0)
+-		syslog(LOG_WARNING, "rtrafd: prior %s not restored - preserved as %s.prev", path, path);
++		syslog(LOG_WARNING, "prior %s not restored - preserved as %s.prev", path, path);
+ 	close(dfd);
+ }
+ 
+@@ -2855,12 +2855,12 @@ static int db_load(const char *path)
+ 	for (i = 0; i < 7; i++) if (fread(r_cls[i], sizeof(ring_t), 1, o) != 1) goto trunc;
+ 	for (i = 0; i < NCLI; i++) if (fread(r_cli[i], sizeof(ring_t), 1, o) != 1) goto trunc;
+ 	if (fread(r_prb, sizeof(ring_t), 1, o) != 1) goto trunc;	/* guard the last ring too */
+-	syslog(LOG_INFO, "rtrafd: history restored from %s (saved %lld)", path, (long long)h.saved);
++	syslog(LOG_INFO, "history restored from %s (saved %lld)", path, (long long)h.saved);
+ 	fclose(o);
+ 	db_saved = (time_t)h.saved;
+ 	return 1;
+ trunc:
+-	syslog(LOG_WARNING, "rtrafd: %s truncated - partial history restored", path);
++	syslog(LOG_WARNING, "%s truncated - partial history restored", path);
+ 	fclose(o);
+ 	db_saved = (time_t)h.saved;
+ 	return 1;
+@@ -2887,7 +2887,7 @@ static void db_align(void)
+ 				  &p5cur, &phcur, &pdcur, &pmcur);
+ 		pt_cur = now;
+ 	}
+-	syslog(LOG_INFO, "rtrafd: ring cursors aligned to db stamp %lld (clock %s)",
++	syslog(LOG_INFO, "ring cursors aligned to db stamp %lld (clock %s)",
+ 	       (long long)db_saved, clock_sane(now) ? "synced" : "pre-sync");
+ }
+ 
+@@ -2994,10 +2994,10 @@ static long ct_pace(long cost_ms)
+ 	m = mono_secs();
+ 	if (now_slow != slow && (last_log == 0 || m - last_log >= 600)) {
+ 		if (now_slow)
+-			syslog(LOG_NOTICE, "rtrafd: connection table holds %d entries and one read takes %ld ms - "
++			syslog(LOG_NOTICE, "connection table holds %d entries and one read takes %ld ms - "
+ 			       "sampling every %ld s to stay near %d%% of one core", ct_lines, avg, iv / 1000, CT_BUDGET_PCT);
+ 		else
+-			syslog(LOG_NOTICE, "rtrafd: connection table down to %d entries - sampling every %d s again",
++			syslog(LOG_NOTICE, "connection table down to %d entries - sampling every %d s again",
+ 			       ct_lines, CT_MIN_MS / 1000);
+ 		slow = now_slow;
+ 		last_log = m;
+@@ -3027,6 +3027,8 @@ int main(int argc, char **argv)
+ 	int i;
+ 
+ 	if (daemon(0, 0) < 0) return 1;
++	/* REAPER-LOG-NAMEONCE (2026-12-14): the name is given here, once. The messages no longer start with
++	 * the name and a colon as well - the System Log showed the name twice in every line. */
+ 	openlog("rtrafd", LOG_PID, LOG_DAEMON);
+ 	signal(SIGTERM, on_term);
+ 	signal(SIGINT, on_term);
+@@ -3043,7 +3045,7 @@ int main(int argc, char **argv)
+ 		if (!(r_prb = calloc(1, sizeof(ring_t)))) ok = 0;
+ 		if (!(flows = calloc(NFLOW, sizeof(flow_t)))) ok = 0;
+ 		if (!(fc_last = calloc(FC_SLOTS, sizeof(uint64_t)))) ok = 0;
+-		if (!ok) { syslog(LOG_ERR, "rtrafd: out of memory during init"); return 1; }
++		if (!ok) { syslog(LOG_ERR, "out of memory during init"); return 1; }
+ 	}
+ 
+ 	reaper_secure_dir("/tmp/rtraf", 0700);
+@@ -3091,14 +3093,14 @@ int main(int argc, char **argv)
+ 		strlcpy(att_path, dbpath, sizeof(att_path));
+ 	} else if (nvram_safe_get("rtraf_path")[0]) {
+ 		syslog(LOG_NOTICE,
+-		       "rtrafd: store '%s' not mounted yet - holding history in RAM and retrying for %d s",
++		       "store '%s' not mounted yet - holding history in RAM and retrying for %d s",
+ 		       nvram_safe_get("rtraf_path"), STORE_RETRY_SECS);
+ 	}
+ 	boot_m = mono_secs();
+ 	last_save = time(NULL);
+ 	refresh_cfg();		/* seed cached config before the first live write */
+ 	/* LOG_NOTICE so it clears the default syslog threshold and shows in logread */
+-	syslog(LOG_NOTICE, "rtrafd: started (store=%s wan=%s lan=%s/%08x)",
++	syslog(LOG_NOTICE, "started (store=%s wan=%s lan=%s/%08x)",
+ 	       store, wanif, nvram_safe_get("lan_ipaddr"), lan_mask);
+ 
+ 	{
+@@ -3287,12 +3289,12 @@ int main(int argc, char **argv)
+ 							db_align();
+ 						db_attached = 1;
+ 						strlcpy(att_path, dbpath, sizeof(att_path));
+-						syslog(LOG_NOTICE, "rtrafd: store came up late - attached %s", dbpath);
++						syslog(LOG_NOTICE, "store came up late - attached %s", dbpath);
+ 					}
+ 				} else {
+ 					db_gave_up = 1;
+ 					syslog(LOG_WARNING,
+-					       "rtrafd: store '%s' never appeared within %d s - history is RAM-only until it mounts (existing db will be preserved as .prev)",
++					       "store '%s' never appeared within %d s - history is RAM-only until it mounts (existing db will be preserved as .prev)",
+ 					       nvram_safe_get("rtraf_path"), STORE_RETRY_SECS);
+ 				}
+ 			}
+@@ -3314,7 +3316,7 @@ int main(int argc, char **argv)
+ 			if (dbpath[0] && !db_attached) {
+ 				if (now_m - boot_m <= LATE_LOAD_SECS && db_load(dbpath) > 0) {
+ 					db_align();
+-					syslog(LOG_NOTICE, "rtrafd: store appeared late - history restored from %s", dbpath);
++					syslog(LOG_NOTICE, "store appeared late - history restored from %s", dbpath);
+ 				} else
+ 					db_park_prev(dbpath);
+ 				db_attached = 1;
+@@ -3369,10 +3371,10 @@ int main(int argc, char **argv)
+ 	db_save(dbpath);
+ 	health_flush_spool();	/* v2.2.4: persist any spooled health rows on the way out */
+ 	if (dbpath[0])
+-		syslog(LOG_INFO, "rtrafd: stopped (history saved to %s)", dbpath);
++		syslog(LOG_INFO, "stopped (history saved to %s)", dbpath);
+ 	else if (nvram_safe_get("rtraf_path")[0])
+-		syslog(LOG_NOTICE, "rtrafd: stopped - store not mounted (ejected for a firmware flash?); the last periodic save stands");
++		syslog(LOG_NOTICE, "stopped - store not mounted (ejected for a firmware flash?); the last periodic save stands");
+ 	else
+-		syslog(LOG_INFO, "rtrafd: stopped (history in RAM only - lost)");
++		syslog(LOG_INFO, "stopped (history in RAM only - lost)");
+ 	return 0;
+ }
+-- 
+2.25.1
+

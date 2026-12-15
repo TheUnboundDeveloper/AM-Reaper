@@ -82,10 +82,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: reaper
+          # build-scripts/ci: the per-file check of the OpenSSL archive (check_platform_archive.py) runs before
+          # the replay unpacks it, as in the build
           sparse-checkout: |
             patches
             provenance
             overlays
+            build-scripts/ci
 
       - name: Plan (which releases to reproduce, in patch order)
         id: plan
@@ -131,6 +134,7 @@ jobs:
           mapfile -t patches < <(ls ../reaper/patches/[0-9]*.patch | sort)
           applied=0
           fail=0
+          ossl_done=0
           while IFS=$'\t' read -r version count expected; do
             [ -z "$version" ] && continue
             # apply patches (applied, count]
@@ -153,9 +157,16 @@ jobs:
             # Gated on the replayed tree itself, not a version: patch 0609 is the
             # only patch that touches config_base and it is the one that selects
             # OpenSSL 3.5, so this is false for every earlier checkpoint.
+            # REAPER-PROV-OSSL (2026-12-14): the archive is unpacked at the first checkpoint whose record the
+            # series alone does not reproduce, once per run. The test used to be "the folder is not there yet".
+            # On the 3006.102.10 base the folder is always there (upstream ships OpenSSL 3.5 itself), so the
+            # archive was never unpacked - right while it equalled the base's copy, wrong from v4.1.0 on, whose
+            # record holds OpenSSL 3.5.10: the replay kept the base's 3.5.9 and could not match. A checkpoint
+            # the series reproduces by itself (every release before the update) is left as it is.
             if [ -f ../reaper/overlays/openssl-3.5-source.tar.gz ] \
                && grep -q '^RTCONFIG_OPENSSL35=y' release/src/router/config_base 2>/dev/null \
-               && [ ! -d release/src/router/openssl-3.5 ]; then
+               && [ "$ossl_done" = 0 ] \
+               && [ "$(git rev-parse HEAD:release/src/router)" != "$expected" ]; then
               ossl=../reaper/overlays/openssl-3.5-source.tar.gz
               sum="${ossl%.tar.gz}.sha256"
               if [ ! -f "$sum" ]; then
@@ -170,7 +181,15 @@ jobs:
                 echo "    got      $gotsum"
                 exit 1
               fi
+              # REAPER-ARCHLIST: every member against the per-file list, and only under the OpenSSL folder,
+              # before a byte is unpacked (as ci/container_build.sh does)
+              if [ ! -f "${ossl%.tar.gz}.list" ]; then
+                echo "::error::$ossl has no per-file list -- refusing to unpack it"
+                exit 1
+              fi
+              python3 ../reaper/build-scripts/ci/check_platform_archive.py --kind openssl openssl-3.5 "$ossl" "${ossl%.tar.gz}.list"
               tar -xzf "$ossl"
+              ossl_done=1
               git add -A -- release/src/router/openssl-3.5
               # from the 3006.102.10 base upstream ships the identical tree: nothing to commit
               if git diff --cached --quiet; then

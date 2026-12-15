@@ -75,10 +75,13 @@ else:
     # instruction for instruction, so its route is served too although it keeps the compatibility layer.
     # 2026-12-01: the BQ16 moved to its own GPL 102_39442 (the same handler), so it joins the exception;
     # the GT-BE19000 (102_39274 objects) is the one model left without the route.
-    check("102.10: the upload_config_sync.cgi route is served except under RTCONFIG_REAPER_LEGACY_BLOBS (BQ16 Pro and BQ16 excepted)",
-          row is not None and row.group(1) is not None
-          and row.group(1).startswith("#if !defined(RTCONFIG_REAPER_LEGACY_BLOBS) || defined(BQ16_PRO) || defined(BQ16)\t")
-          and "CVE-2026-19386" in row.group(1) and row.group(2) == "#endif")
+    # 2026-12-11 (REAPER-STOCKDOORS): the route is gone on EVERY model. Nothing on this firmware posts it, and
+    # with its companion start_config_sync.cgi it restored settings from an uploaded file on a signed-in session
+    # alone. No row, so no model-dependent guard is left to get wrong.
+    check("102.10: the upload_config_sync.cgi route is served on no model (the row is gone, with its companion rows)",
+          row is None and '{ "upload_config_sync.cgi*"' not in w and '{ "start_config_sync.cgi*"' not in w
+          and '{ "upload_blacklist_config.cgi*"' not in w
+          and 'REAPER-STOCKDOORS (review 2026-12-10): "upload_config_sync.cgi*" row removed on every model' in w)
 
 if fails:
     print("\n".join("FAILED: " + f for f in fails)); sys.exit(1)

@@ -292,6 +292,19 @@ else
   fi
 fi
 
+# ---- 8e. Broadcom's radio power-cycle helper is NOT in the image (2026-12-11) ----
+# wifi_dsps.sh is in no published image (REAPER-WIFI-DSPS). It runs, as root, files it finds under
+# fixed names in /tmp, and it is started before any radio operation once two such files exist: a
+# process that is not root became root at the next Wi-Fi restart. The crash recovery it was installed for never
+# used it (after a crash it is handed a wrong radio name; the driver reload recovers the radio as before).
+# The owner's decision of 2026-12-11: not shipped, on every model. A staged copy = the install block is back, or a
+# platform archive brought the file.
+if [ -e "$FS/usr/sbin/wifi_dsps.sh" ] || [ -e "$FS/sbin/wifi_dsps.sh" ] || [ -e "$FS/bin/wifi_dsps.sh" ]; then
+  fail "dsps-helper" "wifi_dsps.sh is staged - Broadcom's radio power-cycle helper must not ship (it runs files from /tmp as root; targets/buildFS REAPER-WIFI-DSPS-OUT)"
+else
+  pass "dsps-helper" "no wifi_dsps.sh staged (the radio power-cycle helper is not shipped)"
+fi
+
 # ---- 9. shared-code parity vs canon (the /sysdep/ lesson, 2026-08-05) ------
 # Every SHARED file must match canon (be96u-only) at build time; per-model
 # overlay files are skipped and the four banner-ref pages compare with the
@@ -831,6 +844,26 @@ if [ -f "$IMAGE" ] && command -v dtc >/dev/null 2>&1; then
   fi
 else
   warn "rootfs-size" "image or dtc missing - rootfs size not checked"
+fi
+
+# ---- 32. the upload board-id window (2026-12-07, check_boardid_window.py) ----
+# Stock firmware built with the board-id check (GT-BE98, GT-BE98 Pro, BQ16 Pro today) accepts an uploaded image
+# only when "fdt_<the unit's board id>" starts within its first 16384 bytes. The names are the device-tree
+# entries of the boot image list; it grows with every device tree the image carries (26 today, last name at
+# 14712). Past the window a unit on stock firmware refuses the image, and no other check would notice.
+_cbw="$(dirname "${BASH_SOURCE[0]}")/check_boardid_window.py"
+if [ ! -f "$_cbw" ]; then
+  warn "boardid-window" "check_boardid_window.py absent -- the upload board-id window was not checked"
+elif [ ! -f "$IMAGE" ]; then
+  warn "boardid-window" "no image -- the upload board-id window was not checked"
+else
+  _cbwout=$(python3 "$_cbw" "$IMAGE" "$MODEL" 2>&1); _cbwrc=$?
+  case "$_cbwrc" in
+    0) pass "boardid-window" "$(echo "$_cbwout" | tail -1)" ;;
+    3) warn "boardid-window" "$(echo "$_cbwout" | tail -1)" ;;
+    *) echo "$_cbwout" | sed 's/^/        /'
+       fail "boardid-window" "stock firmware with the board-id check would refuse this image -- see above" ;;
+  esac
 fi
 
 echo "reaper_verify: $PASSN pass, $WARNN warn, $FAILN FAIL  ($MODEL $VARIANT)"

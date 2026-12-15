@@ -1,0 +1,626 @@
+From 1d7ee25407da832fff57d208af7429cccdcf0d60 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Thu, 10 Dec 2026 16:06:30 -0500
+Subject: [PATCH] dashboard, devices, wireless log: AiMesh nodes and their
+ clients, dual WAN primary, MLO page
+
+- gkd: devices on an AiMesh node no longer read Wired (iPhones dozing above all); the band comes
+  from the node's own report (json-c, hence the gkd dependency in the router Makefile). The gkd
+  Alerts hooks ride here too (they call the sender of the Alerts commit).
+- Dashboard: AiMesh nodes are no longer counted as clients and the band card says it covers the
+  whole mesh; the Security Posture Wi-Fi row reads the networks on the air (name, bands, mode,
+  PMF), not the hidden radio-level one.
+- Dashboard + shell header: dual WAN fail-over picks the primary from wanN_primary, not the
+  unindexed wan_primary, which can go stale (the Internet card read Disconnected while up).
+- Wireless Log: Rx retries no longer read 100% on a quiet link ("-" with a legend line); AiMesh
+  node cards show what the node reports (name, address, MAC, signal), no Rx / Tx or Connected.
+- MLO page: after the MLO switch's restart the page reloads; the shell changes only the #hash,
+  so setting the address the browser was already on left the wait screen up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/Makefile                |   2 +-
+ release/src/router/gkd/Makefile            |   3 +
+ release/src/router/gkd/gkd.c               | 113 +++++++++++++++++-
+ release/src/router/www/Main_ReaperDash.asp | 129 +++++++++++++++++----
+ release/src/router/www/Reaper_MLO.asp      |   7 +-
+ release/src/router/www/Reaper_WLog.asp     |  25 ++--
+ release/src/router/www/reaper_shell.asp    |  17 ++-
+ 7 files changed, 253 insertions(+), 43 deletions(-)
+
+diff --git a/release/src/router/Makefile b/release/src/router/Makefile
+index de213df3bc3..2fa1283a8a9 100644
+--- a/release/src/router/Makefile
++++ b/release/src/router/Makefile
+@@ -6804,7 +6804,7 @@ rtrafd-install:
+ # reaper 2026-11-05 (audit D-8): the wlcsm_bindfix shim is gone - the ASUS 42015-layer libnvram.so/libwlcsm.so
+ # ship the socket-leak fix (wlcsm_agent 36 B, wlcsm_nvram_getall 360 B in the staged libs, checked 2026-11-05)
+ 
+-gkd: nvram$(BCMEX)$(EX7) shared
++gkd: nvram$(BCMEX)$(EX7) shared json-c
+ 
+ gkd-install:
+ 	$(MAKE) -C gkd INSTALLDIR=$(INSTALLDIR)/gkd install
+diff --git a/release/src/router/gkd/Makefile b/release/src/router/gkd/Makefile
+index 2c82fa68ce5..f55e1abedbc 100644
+--- a/release/src/router/gkd/Makefile
++++ b/release/src/router/gkd/Makefile
+@@ -5,12 +5,15 @@ include ../common.mak
+ 
+ CFLAGS	+= -Os -Wall $(EXTRACFLAGS)
+ CFLAGS	+= -I$(SRCBASE)/include -I$(TOP)/shared
++# REAPER-GK-MESHBAND (2026-12-08): json-c for the mesh client lists, as rmcpd links it
++CFLAGS	+= -I$(TOP)/json-c
+ # same exploit-mitigation set as rtrafd/rmcpd (reaper v1.4.5 convention)
+ CFLAGS	+= -D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Wformat-security -fPIE
+ LDFLAGS	= -L$(TOP_PLATFORM)/nvram$(BCMEX)$(EX7) -lnvram -L$(TOP)/shared -lshared
+ ifeq ($(HND_ROUTER),y)
+ LDFLAGS += -L$(TOP_PLATFORM)/wlcsm -lwlcsm
+ endif
++LDFLAGS += -L$(TOP)/json-c/.libs -ljson-c
+ LDFLAGS += -pie -Wl,-z,relro,-z,now
+ 
+ ifeq ($(RTCONFIG_BCMARM),y)
+diff --git a/release/src/router/gkd/gkd.c b/release/src/router/gkd/gkd.c
+index f503e719b20..3f6ee6d29a7 100644
+--- a/release/src/router/gkd/gkd.c
++++ b/release/src/router/gkd/gkd.c
+@@ -38,6 +38,8 @@
+ #include <bcmnvram.h>
+ #include <shutils.h>
+ #include <shared.h>
++#include <json.h>	/* json-c (REAPER-GK-MESHBAND); Makefile adds -I$(TOP)/json-c */
++#include <reaper_alert.h>	/* 2026-12-09 Alerts (REAPER-ALERTS): a new device */
+ 
+ #define GK_DIR        "/tmp/gk"
+ #define SEEN_TSV      GK_DIR "/seen.tsv"
+@@ -58,6 +60,7 @@ typedef struct {
+ 	char band[8];          /* "2.4", "5", "6" or "" */
+ 	int wired;             /* derived in scan_wl(): never seen on any wl BSS */
+ 	int wl_hit;            /* transient: seen in THIS wl sweep. Not in seen.tsv */
++	int mesh_hit;          /* transient: a node's live list or the Wi-Fi tracker placed it THIS sweep (REAPER-GK-MESHBAND) */
+ 	long first;
+ 	long last;
+ 	int online;
+@@ -293,6 +296,106 @@ static const char *unit_band(int unit)
+ 	return "";
+ }
+ 
++/* REAPER-GK-MESHBAND begin (2026-12-08, owner: two iPhones on the AiMesh node read Wired on Gatekeeper and Devices).
++ * scan_wl() sees the ROUTER's radios only, so every client of a node - it reaches br0 through a mesh backhaul port -
++ * was "online, on no wl BSS, no band" = wired, for good: the band a dozing Wi-Fi client keeps was never set. httpd
++ * relabels from the live list only while the device is IN it, and an iPhone dozing drops out; the Devices page shows
++ * an absent device with this record's medium. Now each sweep also reads (a) cfg_mnt's mesh-wide live client list -
++ * node -> band -> station, the same file and rules as httpd's rdev_amesh_band(): the band from the key's leading
++ * digit, matched on the station key or its mld_mac - and (b) the stock Wi-Fi client tracker /jffs/wlcnt.json
++ * (wlc_monitor: MAC -> start / end / alive, router and node clients alike): a MAC it holds alive is a Wi-Fi client,
++ * band known or not. Our own radios' sweep comes first, and the node's WIRED list wins over both. Display only -
++ * enforcement is by MAC. A file absent, unparsable or not an object skips its pass; the sweep stays as before. */
++#ifndef GK_ALLW_JSON
++#define GK_ALLW_JSON   "/tmp/allwclientlist.json"	/* cfg_mnt/cfg_wevent.h ALLWCLIENT_LIST_JSON_PATH */
++#endif
++#ifndef GK_WIRED_JSON
++#define GK_WIRED_JSON  "/tmp/wiredclientlist.json"	/* cfg_mnt/cfg_clientlist.h WIRED_CLIENT_LIST_JSON_PATH */
++#endif
++#ifndef GK_WLCNT_JSON
++#define GK_WLCNT_JSON  "/jffs/wlcnt.json"		/* stock wlc_monitor's Wi-Fi client tracker */
++#endif
++static json_object *gk_json_file(const char *path, const char *lockname)
++{
++	json_object *o;
++	int lk = -1;
++
++	if (lockname) lk = file_lock((char *)lockname);	/* cfg_mnt's own lock names: ALLWEVENT / WIREDCLIENTLIST_FILE_LOCK */
++	o = json_object_from_file((char *)path);
++	if (lockname) file_unlock(lk);
++	if (o && !json_object_is_type(o, json_type_object)) { json_object_put(o); o = NULL; }
++	return o;
++}
++
++/* the node wired list: {node MAC: {client MAC: ...}} */
++static int gk_mesh_wired(json_object *wired, const char *mac)
++{
++	if (!wired) return 0;
++	json_object_object_foreach(wired, node, macs) {
++		(void)node;
++		if (!json_object_is_type(macs, json_type_object)) continue;
++		json_object_object_foreach(macs, wmac, wval) {
++			(void)wval;
++			if (!strcasecmp(wmac, mac)) return 1;
++		}
++	}
++	return 0;
++}
++
++static void gk_mesh_mark(json_object *wired, const char *mac, const char *band)
++{
++	dev_t_gk *d;
++
++	if (!mac || !valid_mac(mac) || (d = find_dev(mac)) == NULL || d->wl_hit || gk_mesh_wired(wired, mac)) return;
++	if (band) snprintf(d->band, sizeof(d->band), "%s", band);
++	d->wired = 0;
++	d->mesh_hit = 1;
++}
++
++static void scan_mesh(void)
++{
++	json_object *wl = gk_json_file(GK_ALLW_JSON, "allwevent"), *wired = gk_json_file(GK_WIRED_JSON, "wiredclientlist"), *cnt;
++
++	if (wl) {
++		json_object_object_foreach(wl, nodemac, bands) {
++			(void)nodemac;
++			if (!json_object_is_type(bands, json_type_object)) continue;
++			json_object_object_foreach(bands, bandkey, stas) {
++				const char *bl;
++
++				switch (bandkey[0]) {	/* "2G" / "5G" / "5G1" / "6G" / "2G_1" ...: the leading digit is the band */
++				case '2': bl = "2.4"; break;
++				case '5': bl = "5"; break;
++				case '6': bl = "6"; break;
++				default: continue;
++				}
++				if (!json_object_is_type(stas, json_type_object)) continue;
++				json_object_object_foreach(stas, stamac, staval) {
++					json_object *m;
++
++					gk_mesh_mark(wired, stamac, bl);
++					if (json_object_is_type(staval, json_type_object) && json_object_object_get_ex(staval, "mld_mac", &m)
++					    && json_object_is_type(m, json_type_string))
++						gk_mesh_mark(wired, json_object_get_string(m), bl);
++				}
++			}
++		}
++		json_object_put(wl);
++	}
++	if ((cnt = gk_json_file(GK_WLCNT_JSON, NULL)) != NULL) {
++		json_object_object_foreach(cnt, cmac, cval) {
++			json_object *a;
++
++			if (json_object_is_type(cval, json_type_object) && json_object_object_get_ex(cval, "alive", &a)
++			    && json_object_get_int(a) == 1)
++				gk_mesh_mark(wired, cmac, NULL);
++		}
++		json_object_put(cnt);
++	}
++	if (wired) json_object_put(wired);
++}
++/* REAPER-GK-MESHBAND end */
++
+ static void scan_wl(void)
+ {
+ 	/* every wl BSS (base + VIF - MULTILAN puts user networks on VIFs) */
+@@ -300,7 +403,7 @@ static void scan_wl(void)
+ 	struct dirent *e;
+ 	int i;
+ 	if (!dh) return;
+-	for (i = 0; i < ndev; i++) devs[i].wl_hit = 0;
++	for (i = 0; i < ndev; i++) devs[i].wl_hit = devs[i].mesh_hit = 0;
+ 	while ((e = readdir(dh)) != NULL) {
+ 		int unit = -1, sub = -1;
+ 		char cmd[128], line[128];
+@@ -333,6 +436,7 @@ static void scan_wl(void)
+ 		fclose(p);
+ 	}
+ 	closedir(dh);
++	scan_mesh();	/* REAPER-GK-MESHBAND: the node's clients and the Wi-Fi tracker, after our own radios */
+ 
+ 	/* Derive `wired`. It was memset to 0 and the only assignment set it to 0,
+ 	 * so it could never be 1: the TSV column was a constant and the Gatekeeper
+@@ -347,7 +451,7 @@ static void scan_wl(void)
+ 	 * wireless client joining between sweeps reads wired until the next one,
+ 	 * then corrects itself. */
+ 	for (i = 0; i < ndev; i++)
+-		if (devs[i].online && !devs[i].wl_hit && !devs[i].band[0])
++		if (devs[i].online && !devs[i].wl_hit && !devs[i].mesh_hit && !devs[i].band[0])
+ 			devs[i].wired = 1;
+ }
+ 
+@@ -434,6 +538,11 @@ static void notify_new(const char *rl)
+ 			d->wired ? "wired" : "wifi",
+ 			d->band[0] ? d->band : "",
+ 			nvram_match("gk_default", "1") ? "allowed (alert-only mode)" : "held at the gate");
++		/* REAPER-ALERTS (2026-12-09): the same first sight as an event for Firewall > Alerts (the name is what the
++		 * device sent - rnotify.sh uses the detail only when Detailed messages is on, and cleans it) */
++		reaper_alert("new-device", "%s%s%s (%s%s) - %s", d->mac, d->host[0] ? " " : "", d->host,
++			d->wired ? "wired" : "wifi", d->band[0] ? d->band : "",
++			nvram_match("gk_default", "1") ? "allowed" : "held at the gate");
+ 		d->logged = 1;
+ 	}
+ }
+diff --git a/release/src/router/www/Main_ReaperDash.asp b/release/src/router/www/Main_ReaperDash.asp
+index 4d0e0c40a0d..f92f84f0d97 100644
+--- a/release/src/router/www/Main_ReaperDash.asp
++++ b/release/src/router/www/Main_ReaperDash.asp
+@@ -496,7 +496,7 @@ main{min-width:0}
+ <!-- 2026-10-19: security review notice (rwatch 3h). Amber, the pending-restore
+      bar's mechanics: shown only while the watchdog reports unreviewed changes
+      against the accepted baseline; cleared by Accept on the Firewall page's
+-     Status tab, never dismissed browser-side. Reads the cached report only. -->
++     Alerts tab (the card moved there 2026-12-09), never dismissed browser-side. Reads the cached report only. -->
+ <style>
+ .rvb{display:none;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;font-size:12.5px;color:#ECE7DB;background:linear-gradient(180deg,rgba(var(--cb-warn-rgb,224,169,59),.16),rgba(var(--cb-warn-rgb,224,169,59),.06)),var(--cb-warn-tint,#14110b);border-bottom:1px solid rgba(var(--cb-warn-rgb,224,169,59),.45);box-shadow:inset 3px 0 0 var(--cb-warn,#E0A93B)}
+ .rvb.on{display:flex}
+@@ -507,7 +507,7 @@ main{min-width:0}
+ .rvb.red a{background:rgba(var(--cb-alert-rgb,255,59,48),.2);border-color:rgba(var(--cb-alert-rgb,255,59,48),.6)}
+ .rvb.red a:hover{background:rgba(var(--cb-alert-rgb,255,59,48),.32)}
+ </style>
+-<div class="rvb" id="rvb"><span id="rvb_txt"></span><a id="rvb_go" href="/reaper_shell.asp#Reaper_Firewall.asp?t=status"><#RDSH_105#></a></div>
++<div class="rvb" id="rvb"><span id="rvb_txt"></span><a id="rvb_go" href="/reaper_shell.asp#Reaper_Firewall.asp?t=alerts"><#RDSH_105#></a></div>
+ <script>(function(){
+   var hid=<% nvram_get_js("http_id"); %>;
+   var bar=document.getElementById('rvb'),txt=document.getElementById('rvb_txt'),busy=false;
+@@ -740,8 +740,8 @@ main{min-width:0}
+               <div><div class="name"><#RWDN_00#></div><div class="sub2 rtip" id="s_wdn_sub">&mdash;</div></div></div><span class="tag ok" id="s_wdn_tag">&mdash;</span></div>
+             <!-- 2026-10-19: the security review (rwatch 3h), painted by paintReview() from the
+                  same cached report the amber bar reads: Disabled / No baseline amber, Baseline
+-                 green, Review red. Opens the Status tab, where Accept lives. -->
+-            <div class="srow" data-go="Reaper_Firewall.asp?t=status"><div class="l"><div class="ico"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8.5 13l2.5 2.5 4.5-5"/></svg></div>
++                 green, Review red. Opens the Alerts tab, where Accept lives. -->
++            <div class="srow" data-go="Reaper_Firewall.asp?t=alerts"><div class="l"><div class="ico"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8.5 13l2.5 2.5 4.5-5"/></svg></div>
+               <div><div class="name"><#RDSH_107#></div><div class="sub2 rtip" id="s_rv_sub">&mdash;</div></div></div><span class="tag warn" id="s_rv_tag">&mdash;</span></div>
+           </div>
+         </section>
+@@ -749,7 +749,9 @@ main{min-width:0}
+         <!-- CLIENTS -->
+         <section class="card col4 clcard">
+           <div class="head"><h3><#Full_Clients#></h3><a class="link" href="/reaper_shell.asp#Reaper_Devices.asp"><#View_List#></a></div>
+-          <div class="cbig"><span class="n mono" id="c_total">&mdash;</span><span class="u"><#RDSH_17#></span></div>
++          <!-- 2026-12-06 REAPER-DASH-MESH-SCOPE: the counts are the whole mesh (devices on AiMesh nodes included); said
++               while the client list names a node -->
++          <div class="cbig"><span class="n mono" id="c_total">&mdash;</span><span class="u"><#RDSH_17#></span><span class="u" id="c_scope" style="display:none">&middot; <#RDSH_130#></span></div>
+           <div class="bands">
+             <div class="band" id="brow6"><span class="bl">6 GHz</span><span class="bar"><i id="b6i" style="width:0%"></i></span><span class="bn mono" id="b6n">0</span></div>
+             <div class="band"><span class="bl">5 GHz</span><span class="bar"><i id="b5i" style="width:0%"></i></span><span class="bn mono" id="b5n">0</span></div>
+@@ -928,12 +930,48 @@ var SSI = {
+    keeps 4). Each surviving radio gets a stable idx and a band label; two radios
+    on the same band are disambiguated with a trailing count ("5 GHz (2)"). */
+ var WL = [
+-  {idx:0, nband:<% nvram_get_js("wl0_nband"); %>, radio:<% nvram_get_js("wl0_radio"); %>, auth:<% nvram_get_js("wl0_auth_mode_x"); %>, hwaddr:<% nvram_get_js("wl0_hwaddr"); %>, ssid:decodeURIComponent('<% nvram_char_to_ascii("WLANConfig11b", "wl0_ssid"); %>')},
+-  {idx:1, nband:<% nvram_get_js("wl1_nband"); %>, radio:<% nvram_get_js("wl1_radio"); %>, auth:<% nvram_get_js("wl1_auth_mode_x"); %>, hwaddr:<% nvram_get_js("wl1_hwaddr"); %>, ssid:decodeURIComponent('<% nvram_char_to_ascii("WLANConfig11b", "wl1_ssid"); %>')},
+-  {idx:2, nband:<% nvram_get_js("wl2_nband"); %>, radio:<% nvram_get_js("wl2_radio"); %>, auth:<% nvram_get_js("wl2_auth_mode_x"); %>, hwaddr:<% nvram_get_js("wl2_hwaddr"); %>, ssid:decodeURIComponent('<% nvram_char_to_ascii("WLANConfig11b", "wl2_ssid"); %>')},
+-  {idx:3, nband:<% nvram_get_js("wl3_nband"); %>, radio:<% nvram_get_js("wl3_radio"); %>, auth:<% nvram_get_js("wl3_auth_mode_x"); %>, hwaddr:<% nvram_get_js("wl3_hwaddr"); %>, ssid:decodeURIComponent('<% nvram_char_to_ascii("WLANConfig11b", "wl3_ssid"); %>')}
++  {idx:0, nband:<% nvram_get_js("wl0_nband"); %>, radio:<% nvram_get_js("wl0_radio"); %>, auth:<% nvram_get_js("wl0_auth_mode_x"); %>, mfp:<% nvram_get_js("wl0_mfp"); %>, closed:<% nvram_get_js("wl0_closed"); %>, vifs:<% nvram_get_js("wl0_vifs"); %>, hwaddr:<% nvram_get_js("wl0_hwaddr"); %>, ssid:decodeURIComponent('<% nvram_char_to_ascii("WLANConfig11b", "wl0_ssid"); %>')},
++  {idx:1, nband:<% nvram_get_js("wl1_nband"); %>, radio:<% nvram_get_js("wl1_radio"); %>, auth:<% nvram_get_js("wl1_auth_mode_x"); %>, mfp:<% nvram_get_js("wl1_mfp"); %>, closed:<% nvram_get_js("wl1_closed"); %>, vifs:<% nvram_get_js("wl1_vifs"); %>, hwaddr:<% nvram_get_js("wl1_hwaddr"); %>, ssid:decodeURIComponent('<% nvram_char_to_ascii("WLANConfig11b", "wl1_ssid"); %>')},
++  {idx:2, nband:<% nvram_get_js("wl2_nband"); %>, radio:<% nvram_get_js("wl2_radio"); %>, auth:<% nvram_get_js("wl2_auth_mode_x"); %>, mfp:<% nvram_get_js("wl2_mfp"); %>, closed:<% nvram_get_js("wl2_closed"); %>, vifs:<% nvram_get_js("wl2_vifs"); %>, hwaddr:<% nvram_get_js("wl2_hwaddr"); %>, ssid:decodeURIComponent('<% nvram_char_to_ascii("WLANConfig11b", "wl2_ssid"); %>')},
++  {idx:3, nband:<% nvram_get_js("wl3_nband"); %>, radio:<% nvram_get_js("wl3_radio"); %>, auth:<% nvram_get_js("wl3_auth_mode_x"); %>, mfp:<% nvram_get_js("wl3_mfp"); %>, closed:<% nvram_get_js("wl3_closed"); %>, vifs:<% nvram_get_js("wl3_vifs"); %>, hwaddr:<% nvram_get_js("wl3_hwaddr"); %>, ssid:decodeURIComponent('<% nvram_char_to_ascii("WLANConfig11b", "wl3_ssid"); %>')}
+ ];
+ WL = WL.filter(function(w){ return w.nband; });
++/* REAPER-DASH-WIFINETS (2026-12-08, field suggestion 2026-12-06): the Wi-Fi row reads the networks ON THE AIR. On a
++   model whose networks are Network-page profiles the radio-level wlX_* is a hidden internal BSS (32-hex name), and
++   the networks people join are its VIFs (wlX.1, wlX.2 ...), each with its own mode and PMF; wlX.<obvif_cap_subunit>
++   is the AiMesh onboarding BSS. Counted: every enabled VIF but that one and any 32-hex-named BSS, plus the radio
++   level where it is a visible network (models without profiles). One entry per name + mode + PMF with its bands; no
++   network found = the radio-level reading as before. VIFD = the VIF read (refreshPosture), null until it answers -
++   the row waits for it on a model that has VIFs. No password is read: mode, PMF, enabled and the name only. */
++var OBVIF = <% nvram_get_js("obvif_cap_subunit"); %>, VIFD = null;
++function wifiNets(wl, vifd, obvif){
++  var HEX32 = /^[0-9A-Fa-f]{32}$/, nets = [], off = [], grp = [], gk = {},
++      STRENGTH = {open: 0, owe: 1, psk: 2, wpa: 2, pskpsk2: 3, wpawpa2: 3, psk2: 4, wpa2: 5, psk2sae: 5, sae: 6, wpa2wpa3: 6, wpa3: 7, 'suite-b': 7};
++  if (vifd === null && wl.some(function(w){ return w.vifs; })) return null;
++  wl.forEach(function(w){
++    if (w.radio !== '1') { off.push(w.label); return; }
++    if (!(w.closed === '1' && HEX32.test(w.ssid || ''))) nets.push({b: w.label, s: w.ssid || '', a: w.auth || '', m: w.mfp || ''});
++    String(w.vifs || '').split(' ').forEach(function(v){
++      var d = (vifd || {})[v];
++      if (!v || !d || d.en !== '1' || v.split('.')[1] === String(obvif) || HEX32.test(d.s || '')) return;
++      nets.push({b: w.label, s: d.s || '', a: d.a || '', m: d.m || ''});
++    });
++  });
++  if (!nets.length) wl.forEach(function(w){ if (w.radio === '1') nets.push({b: w.label, s: '', a: w.auth || '', m: ''}); });
++  nets.forEach(function(n){
++    var k = JSON.stringify([n.s, n.a, n.m]);
++    if (!(k in gk)) { gk[k] = grp.length; grp.push({s: n.s, a: n.a, m: n.m, b: []}); }
++    if (grp[gk[k]].b.indexOf(n.b) < 0) grp[gk[k]].b.push(n.b);
++  });
++  grp.forEach(function(g, i){
++    g.bands = g.b.every(function(x){ return / GHz$/.test(x); }) ? g.b.map(function(x){ return x.replace(/ GHz$/, ''); }).join('/') + ' GHz' : g.b.join('/');
++    g.w = (g.a in STRENGTH ? STRENGTH[g.a] : 1) * 3 + (g.m === '0' ? 0 : (g.m === '2' ? 2 : 1)); g.i = i;
++  });
++  /* weakest first (owner 2026-12-08): the line is cut to one row on the card, and the network that needs looking at
++     must be the one in view - by mode, then PMF off / capable / required; ties keep their order */
++  grp.sort(function(x, y){ return (x.w - y.w) || (x.i - y.i); });
++  return {nets: grp, off: off};
++}
+ (function(){
+   function base(nb){ return nb==='2'?'2.4 GHz':(nb==='4'?'6 GHz':'5 GHz'); }
+   var seen={};
+@@ -985,7 +1023,7 @@ function paintOpmodeWan(){
+  * route (see the 2026-11-12 note at v6Up). */
+ /* reaper 2026-09-28 (dual-WAN field report): the Internet card read wan0 only,
+  * so a fail-over to the second line painted "Disconnected" while traffic flowed
+- * over it. Read the PRIMARY unit (wan_primary / get_wan_unit()); in load-balance
++ * over it. Read the PRIMARY unit (wanN_primary / get_wan_unit()); in load-balance
+  * either line being up means the router is online. `v` carries wanN_state_t,
+  * wanN_ipaddr, wanN_gateway and wanN_dns for both units. Shared by the initial
+  * render and the live poll, so it lives at top level like v6Up(). */
+@@ -1197,7 +1235,7 @@ function paintPosture(){
+       else if(sshv==='2'){ setTag('s_ssh_tag',`<#RDSH_45#>`,'ok'); setTxt('s_ssh_sub',`<#RDSH_46#>`); }
+       else { setTag('s_ssh_tag',`<#RDSH_47#>`,'warn'); setTxt('s_ssh_sub',`<#RDSH_48#>`); }
+   
+-      /* Wi-Fi encryption &mdash; per enabled radio from wlX_auth_mode_x; worst state wins the tag */
++      /* Wi-Fi encryption &mdash; per network on the air (wifiNets, REAPER-DASH-WIFINETS); worst state wins the tag */
+       function encInfo(a){
+         switch(a){
+           case 'psk2':     return {t:'WPA2',c:'ok'};
+@@ -1211,16 +1249,19 @@ function paintPosture(){
+           default:         return {t:a||'?',c:'warn'};
+         }
+       }
+-      var encParts=[], encWorst='ok', encRank={ok:0,warn:1,danger:2};
+-      for(var wi=0; wi<WL.length; wi++){
+-        var wcfg=WL[wi];
+-        if(wcfg.radio!=='1'){ encParts.push(wcfg.label+` <#RDSH_49#>`); continue; }
+-        var einf=encInfo(wcfg.auth); encParts.push(wcfg.label+' '+einf.t);
+-        if(encRank[einf.c]>encRank[encWorst]) encWorst=einf.c;
++      var encParts=[], encWorst='ok', encRank={ok:0,warn:1,danger:2}, wn=wifiNets(WL, VIFD, OBVIF);
++      if(wn){
++        wn.nets.forEach(function(g){
++          var einf=encInfo(g.a), p=g.m==='2'?`<#WLANConfig11b_x_mfp_opt2#>`:(g.m==='1'?`<#WLANConfig11b_x_mfp_opt1#>`:(g.m==='0'?`<#WLANConfig11b_WirelessCtrl_buttonname#>`:''));
++          encParts.push((g.s?g.s+' ':'')+g.bands+' '+einf.t+(p?', PMF '+p:''));
++          if(encRank[einf.c]>encRank[encWorst]) encWorst=einf.c;
++        });
++        wn.off.forEach(function(l){ encParts.push(l+` <#RDSH_49#>`); });
+       }
+       if(encParts.length){
+         setTxt('s_wifi_sub', encParts.join(' \u00b7 '));
+         setTag('s_wifi_tag', encWorst==='ok'?`<#RDSH_50#>`:(encWorst==='warn'?`<#RDSH_51#>`:`<#CTL_open#>`), encWorst);
++        reaperTips();	/* REAPER-DASH-WIFINETS: the line is filled after load (the VIF read is async) - re-fit the hover title */
+       }
+   
+       /* remote / cloud access: misc_http_x (WAN admin) + enable_cloudsync */
+@@ -1350,6 +1391,7 @@ function paintReview(){
+     if(SSI.model) document.title = SSI.model + ' \u2014 REAPER';
+ 
+     paintPosture();
++    refreshPosture();	/* REAPER-DASH-WIFINETS: the Wi-Fi row needs the VIF read; one appGet */
+     /* router identity card (per-band MACs from wlX_hwaddr; MWL fronthaul VIF
+        MACs override them async via get_cfg_clientlist below) */
+     setTxt('rid_model', SSI.model);
+@@ -1416,9 +1458,19 @@ function paintReview(){
+   /* also read the primary unit's enable flag, so the header switch stays honest if
+      the WAN is turned off from another tab, the CLI, or a failover */
+   var ENK='wan'+((SSI.wan_unit==='1')?'1':'0')+'_enable';
+-  /* v3.2.8: both units plus wan_primary, so a fail-over (or fail-back) while the
+-     page is open moves the card and the header switch to the live line. */
+-  var HK=['wan_primary','wan0_enable','wan1_enable','ipv6_rtr_addr','reaper_landns_state'];
++  /* v3.2.8: both units plus the primary flags, so a fail-over (or fail-back) while the
++     page is open moves the card and the header switch to the live line.
++     2026-12-08 (field report, RT-BE86U PPPoE + USB fail-over): the primary unit is
++     the first wanN_primary=="1", the flag the firmware itself reads
++     (wan_primary_ifunit(), get_wan_unit(), wanduck). The unindexed wan_primary
++     read 1 there while wan0_primary=1, so every poll picked the idle USB unit and
++     the card flipped to Disconnected. No flag set: the unit the page was rendered
++     with. */
++  function primaryUnit(j, dflt){
++    for(var u=0; u<2; u++){ if(j['wan'+u+'_primary']==='1') return String(u); }
++    return String(dflt);
++  }
++  var HK=['wan0_primary','wan1_primary','wan0_enable','wan1_enable','ipv6_rtr_addr','reaper_landns_state'];
+   [0,1].forEach(function(u){ ['state_t','ipaddr','gateway','dns','auxstate_t'].forEach(function(k){ HK.push('wan'+u+'_'+k); }); });
+   /* 2026-10-09: wan_ipv6_network() rides the same request (appGet emits it as a
+      JSON object), so the IPv6 half of the card is as live as the IPv4 half */
+@@ -1446,7 +1498,7 @@ function paintReview(){
+           if(j.wan_ipv6_network && typeof j.wan_ipv6_network==='object') WAN6=j.wan_ipv6_network;
+           if(typeof j.ipv6_rtr_addr==='string') V6RTR=j.ipv6_rtr_addr;
+           if(typeof j.reaper_landns_state==='string') NET.lan=j.reaper_landns_state;
+-          var pu=(j.wan_primary!==undefined && j.wan_primary!=='')?j.wan_primary:SSI.wan_unit;
++          var pu=primaryUnit(j, SSI.wan_unit);
+           var p=wanPick(j, pu, SSI.wans_mode==='lb');
+           up=apply(p.st, p.ip, p.gw, p.dns, p.aux);
+           ENK='wan'+((String(pu)==='1')?'1':'0')+'_enable';
+@@ -1749,9 +1801,15 @@ function pollClients(){
+     if(!cl) return;
+     try{
+       var macs=cl.maclist||[];
+-      var b={'6':[],'5':[],'24':[],'eth':[]};
++      var b={'6':[],'5':[],'24':[],'eth':[]}, nodes=0;
+       for(var i=0;i<macs.length;i++){
+-        var c=cl[macs[i]]; if(!c || String(c.isOnline)!=='1') continue;
++        var c=cl[macs[i]]; if(!c) continue;
++        /* 2026-12-06 (REAPER-DASH-NODE-NOTCLIENT, owner report + Lab reading): an AiMesh node is not a client. The list
++           carries it (amesh_isRe) with the band of its backhaul, and it was counted as one more 5 GHz device; the
++           access-point-mode path below already skips nodes (d.node), and the Wireless Log shows them as nodes.
++           REAPER-DASH-MESH-SCOPE: counted here instead, to say the bands below are the whole mesh. */
++        if(String(c.amesh_isRe)==='1'){ nodes++; continue; }
++        if(String(c.isOnline)!=='1') continue;
+         var w=parseInt(c.isWL||'0',10);
+         var k=(w===1)?'24':(w===2||w===3)?'5':(w===4||w===5)?'6':'eth';
+         var nm=ReaperNames.byMac(macs[i],macs[i]);   /* Name, else Hostname, else the MAC */
+@@ -1759,6 +1817,7 @@ function pollClients(){
+         b[k].push({n:nm, ip:(c.ip&&c.ip!=='offline')?c.ip:'\u2014', ip6:String(v6).split('/')[0], m:macs[i]});
+       }
+       paintClients(b);
++      var sc=$id('c_scope'); if(sc) sc.style.display=nodes>0?'':'none';   /* after the counts: the label can never stop them */
+     }catch(e){}
+   });
+ }
+@@ -2032,11 +2091,24 @@ function refreshPosture(){
+   var i, hook=[];
+   for(i=0;i<keys.length;i++) hook.push('nvram_get('+keys[i]+')');
+   for(i=0;i<WL.length;i++){ hook.push('nvram_get(wl'+WL[i].idx+'_radio)'); hook.push('nvram_get(wl'+WL[i].idx+'_auth_mode_x)'); }
++  /* REAPER-DASH-WIFINETS: the radio's PMF and each VIF - enabled, mode, PMF and its name, URL-encoded by
++     nvram_char_to_ascii so any character survives the JSON (plain nvram_get passes a backslash through) */
++  var vl=[];
++  for(i=0;i<WL.length;i++){
++    hook.push('nvram_get(wl'+WL[i].idx+'_mfp)');
++    String(WL[i].vifs||'').split(' ').forEach(function(v){
++      if(!/^wl[0-9]\.[0-9]+$/.test(v)) return;
++      vl.push(v);
++      hook.push('nvram_get('+v+'_bss_enabled)'); hook.push('nvram_get('+v+'_auth_mode_x)'); hook.push('nvram_get('+v+'_mfp)');
++      hook.push('nvram_char_to_ascii(WLANConfig11b,'+v+'_ssid)');
++    });
++  }
+   var x=new XMLHttpRequest(), fired=false;
+   function fin(ok){
+     if(fired) return; fired=true;
+-    if(!ok) return;                                   /* keep the last good paint */
+-    var j; try{ j=JSON.parse(x.responseText); }catch(e){ return; }
++    /* keep the last good paint; a first read that fails lets the Wi-Fi row fall back to the radio level */
++    if(!ok){ if(VIFD===null){ VIFD={}; paintPosture(); } return; }
++    var j; try{ j=JSON.parse(x.responseText); }catch(e){ if(VIFD===null){ VIFD={}; paintPosture(); } return; }
+     /* SSI keeps its own short names, so the mapping is explicit rather than a
+        loop over j - a renamed nvram key should fail visibly here, not silently
+        blank a row. A key the hook did not return is left at its rendered value. */
+@@ -2050,7 +2122,14 @@ function refreshPosture(){
+       var r=j['wl'+WL[w].idx+'_radio'], a=j['wl'+WL[w].idx+'_auth_mode_x'];
+       if(r!=null) WL[w].radio=String(r);
+       if(a!=null) WL[w].auth=String(a);
++      if(j['wl'+WL[w].idx+'_mfp']!=null) WL[w].mfp=String(j['wl'+WL[w].idx+'_mfp']);
+     }
++    var vd={};
++    vl.forEach(function(v){
++      var sv=j[v+'_ssid']; try{ sv=decodeURIComponent(sv||''); }catch(e){ sv=''; }
++      vd[v]={en:String(j[v+'_bss_enabled']||''), a:String(j[v+'_auth_mode_x']||''), m:String(j[v+'_mfp']||''), s:sv};
++    });
++    VIFD=vd;
+     paintPosture();
+   }
+   x.open('GET','/appGet.cgi?hook='+encodeURIComponent(hook.join(';'))+'&_='+(new Date()).getTime(),true);
+diff --git a/release/src/router/www/Reaper_MLO.asp b/release/src/router/www/Reaper_MLO.asp
+index e6da82c1163..953f8609af8 100644
+--- a/release/src/router/www/Reaper_MLO.asp
++++ b/release/src/router/www/Reaper_MLO.asp
+@@ -170,7 +170,12 @@ function nvSet(obj, cb){
+   x.onloadend = function(){ if (cb) cb(); };
+   x.send(encodeURIComponent(JSON.stringify(obj)));
+ }
+-function back(){ top.location.href = '/reaper_shell.asp#Reaper_MLO.asp'; }
++/* reaper 2026-12-10 (metal, _r12): the shell changes only the #hash (reaper_shell.asp: no reload, no hashchange), so
++   setting the address the browser is already on did nothing and the wait screen stayed up - reload in that case */
++function back(){
++  var u = '/reaper_shell.asp#Reaper_MLO.asp';
++  if (top.location.pathname + top.location.hash === u) top.location.reload(); else top.location.href = u;
++}
+ /* a reboot: the router's own reboot time, then wait for httpd to answer again */
+ function rebooting(){
+   rp.applying(`<#Reaper_c_rebooting#>`, `<#AiMesh_System_Reboot_Hint#>`);
+diff --git a/release/src/router/www/Reaper_WLog.asp b/release/src/router/www/Reaper_WLog.asp
+index 9e18956f183..7ec1eb49206 100644
+--- a/release/src/router/www/Reaper_WLog.asp
++++ b/release/src/router/www/Reaper_WLog.asp
+@@ -161,7 +161,8 @@ function names(){
+    own; a device on a node never shows there. The live list (get_clientlist, read with the names) marks a device on a
+    node with amesh_papMac = the node's MAC and isWL = its band (1 2.4 GHz, 2 5 GHz, 3 5 GHz-2, 4 6 GHz, 5 6 GHz-2); its
+    rssi is what the node reports (cfg_server's clientlist.json), its address the router's lease. The node sends no link
+-   rate or connected time: empty, or 0, shows "-". The node's model and address: cfg_device_list (<model>ip>mac>...). */
++   rate or connected time, so the card has no column for either. The node's model and address: cfg_device_list
++   (<model>ip>mac>...). */
+ var LANMAC = String(<% nvram_get_js("lan_hwaddr"); %>).toUpperCase();
+ var NODE_MODEL = {}, NODE_IP = {}, NODE_ORDER = [], NODECL = null;	/* NODECL: null until the first live list */
+ var MACRE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+@@ -171,7 +172,6 @@ U('<% nvram_char_to_ascii("","cfg_device_list"); %>').split('<').forEach(functio
+   NODE_MODEL[m] = f[0] || ''; NODE_IP[m] = f[1] || ''; NODE_ORDER.push(m);
+ });
+ var WLBAND = {'1': '2.4 GHz', '2': '5 GHz', '3': '5 GHz-2', '4': '6 GHz', '5': '6 GHz-2'};
+-function nz(s){ s = String(s == null ? '' : s).trim(); return /^0*(\.0*)?$/.test(s) ? '' : s; }
+ /* live list -> {node MAC: [device, ...]}: online wireless devices on a node other than this router; a mesh member is
+    not a device */
+ function nodeClients(cl){
+@@ -183,8 +183,7 @@ function nodeClients(cl){
+     if (!MACRE.test(m) || c.amesh_isReClient !== '1' || !MACRE.test(pap) || pap === LANMAC || !b || c.amesh_isRe === '1') continue;
+     if (c.isOnline !== undefined && c.isOnline !== '1') continue;
+     v = parseInt(c.rssi, 10);
+-    (by[pap] = by[pap] || []).push({mac: m, ip: String(c.ip || ''), band: b, rssi: v < 0 ? v : NaN,
+-      rx: nz(c.curRx), tx: nz(c.curTx), rate: parseInt(nz(c.curTx), 10) || 0, conn: nz(c.wlConnectTime), time: secs(nz(c.wlConnectTime))});
++    (by[pap] = by[pap] || []).push({mac: m, ip: String(c.ip || ''), band: b, rssi: v < 0 ? v : NaN});
+   }
+   return by;
+ }
+@@ -214,7 +213,10 @@ function secs(t){ var m = /(\d+):(\d+):(\d+)/.exec(t || ''); return m ? (+m[1])
+    transmission (first tries + retries), which stays within 0-100. Rx: frames that arrived with the retry bit, of the
+    unicast frames received. NaN = the driver gave no counters (no SCB stats, or an older driver row). */
+ function txPct(sent, retr){ sent = parseInt(sent, 10); retr = parseInt(retr, 10); return isNaN(sent) || isNaN(retr) || sent + retr <= 0 ? NaN : 100 * retr / (sent + retr); }
+-function rxPct(got, retr){ got = parseInt(got, 10); retr = parseInt(retr, 10); return isNaN(got) || isNaN(retr) || got <= 0 ? NaN : Math.min(100, 100 * retr / got); }
++/* 2026-12-08 (owner's AiMesh node, 2.4 GHz backhaul: 1249 retried of 1201 unicast read 100%): the driver's retry-bit
++   count takes in every frame with the bit - keep-alive and management frames, duplicates it throws away - and the
++   unicast count only the data it delivered. More retried than delivered is no share: '-', legend RLOG_113. */
++function rxPct(got, retr){ got = parseInt(got, 10); retr = parseInt(retr, 10); return isNaN(got) || isNaN(retr) || got <= 0 || retr > got ? NaN : 100 * retr / got; }
+ function pctTxt(v){ return isNaN(v) ? '-' : (v < 10 ? v.toFixed(1) : Math.round(v)) + '%'; }
+ /* 2026-11-30 (owner, REAPER-WLDROP): frames the router gave up on - every retry failed - as a share of the frames it
+    sent. The retry share does not say whether the traffic arrived in the end; this does. NaN = no counter. */
+@@ -319,7 +321,13 @@ function radioHtml(i, label, d, f, list){
+ /* REAPER-WLOG-NODES: a node's card - your name for the node (its model when it has none; both when they differ), its
+    address and MAC, then one box per band. Columns: the radio table's own, less what the node does not report
+    (retries, link, flags) */
+-var NCOLS = COLS.filter(function(c){ return /^(name|ip|mac|rssi|rate|time)$/.test(c.k); });
++/* 2026-12-08 (owner): no Rx / Tx Mbps column on a node card - the node never sends a link rate.
++   2026-12-09 (owner, REAPER-WLOG-NODECOLS): no Connected column either. The node sends no connected time, and the
++   _r5.._r7 test images filled it from the stock Wi-Fi client tracker (/jffs/wlcnt.json start). That is when the
++   new-device notifier first counted the device as present - it carries over reboots, roams and reconnects - so the
++   owner's node read 207 h to 1258 h for devices that had joined it minutes before. No source on the router holds
++   the real figure for such a node, so the card shows what the node reports: name, address, MAC, signal. */
++var NCOLS = COLS.filter(function(c){ return /^(name|ip|mac|rssi)$/.test(c.k); });
+ var BORDER = ['1', '2', '3', '4', '5'].map(function(k){ return WLBAND[k]; });
+ function nodeTitle(m){
+   var n = ReaperNames.byMac(m, ''), mo = NODE_MODEL[m] || '';
+@@ -340,8 +348,7 @@ function nodeHtml(m, list){
+         '<span class="dir">' + (c.k === col.k ? (SORT.dir > 0 ? '&#9650;' : '&#9660;') : '') + '</span></th>'; }).join('') + '</tr></thead><tbody>';
+     rows.forEach(function(r){
+       h += '<tr><td class="name">' + hx(r.name || '-') + '</td><td class="mono">' + (r.ip ? hx(r.ip) : '-') + '</td><td class="mono">' + hx(r.mac) +
+-        '</td><td class="mono">' + hx(isNaN(r.rssi) ? '-' : r.rssi + ' dBm') + '</td><td class="mono">' + hx((r.rx || '-') + ' / ' + (r.tx || '-')) +
+-        '</td><td class="mono">' + hx(r.conn || '-') + '</td></tr>';
++        '</td><td class="mono">' + hx(isNaN(r.rssi) ? '-' : r.rssi + ' dBm') + '</td></tr>';
+     });
+     h += '</tbody></table></div></div>';
+   });
+@@ -362,7 +369,7 @@ function draw(){
+     var l = (NODECL[m] || []).filter(function(c){ return !seen[c.mac]; });
+     nn += l.length; h += nodeHtml(m, l);
+   });
+-  h += '<div class="legend">' + hx(`<#RLOG_85#>`) + '</div><div class="legend">' + hx(`<#RLOG_109#>`) + '</div><div class="legend">' + hx(`<#RLOG_111#>`) + '</div>';
++  h += '<div class="legend">' + hx(`<#RLOG_85#>`) + '</div><div class="legend">' + hx(`<#RLOG_109#>`) + '</div><div class="legend">' + hx(`<#RLOG_113#>`) + '</div><div class="legend">' + hx(`<#RLOG_111#>`) + '</div>';
+   if (nodes.length) h += '<div class="legend">' + hx(`<#RLOG_112#>`) + '</div>';
+   q('radios').innerHTML = h;
+   q('count').textContent = (total + nn) + ' ' + `<#RLOG_86#>`;
+diff --git a/release/src/router/www/reaper_shell.asp b/release/src/router/www/reaper_shell.asp
+index 6193fe7344b..158d2d7a74d 100644
+--- a/release/src/router/www/reaper_shell.asp
++++ b/release/src/router/www/reaper_shell.asp
+@@ -1247,7 +1247,7 @@ window.addEventListener("hashchange",function(){var p=(location.hash||"").replac
+      2026-09-30 (dual-WAN, follow-up to the dashboard's wanPick): this pill read
+      wan0 only, so after a fail-over to the second line every page but the
+      dashboard said "Disconnected" while traffic flowed. Same rule as the
+-     dashboard: wan_primary picks the unit (get_wan_unit() on first render); in
++     dashboard: wanN_primary picks the unit (get_wan_unit() on first render); in
+      load-balance either line being up means online. `v` carries
+      wanN_state_t / wanN_ipaddr for both units. */
+   var WANS_LB=(<% nvram_get_js("wans_mode"); %>==='lb');
+@@ -1431,6 +1431,13 @@ window.addEventListener("hashchange",function(){var p=(location.hash||"").replac
+     var FAST=4000, SLOW=30000;
+     /* 2026-10-11: the poll paints through paintWan() too (one painter, see above) */
+     function apply(p){ return paintWan(p); }
++    /* 2026-12-08: the primary unit is the first wanN_primary=="1" (what the
++       firmware reads), not the unindexed wan_primary, which can go stale; same
++       helper as the dashboard. No flag set: the unit the shell was rendered with. */
++    function primaryUnit(j, dflt){
++      for(var u=0; u<2; u++){ if(j['wan'+u+'_primary']==='1') return String(u); }
++      return String(dflt);
++    }
+     var timer=null;
+     function schedule(ms){ if(timer) clearTimeout(timer); timer=setTimeout(tick, ms); }
+     function tick(){
+@@ -1452,9 +1459,9 @@ window.addEventListener("hashchange",function(){var p=(location.hash||"").replac
+         var up=false;
+         if(ok){
+           try{ var j=JSON.parse(x.responseText);
+-               /* wan_primary each poll, so a fail-over or fail-back while the
+-                  shell is open moves the pill to the live line */
+-               var pu=(j.wan_primary!==undefined && j.wan_primary!=='')?j.wan_primary:'<% get_wan_unit(); %>';
++               /* the primary flags each poll, so a fail-over or fail-back while
++                  the shell is open moves the pill to the live line */
++               var pu=primaryUnit(j, '<% get_wan_unit(); %>');
+                /* 2026-10-11: the tooltip's inputs ride the same request */
+                if(j.wan_ipv6_network && typeof j.wan_ipv6_network==='object') WAN6=j.wan_ipv6_network;
+                if(typeof j.reaper_landns_state==='string') NET.lan=j.reaper_landns_state;
+@@ -1462,7 +1469,7 @@ window.addEventListener("hashchange",function(){var p=(location.hash||"").replac
+         }
+         schedule(up?SLOW:FAST);
+       }
+-      x.open('GET','/appGet.cgi?hook=nvram_get(wan_primary)%3bnvram_get(wan0_state_t)%3bnvram_get(wan0_ipaddr)%3bnvram_get(wan1_state_t)%3bnvram_get(wan1_ipaddr)%3bnvram_get(wan0_auxstate_t)%3bnvram_get(wan1_auxstate_t)%3bnvram_get(reaper_landns_state)%3bwan_ipv6_network()&_='+(new Date()).getTime(),true);
++      x.open('GET','/appGet.cgi?hook=nvram_get(wan0_primary)%3bnvram_get(wan1_primary)%3bnvram_get(wan0_state_t)%3bnvram_get(wan0_ipaddr)%3bnvram_get(wan1_state_t)%3bnvram_get(wan1_ipaddr)%3bnvram_get(wan0_auxstate_t)%3bnvram_get(wan1_auxstate_t)%3bnvram_get(reaper_landns_state)%3bwan_ipv6_network()&_='+(new Date()).getTime(),true);
+       x.timeout=8000;
+       x.onreadystatechange=function(){ if(x.readyState===4) fin(x.status===200); };
+       x.onerror=x.ontimeout=x.onabort=function(){ fin(false); };
+-- 
+2.25.1
+

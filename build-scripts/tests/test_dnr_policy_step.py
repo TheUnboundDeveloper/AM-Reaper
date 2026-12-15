@@ -75,7 +75,7 @@ acc = cut(red, "if (!policy_allows(&cfg, &a)) {", "continue;")
 check("rednsd logs a refusal (one line per address an hour), next to its counter",
       "n_ref_policy++;" in acc and "refused_note(&a);" in acc and "static void refused_note(const sockaddr_u *a)" in red
       and "3600000LL" in cut(red, "static void refused_note(", "\n}\n")
-      and 'logmsg(LOG_NOTICE, "rednsd: refused %s - DNS Director sends this device to another DNS server", txt);' in red)
+      and 'logmsg(LOG_NOTICE, "refused %s - DNS Director sends this device to another DNS server", txt);' in red)
 dg = rd(os.path.join(SRC, "others", "reaper_diag"))
 check("the diagnostics report counts the devices the offer leaves out (no addresses)",
       "option 162 offer  :" in dg and "'^dhcp-mac=set:rednodnr,'" in dg and "| sort -u | wc -l" in cut(dg, "option 162 offer  :", "\n"))

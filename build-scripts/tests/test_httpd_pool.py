@@ -68,6 +68,7 @@ PRE = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <unistd.h>
 #include <signal.h>
@@ -86,7 +87,7 @@ PRE = r'''
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define HTTPD_DBG(...) do { } while (0)
 typedef struct usockaddr { union { struct sockaddr sa; struct sockaddr_in sa_in; }; socklen_t sa_len; } usockaddr;
-typedef struct conn_item { TAILQ_ENTRY(conn_item) entry; int fd; usockaddr usa; time_t deadline; FILE *fp; } conn_item_t;
+typedef struct conn_item { TAILQ_ENTRY(conn_item) entry; int fd; usockaddr usa; time_t deadline; FILE *fp; unsigned char looks; } conn_item_t;
 typedef struct conn_list { TAILQ_HEAD(, conn_item) head; int count; } conn_list_t;
 static const struct linger linger = { 1, 0 };
 static FILE *conn_fp;
@@ -94,6 +95,8 @@ static conn_list_t pool;
 static int check_alive_flag;
 static struct timeval alarm_tv;
 static long served;
+static int reaper_req_authed, x_Setting = 1;	/* review 2026-12-10 A-7: read by the stall count in the loop */
+static int reaper_ll_known_good(const usockaddr *u) { (void)u; return 0; }
 static long uptime(void) { struct sysinfo si; sysinfo(&si); return si.uptime; }
 static void reaper_conn_deadline_on(int fd, int s) { (void)fd; (void)s; }
 static void reaper_conn_deadline_off(void) { }

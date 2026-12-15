@@ -243,14 +243,25 @@ check("retry helpers found", len(fx) == 3, len(fx))
 if node and len(fx) == 3:
     fd, jp = tempfile.mkstemp(suffix=".js"); os.close(fd)
     open(jp, "w", encoding="utf-8").write("\n".join(fx) + r"""
-var c = [['1475','1525','1036','213'], ['13126','1583','13673','306'], ['', '', '', ''], ['0','0','0','0'], ['10','0','5','9']];
+var c = [['1475','1525','1036','213'], ['13126','1583','13673','306'], ['', '', '', ''], ['0','0','0','0'], ['10','0','5','9'],
+         ['266841','93841','1201','1249'], ['474828','40613','135663','1531'], ['100','0','50','50']];
 console.log(JSON.stringify(c.map(function(x){ return pctTxt(rxPct(x[2], x[3])) + ' / ' + pctTxt(txPct(x[0], x[1])); })));
 """)
     r = subprocess.run([node, jp], capture_output=True, text=True); os.unlink(jp)
     try: got = json.loads(r.stdout)
     except ValueError: got = None
-    check("retry shares: lab rows 21% / 51% and 2.2% / 11%; no counters or no frames = '-'; Rx capped at 100%",
-          got == ["21% / 51%", "2.2% / 11%", "- / -", "- / -", "100% / 0.0%"], got or r.stderr[-200:])
+    # 2026-12-08 (owner's AiMesh node): the 2.4 GHz backhaul row read Rx 100% - 1249 frames with the retry bit against
+    # 1201 unicast frames. The retry-bit count takes in keep-alive / management frames and dropped duplicates, the
+    # unicast count only delivered data: more retried than delivered is no share and reads '-' (legend RLOG_113).
+    check("retry shares: lab rows 21% / 51% and 2.2% / 11%; no counters or no frames = '-'; more Rx retried than "
+          "received = '-' (owner's node rows: - / 26% on 2.4 GHz, 1.1% / 7.9% on 5 GHz); equal counts = 100%",
+          got == ["21% / 51%", "2.2% / 11%", "- / -", "- / -", "- / 0.0%", "- / 26%", "1.1% / 7.9%", "100% / 0.0%"], got or r.stderr[-200:])
+check("page: the Rx '-' legend line between the retry and dropped lines, key in every pack on the line after RLOG_112",
+      "hx(`<#RLOG_109#>`) + '</div><div class=\"legend\">' + hx(`<#RLOG_113#>`) + '</div><div class=\"legend\">' + hx(`<#RLOG_111#>`)" in W
+      and "|| got <= 0 || retr > got ? NaN : 100 * retr / got; }" in W
+      and all((lambda L: any(L[i].startswith("RLOG_112=") and L[i + 1].startswith("RLOG_113=") and len(L[i + 1]) > 60
+                             for i in range(len(L) - 1)))(open(os.path.join(www, p), encoding="utf-8").read().split("\n"))
+              for p in packs))
 check("page: the dropped share under the retry shares (from 0.1%), its legend line, both keys in every pack",
       "rtx: txPct(r[15], r[16]), rrx: rxPct(r[17], r[18]), drop: dropPct(r[15], r[19])};" in W
       and "(r.drop >= 0.1 ? '<span class=\"sub2 drop\">' + hx(`<#RLOG_110#>` + ' ' + pctTxt(r.drop)) + '</span>' : '') +" in W
@@ -274,7 +285,7 @@ console.log(JSON.stringify(c.map(function(x){ var d = dropPct(x[0], x[1]); retur
 # 2026-12-01 (owner, REAPER-WLOG-NODES): the dashboard counted 16 devices and this page 8 - the radios here are the
 # router's own, so a device on an AiMesh node never showed. A card per node after the radios, one box per band, from the
 # live list the names already read (get_clientlist: amesh_papMac = the node, isWL = the band, rssi = what the node
-# reports). The node sends no link rate or connected time ("-"). The node's model / address: cfg_device_list.
+# reports). The node sends no link rate or connected time (no column for either). The node's model / address: cfg_device_list.
 check("nodes: the live list feeds the node cards (the names' own request, every 30 s); node table from cfg_device_list",
       "ReaperNames.refresh(CUSTOM_CL, function(cl){ if (cl) NODECL = nodeClients(cl); draw(); });" in W
       and "if (Date.now() - NAMES_AT < 30000) return;" in W
@@ -322,7 +333,7 @@ var L = [d('00:00:5E:00:53:A1', {ip: '192.0.2.8', isWL: '1', rssi: '-51'}),
   d('00:00:5E:00:53:A9', {isWL: '9'})];
 var cl = {maclist: L.map(function(x){ return x.mac; })}; L.forEach(function(x){ cl[x.mac] = x; });
 var by = nodeClients(cl), out = {};
-Object.keys(by).forEach(function(k){ out[k] = by[k].map(function(c){ return [c.mac, c.ip, c.band, isNaN(c.rssi) ? null : c.rssi, c.rx, c.tx, c.rate, c.conn, c.time]; }); });
+Object.keys(by).forEach(function(k){ out[k] = by[k].map(function(c){ return [c.mac, c.ip, c.band, isNaN(c.rssi) ? null : c.rssi, Object.keys(c).sort().join(',')]; }); });
 var ReaperNames = {byMac: function(m, fb){ return ({'00:00:5e:00:53:10': 'Attic', '00:00:5e:00:53:b1': 'RT-AX58U'})[String(m).toLowerCase()] || fb; }};
 NODE_MODEL['00:00:5E:00:53:B1'] = 'RT-AX58U';
 console.log(JSON.stringify({by: out, order: NODE_ORDER, model: NODE_MODEL[P], ip: NODE_IP[P], none: nodeClients(null), bad: nodeClients({maclist: 'x'}),
@@ -336,13 +347,15 @@ console.log(JSON.stringify({by: out, order: NODE_ORDER, model: NODE_MODEL[P], ip
     check("cfg_device_list: the node's model and address; this router's own row, a broken row and a repeated MAC skipped",
           got is not None and got["order"] == ["00:00:5E:00:53:10"] and got["model"] == "RT-AX58U" and got["ip"] == "192.0.2.202",
           got or r.stderr[-300:])
-    check("nodeClients (shaped like the owner's node, 2026-12-01): band from isWL, the node's rssi, an upper-case MAC; rssi 0 / rate 0 = "
-          "none; rate and connected time when sent; this router's own devices, wired, the node itself, offline, a bad node "
-          "MAC, no node mark, a bad MAC and an unknown band are all left out",
+    # 2026-12-08 (owner): no link-rate fields on a node row (the node never sends one; the column is gone).
+    # 2026-12-09 (owner, REAPER-WLOG-NODECOLS): no connected-time fields either - a row is mac / ip / band / rssi only
+    check("nodeClients (shaped like the owner's node, 2026-12-01): band from isWL, the node's rssi, an upper-case MAC; rssi 0 = "
+          "none; a row holds mac / ip / band / rssi and nothing else; this router's own devices, wired, the node "
+          "itself, offline, a bad node MAC, no node mark, a bad MAC and an unknown band are all left out",
           got is not None and got["by"] == {"00:00:5E:00:53:10": [
-              ["00:00:5E:00:53:A1", "192.0.2.8", "2.4 GHz", -51, "", "", 0, "", -1],
-              ["00:00:5E:00:53:A2", "192.0.2.109", "5 GHz", None, "", "", 0, "", -1],
-              ["00:00:5E:00:53:A3", "192.0.2.36", "6 GHz", -73, "650", "433", 433, "01:02:03", 3723]]}
+              ["00:00:5E:00:53:A1", "192.0.2.8", "2.4 GHz", -51, "band,ip,mac,rssi"],
+              ["00:00:5E:00:53:A2", "192.0.2.109", "5 GHz", None, "band,ip,mac,rssi"],
+              ["00:00:5E:00:53:A3", "192.0.2.36", "6 GHz", -73, "band,ip,mac,rssi"]]}
           and got["none"] == {} and got["bad"] == {}, got or r.stderr[-300:])
     check("node title: your name with the model when they differ, the name alone when it is the model, the MAC when unknown",
           got is not None and got["titles"] == ["Attic (RT-AX58U)", "RT-AX58U", "00:00:5E:00:53:B2"], got and got.get("titles"))

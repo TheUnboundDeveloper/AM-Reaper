@@ -1,0 +1,187 @@
+From 29bbab8073c4c8ceeb2b8cd024268f3976977d56 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Thu, 10 Dec 2026 16:06:27 -0500
+Subject: [PATCH] post-quantum: HTTPS hybrid key exchange first, optional
+ ML-KEM for IKEv2, WireGuard PSK on
+
+- mssl.c: the web interface's TLS offers X25519MLKEM768 first (it was pinned to P-256), with
+  the classical groups after it for older browsers.
+- rc_ipsec.c + VPN server page: an IPsec switch adds ML-KEM as an additional key exchange to the
+  IKEv2 proposals (ipsec_pqc, off by default; its defaults row rides the Alerts commit, which
+  carries shared/defaults.c).
+- VPN server / client pages: a new WireGuard server starts with the pre-shared key on, and both
+  pages say the pre-shared key is the quantum protection.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/mssl/mssl.c              | 18 +++++++++++++++++
+ release/src/router/rc/rc_ipsec.c            | 22 +++++++++++++++++++--
+ release/src/router/www/Reaper_VPNClient.asp |  2 +-
+ release/src/router/www/Reaper_VPNServer.asp | 15 ++++++++++----
+ 4 files changed, 50 insertions(+), 7 deletions(-)
+
+diff --git a/release/src/router/mssl/mssl.c b/release/src/router/mssl/mssl.c
+index d19167e790f..b73d94e824f 100644
+--- a/release/src/router/mssl/mssl.c
++++ b/release/src/router/mssl/mssl.c
+@@ -527,6 +527,23 @@ int mssl_init_ex(char *cert, char *priv, char *ciphers)
+ #endif
+ 				 SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3);
+ 
++	/* reaper 2026-12-06 REAPER-PQ-HTTPS: the key exchange of the web interface (httpd, and the AI Advisor's listener).
++	 * The block below pins ONE curve, P-256: on OpenSSL 3.x SSL_CTX_set_tmp_ecdh() sets the whole group list to it,
++	 * so a browser that offers the post-quantum hybrid X25519MLKEM768 (all current ones do) was answered with
++	 * classic P-256, although the library has had ML-KEM since 3.5. From 3.5 on the list is named instead: the
++	 * hybrid first, then the classic groups every older browser has. Proven with the image's own openssl: a
++	 * client with the hybrid gets it, one without gets X25519, P-256-only and TLS 1.2 clients still connect.
++	 * As a client (outbound requests) the same list, with a key share for the hybrid AND for X25519, so a server
++	 * without ML-KEM costs no extra round trip. If the library refuses the list, its own defaults stay in force
++	 * (they carry the hybrid too) - the one-curve pin is never applied on 3.5 or newer. */
++#if OPENSSL_VERSION_NUMBER >= 0x30500000L
++#define MSSL_GROUPS_SERVER "X25519MLKEM768:X25519:secp256r1:secp384r1"
++#define MSSL_GROUPS_CLIENT "*X25519MLKEM768:*X25519:secp256r1:secp384r1"
++	if (SSL_CTX_set1_groups_list(ctx, server ? MSSL_GROUPS_SERVER : MSSL_GROUPS_CLIENT) != 1) {
++		syslog(LOG_WARNING, "mssl: the key exchange list was refused - the TLS library's defaults stay in use");
++		ERR_clear_error();
++	}
++#else
+ 	// Setup EC support
+ #ifdef NID_X9_62_prime256v1
+ 	EC_KEY *ecdh = NULL;
+@@ -538,6 +555,7 @@ int mssl_init_ex(char *cert, char *priv, char *ciphers)
+ #endif
+ 	}
+ #endif
++#endif	/* REAPER-PQ-HTTPS: OpenSSL older than 3.5 */
+ 
+ 	// Setup available ciphers
+ 	if (ciphers == NULL)
+diff --git a/release/src/router/rc/rc_ipsec.c b/release/src/router/rc/rc_ipsec.c
+index f6d6a8c458a..a9b4275bf73 100644
+--- a/release/src/router/rc/rc_ipsec.c
++++ b/release/src/router/rc/rc_ipsec.c
+@@ -2286,12 +2286,30 @@ char* get_ike_esp_bit_convert1(char *str, int size, int n1, int n2, int n3)
+ 	return str;
+ }
+ 
++/* reaper 2026-12-06 REAPER-PQ-IPSEC (owner). With ipsec_pqc = 1 an IKEv2 connection also offers two proposals that
++ * carry ML-KEM as an ADDITIONAL key exchange (RFC 9370; ke1_ in strongSwan's proposal words): the classic exchange
++ * (X25519 or a NIST curve) runs as always and an ML-KEM exchange follows it inside the encrypted IKE_INTERMEDIATE
++ * step, so the session keys hold against a recording decrypted later by a quantum computer. They are written IN FRONT
++ * of the proposals the profile already has and those stay: a client that offers ML-KEM (strongSwan 6 and newer)
++ * takes one of the two, every other client (the built-in ones of Windows, iOS, macOS, Android) matches a classic
++ * proposal exactly as before. One list with an AEAD cipher, one with a cipher and a separate integrity algorithm -
++ * strongSwan does not mix the two kinds in one proposal. IKEv1 has no such step: nothing is added there.
++ * The image's own libstrongswan parses both and its openssl plugin runs ML-KEM-768 / -1024 (OpenSSL 3.5) - proven
++ * with a test program against the staged libraries, 2026-12-06. Returns "" or the two proposals with a closing comma. */
++#define RC_IPSEC_PQ_IKE \
++	"aes256gcm16-aes128gcm16-prfsha384-prfsha256-x25519-ecp384-ecp256-ke1_mlkem768-ke1_mlkem1024," \
++	"aes256-aes128-sha384-sha256-x25519-ecp384-ecp256-ke1_mlkem768-ke1_mlkem1024,"
++static const char *rc_ipsec_pq_ike(int ike)
++{
++	return (ike == IKE_TYPE_V2 && nvram_get_int("ipsec_pqc") == 1) ? RC_IPSEC_PQ_IKE : "";
++}
++
+ void ipsec_conf_phase1_set(FILE *fp, int prof_idx, ipsec_prof_type_t prof_type)
+ {
+ 	char str[1024];
+ 	memset(str, 0, sizeof(str));
+     fprintf(fp, "  ikelifetime=%d\n", prof[prof_type][prof_idx].keylife_p1);
+-	fprintf(fp, "  ike=%s!\n", get_ike_esp_bit_convert1(str, sizeof(str), prof[prof_type][prof_idx].encryption_p1_ext, prof[prof_type][prof_idx].hash_p1_ext, prof[prof_type][prof_idx].dh_group) + 1);
++	fprintf(fp, "  ike=%s%s!\n", rc_ipsec_pq_ike(prof[prof_type][prof_idx].ike), get_ike_esp_bit_convert1(str, sizeof(str), prof[prof_type][prof_idx].encryption_p1_ext, prof[prof_type][prof_idx].hash_p1_ext, prof[prof_type][prof_idx].dh_group) + 1);
+ 	//fprintf(fp, "  ike=%s", get_ike_esp_bit_convert(str, sizeof(str), ENCRYPTION_TYPE_MAX_NUM, prof[prof_type][prof_idx].encryption_p1_ext, FLAG_IKE_ENCRYPT) + 1);
+ 	//fprintf(fp, "%s", get_ike_esp_bit_convert(str, sizeof(str), HASH_TYPE_MAX_NUM, prof[prof_type][prof_idx].hash_p1_ext, FLAG_ESP_HASH));
+ 	//fprintf(fp, "%s\n", get_ike_esp_bit_convert(str, sizeof(str), DH_GROUP_MAX_NUM, prof[prof_type][prof_idx].dh_group, FLAG_DH_GROUP));
+@@ -2433,7 +2451,7 @@ void rc_ipsec_topology_set()
+ 	            ipsec_conf_phase2_set(fp, i, prof_count);
+         	}
+ 			else	{
+-				fprintf(fp,"  ike=%s-%s-%s\n", encryp[ENCRYPTION_TYPE_AES256], hash[HASH_TYPE_SHA1], dh_group[DH_GROUP_2]);
++				fprintf(fp,"  ike=%s%s-%s-%s\n", rc_ipsec_pq_ike(prof[prof_count][i].ike), encryp[ENCRYPTION_TYPE_AES256], hash[HASH_TYPE_SHA1], dh_group[DH_GROUP_2]);
+ 				fprintf(fp,"  dpdtimeout=30s\n");	
+ 			}
+ 			if(DPD_CLEAR == prof[prof_count][i].dead_peer_detection)
+diff --git a/release/src/router/www/Reaper_VPNClient.asp b/release/src/router/www/Reaper_VPNClient.asp
+index 35fb6efd43d..340dcee2a4f 100644
+--- a/release/src/router/www/Reaper_VPNClient.asp
++++ b/release/src/router/www/Reaper_VPNClient.asp
+@@ -201,7 +201,7 @@ input[type=file]{display:none}
+     <h2><#vpnc_peer#></h2>
+     <div class="secerr"><#RADM_78#></div>
+     <div class="frow" id="r_wg_ppub"><div class="fl"><#Public_Key#></div><div class="fc"><input type="text" class="wide mono" id="i_wg_ppub" maxlength="63" autocomplete="off" spellcheck="false"></div><div class="fh"><#RVCL_90#></div></div>
+-    <div class="frow" id="r_wg_psk"><div class="fl"><#vpn_ipsec_PreShared_Key#> (<#RVCL_45#>)</div><div class="fc"><input type="password" class="wide mono" id="i_wg_psk" maxlength="63" autocomplete="new-password" spellcheck="false"><button type="button" class="reveal" data-for="i_wg_psk"><#RVCL_36#></button><span class="unit" id="wg_psk_st"></span></div></div>
++    <div class="frow" id="r_wg_psk"><div class="fl"><#vpn_ipsec_PreShared_Key#> (<#RVCL_45#>)</div><div class="fc"><input type="password" class="wide mono" id="i_wg_psk" maxlength="63" autocomplete="new-password" spellcheck="false"><button type="button" class="reveal" data-for="i_wg_psk"><#RVCL_36#></button><span class="unit" id="wg_psk_st"></span></div><div class="fh"><#RVSV_163#></div></div>
+     <div class="frow" id="r_wg_aips"><div class="fl"><#vpnc_ip_allowed#></div><div class="fc"><textarea id="ta_wg_aips" rows="3" maxlength="996" spellcheck="false" style="min-height:60px;white-space:normal"></textarea></div><div class="fh"><#RVCL_91#></div><div class="rbudget" id="wg_aipsbudget" style="grid-column:1/-1"></div></div>
+     <div class="frow" id="r_wg_ep"><div class="fl"><#RVCL_92#></div><div class="fc"><input type="text" class="mid mono" id="i_wg_ep" maxlength="63" autocomplete="off" spellcheck="false"><span class="unit">:</span><input type="text" class="num mono" id="i_wg_epport" maxlength="5" autocomplete="off"></div><div class="fh"><#RVCL_93#></div></div>
+     <div class="frow" id="r_wg_alive"><div class="fl"><#RVCL_94#></div><div class="fc"><input type="text" class="num mono" id="i_wg_alive" maxlength="5" autocomplete="off"><span class="unit">s</span></div><div class="fh"><#RVCL_95#></div></div>
+diff --git a/release/src/router/www/Reaper_VPNServer.asp b/release/src/router/www/Reaper_VPNServer.asp
+index d1c85d08908..32970a3694a 100644
+--- a/release/src/router/www/Reaper_VPNServer.asp
++++ b/release/src/router/www/Reaper_VPNServer.asp
+@@ -208,7 +208,7 @@ img.qr{background:#fff;padding:6px;border-radius:8px;max-width:240px;display:blo
+     <div class="frow" id="r_wgalive"><div class="fl"><#vpnc_keepalive#></div><div class="fc"><input type="text" class="num mono" id="w_alive" maxlength="5" autocomplete="off"><span class="unit">s</span></div><div class="fh"><#RVSV_64#></div></div>
+     <div class="frow" id="r_wgdns"><div class="fl"><#RVSV_65#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_wgdns"><span class="track"></span></label></div><div class="fh"><#RVSV_66#></div></div>
+     <div class="frow" id="r_wgnat6"><div class="fl"><#Enable_NAT#> - IPv6</div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_wgnat6"><span class="track"></span></label></div><div class="fh"><#RVSV_67#></div></div>
+-    <div class="frow" id="r_wgpsk"><div class="fl"><#vpn_preshared_key#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_wgpsk"><span class="track"></span></label></div><div class="fh"><#RVSV_68#></div></div>
++    <div class="frow" id="r_wgpsk"><div class="fl"><#vpn_preshared_key#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_wgpsk"><span class="track"></span></label></div><div class="fh"><#RVSV_68#> <#RVSV_163#></div></div>
+     <div class="frow" id="r_wgpub"><div class="fl"><#Public_Key#></div><div class="fc"><span class="keyval" id="wgpub"></span></div></div>
+     <div class="frow" id="r_wgpriv"><div class="fl"><#DDNS_https_cert_PrivateKey#></div><div class="fc"><input type="password" class="wide mono" id="w_priv" readonly><button type="button" class="btn small ghost" id="wgrenewbtn"><#RVSV_69#></button></div><div class="fh"><#RVSV_70#></div></div>
+   </div>
+@@ -260,6 +260,7 @@ img.qr{background:#fff;padding:6px;border-radius:8px;max-width:240px;display:blo
+     <div class="frow" id="r_ipsub"><div class="fl"><#vpn_client_ip#></div><div class="fc"><input type="text" class="num mono" id="s_vsub" maxlength="11" autocomplete="off"><span class="unit mono" id="ipsubrange">.1 - .254</span></div><div class="fh"><#RVSV_88#></div></div>
+     <div class="frow" id="r_ipdpd"><div class="fl"><#vpn_ipsec_DPD#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_ipdpd"><span class="track"></span></label></div><div class="fh"><#RVSV_89#></div></div>
+     <div class="frow" id="r_ipdpdi"><div class="fl"><#vpn_ipsec_DPD_Checking_Interval#></div><div class="fc"><input type="text" class="num mono" id="s_dpd" maxlength="3" autocomplete="off"><span class="unit">10 - 900 <#Second#></span></div></div>
++    <div class="frow" id="r_ippq"><div class="fl"><#RVSV_164#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_ippq"><span class="track"></span></label></div><div class="fh"><#RVSV_165#></div></div>
+     <div class="frow" id="r_ipdns1"><div class="fl"><#IPConnection_x_DNSServer1_itemname#></div><div class="fc"><input type="text" class="mid mono" id="s_dns1" maxlength="15" autocomplete="off"><span class="unit"><#feedback_optional#></span></div><div class="fh"><#RVSV_90#></div></div>
+     <div class="frow" id="r_ipdns2"><div class="fl"><#IPConnection_x_DNSServer2_itemname#></div><div class="fc"><input type="text" class="mid mono" id="s_dns2" maxlength="15" autocomplete="off"></div></div>
+     <div class="frow" id="r_ipwins1"><div class="fl"><#IPConnection_x_WINSServer1_itemname#></div><div class="fc"><input type="text" class="mid mono" id="s_wins1" maxlength="15" autocomplete="off"></div></div>
+@@ -431,6 +432,10 @@ var WG = { enable: U('<% nvram_char_to_ascii("","wgs1_enable"); %>'), lanaccess:
+   alive: U('<% nvram_char_to_ascii("","wgs1_alive"); %>'), dns: U('<% nvram_char_to_ascii("","wgs1_dns"); %>'),
+   nat6: U('<% nvram_char_to_ascii("","wgs1_nat6"); %>'), psk: U('<% nvram_char_to_ascii("","wgs1_psk"); %>'),
+   priv: '', priv_set: '<% nvram_match("wgs1_priv", "", "0"); %>' !== '0', pub: U('<% nvram_char_to_ascii("","wgs1_pub"); %>') };
++/* reaper 2026-12-06 REAPER-PQ-WGPSK (owner): a server that was never set up (off, its PSK switch never written) starts
++   with the pre-shared key ON - it is the one thing that protects a WireGuard tunnel from a future quantum computer.
++   A server that is on, or whose switch was ever saved, shows what it has: an existing setup is never changed. */
++if (WG.enable !== '1' && WG.psk === '') WGDEF.psk = '1';
+ /* peers wgs1_c1..c10 (WG_SERVER_CLIENT_MAX, shared/vpn_utils.h:149); private keys and PSKs stay on the router */
+ function peer(u, en, name, addr, aips, caips, pub){ return {u: u, enable: en, name: name, addr: addr, aips: aips, caips: caips, pub: pub}; }
+ var WP = [
+@@ -451,7 +456,8 @@ var IP = { enable: U('<% nvram_char_to_ascii("","ipsec_server_enable"); %>'), p1
+   l2: U('<% reaper_masked_list("ipsec_client_list_2"); %>'), block: U('<% nvram_char_to_ascii("","ipsec_block_intranet"); %>'),
+   ig: U('<% nvram_char_to_ascii("","ipsec_ig_enable"); %>'), igl: U('<% nvram_char_to_ascii("","ig_client_list"); %>'),
+   iggl: U('<% nvram_char_to_ascii("","ig_guest_client_list"); %>'), isakmp: U('<% nvram_char_to_ascii("","ipsec_isakmp_port"); %>'),
+-  natt: U('<% nvram_char_to_ascii("","ipsec_nat_t_port"); %>') };
++  natt: U('<% nvram_char_to_ascii("","ipsec_nat_t_port"); %>'),
++  pq: U('<% nvram_char_to_ascii("","ipsec_pqc"); %>') === '1' ? '1' : '0' };   /* REAPER-PQ-IPSEC: ML-KEM as an additional IKEv2 key exchange */
+ /* PPTP (rc/vpn.c start_pptpd) */
+ var PP = { enable: U('<% nvram_char_to_ascii("","pptpd_enable"); %>'), ms: U('<% nvram_char_to_ascii("","pptpd_ms_network"); %>'),
+   bc: U('<% nvram_char_to_ascii("","pptpd_broadcast"); %>'), chap: U('<% nvram_char_to_ascii("","pptpd_chap"); %>'),
+@@ -478,7 +484,7 @@ OVKEYS.forEach(function(k){ if (k !== 'state' && k !== 'errno') NV['vpn_server_'
+ NV.vpn_serverx_start = OX.start; NV.vpn_serverx_clientlist = OX.clientlist;
+ ['enable', 'lanaccess', 'addr', 'port', 'alive', 'dns', 'nat6', 'psk', 'priv', 'pub'].forEach(function(k){ NV['wgs_' + k] = WG[k]; });
+ NV.wgs_priv = WG.priv_set ? '********' : '';   /* never in the page; a key renewal posts '' against it */
+-NV.ipsec_server_enable = IP.enable; NV.ipsec_profile_1 = IP.p1; NV.ipsec_profile_2 = IP.p2; NV.ipsec_client_list_1 = IP.l1;
++NV.ipsec_pqc = IP.pq; NV.ipsec_server_enable = IP.enable; NV.ipsec_profile_1 = IP.p1; NV.ipsec_profile_2 = IP.p2; NV.ipsec_client_list_1 = IP.l1;
+ NV.ipsec_client_list_2 = IP.l2; NV.ipsec_block_intranet = IP.block; NV.ipsec_ig_enable = IP.ig; NV.ig_client_list = IP.igl; NV.ig_guest_client_list = IP.iggl;
+ NV.pptpd_enable = PP.enable; NV.pptpd_ms_network = PP.ms; NV.pptpd_broadcast = PP.bc; NV.pptpd_chap = PP.chap; NV.pptpd_mppe = PP.mppe;
+ NV.pptpd_dns1 = PP.dns1; NV.pptpd_dns2 = PP.dns2; NV.pptpd_wins1 = PP.wins1; NV.pptpd_wins2 = PP.wins2; NV.pptpd_mtu = PP.mtu;
+@@ -928,7 +934,7 @@ function parseIusers(){
+ }
+ function serIusers(bit){ return IUSERS.filter(function(r){ return r.ver & bit; }).map(function(r){ return '<' + r.user + '>' + r.pass; }).join(''); }
+ section('p_ipsec', 'ipsec', function(){
+-  q('t_ipen').checked = IP.enable === '1';
++  q('t_ipen').checked = IP.enable === '1'; q('t_ippq').checked = IP.pq === '1';
+   var fresh = IP.p1 === '', sb = sambaOf();
+   q('s_psk').value = ''; q('s_psk').placeholder = (!fresh && p1Field(7)) ? '********' : '';
+   if (!pick(q('s_ipaccess'), IP.block)) pick(q('s_ipaccess'), '0');
+@@ -943,6 +949,7 @@ section('p_ipsec', 'ipsec', function(){
+ }, function(c){
+   c.ipsec_server_enable = tog('t_ipen', NV.ipsec_server_enable, '1', '0');
+   c.ipsec_block_intranet = keep('s_ipaccess', NV.ipsec_block_intranet, q('s_ipaccess').value);
++  c.ipsec_pqc = tog('t_ippq', NV.ipsec_pqc, '1', '0');   /* its own setting: the two profile templates are not rebuilt for it */
+   var edited = anyTouched(IPCTL) || IUSERS_EDITED;
+   c.ipsec_profile_1 = edited ? buildP1() : NV.ipsec_profile_1;
+   c.ipsec_profile_2 = edited ? buildP2() : NV.ipsec_profile_2;
+-- 
+2.25.1
+

@@ -74,8 +74,11 @@ check("the stock Speed / Operation Mode pages no longer ship (rows shipped = 0)"
       R.get("adaptiveqos_internetspeed.asp") == ("Reaper_Speed.asp", "0")
       and R.get("advanced_operationmode_content.asp") == ("Reaper_OpMode.asp", "0"))
 kept = sorted(k for k, v in R.items() if v[1] == "1")
-check("the only shipped = 1 rows are the two node pages (PrinterServer, Time Machine)",
-      kept == ["advanced_timemachine.asp", "printerserver.asp"], kept)
+# 2026-12-08 (REAPER-AURA-TAB): the stock light-effect page's two files ship too (ui_support "ledg" needs
+# light_effect.html on disk) and go to System > Aura RGB on a router; Aura models only (RTCONFIG_AURALED)
+check("the only shipped = 1 rows are the two node pages (PrinterServer, Time Machine) and the two light-effect files",
+      kept == ["advanced_timemachine.asp", "light_effect.html", "printerserver.asp", "router_light_effect.asp"]
+      and src.find('"router_light_effect.asp"') > src.find("#if defined(RTCONFIG_AURALED)") >= 0, kept)
 check("sdn.asp sits with the other Network rows (RTCONFIG_MULTILAN_CFG)",
       src.find('"sdn.asp"') > src.find("#ifdef RTCONFIG_MULTILAN_CFG") >= 0)
 check("the first-boot Wi-Fi box is a banner-only page now (it carries its own copy of the skin rules it used)",

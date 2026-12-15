@@ -14,7 +14,14 @@ B-5  REAPER-PLOCK-SLICE      Wi-Fi settings: the puncturing slice survives a lis
 B-6  REAPER-PLOCK-FLOORPOST  Wi-Fi settings: the Minimum width box the admin touched is posted.
 
 Runs the emitted shell (feed filter, chain carry) and the page's slice logic on the host; pins the rest in the source.
-Exit 0 pass, 1 fail, 77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC = .../release/src/router)."""
+Exit 0 pass, 1 fail, 77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC = .../release/src/router).
+2026-12-11 (review 2026-12-10, REAPER-WARDEN-OCTAL and REAPER-WARDEN-WIDE2): the F-7 part follows the updater's new
+helpers. A number written with a leading zero is refused (awk reads 012 as twelve, the set tool as ten, so such a
+range was judged as public and loaded as a private one). A threat feed's IPv6 entries are taken from /29 on and its
+IPv6 sum limit is a /20; every feed is measured alone before it joins the merged list, so one feed that is too wide
+is left out and named while the others still update; a country list has a sum limit of its own. The run parts now
+use the host's awk and, when it is installed, busybox awk, one after the other.
+"""
 import os, re, shutil, subprocess, sys, tempfile
 
 def skip(msg):
@@ -225,21 +232,51 @@ if script and SH:
 
 # ------------------------------------------------------------------ F-7
 rw = read("rc/rwarden.c")
-a = rw.find('"rw_f4() {'); b = rw.find("END { exit !(w4 > p[28] || w6 > p[56]) }", a)
+# 2026-12-11: the helpers end with rw_geo_ok now (the wide test took two limits as arguments and got two callers)
+a = rw.find('"rw_f4() {'); b = rw.find('"  rm -f $TMP.g; return 0\\n"', a); b = rw.find('"}\\n"', b) if b > 0 else -1
 funcs = c_strings(rw[rw.rfind("\n", 0, a):rw.find("\n", b) + 1]) if 0 < a < b else ""
 check("F-7 Warden: the filter and the wide test are in the updater", "rw_f4() { awk" in funcs and "rw_wide() {" in funcs
-      and "rw_f4() { grep -vE" not in rw, funcs[:120])
+      and "rw_f4() { grep -vE" not in rw and "%%" not in funcs, funcs[:120])
+check("F-7 Warden (2026-12-11): the wide test takes its two limits as arguments; a threat list is 2^28 IPv4 addresses and a /20 of IPv6",
+      "rw_wide_n() { _w4=$1; _w6=$2; shift 2;" in funcs and 'rw_wide() { rw_wide_n 28 44 "$@"; }' in funcs
+      and "END { exit !(w4 > p[a + 0] || w6 > p[b + 0]) }" in funcs, funcs[-900:])
+check("F-7 Warden (2026-12-11): every threat and custom feed is filtered into a file of its own and joins the merged list through rw_take - none appends to it directly",
+      rw.count("| rw_f4 > $TMP.f; rw_take $NEW \\\"%s\\\"\\n") == 3 and rw.count("| rw_f6 29 > $TMP.f; rw_take $NEW6 \\\"%s (IPv6)\\\"\\n") == 2
+      and "rw_f4 >> $NEW" not in rw and "rw_f6 >> $NEW6" not in rw and ">> $NEW\\n" not in rw and ">> $NEW6\\n" not in rw,
+      (rw.count("rw_take $NEW "), rw.count("rw_take $NEW6 ")))
+check("F-7 Warden (2026-12-11): a country list is loaded only when its fetch worked AND its sum is inside the country limit, both families",
+      rw.count('%s && rw_geo_ok 4 %s; then\\n"') == 1 and rw.count('\\"%s(v6)\\" && rw_geo_ok 6 %s; then\\n"') == 1
+      and "if rw_wide_n 31 53 $TMP.g; then" in funcs, "")
 i = rw.find("if rw_wide $NEW $NEW6; then")
 check("F-7 Warden: threat feeds are tested before the swap, and a set already too wide is emptied",
       0 < i < rw.find('"if [ -s $NEW ]; then') and "ipset flush rw_threat 2>/dev/null; ipset flush rw_threat6 2>/dev/null" in rw
       and ': > $NEW; : > $NEW6' in rw)
-if funcs and SH:
+# 2026-12-11: the run part once per awk - the host's own, and busybox awk (the router's) when the host has one.
+# Before, busybox awk alone was used when it was there; the labels of the second pass carry "[busybox awk]".
+_bb = shutil.which("busybox")
+_bb_awk = bool(_bb) and subprocess.run([_bb, "awk", "BEGIN{exit 0}"], capture_output=True).returncode == 0
+if funcs and SH and not _bb_awk:
+    print("note: busybox awk is not installed - the Warden filters run under the host's awk only")
+for _awk in ((("", False), ("[busybox awk] ", True)) if _bb_awk else (("", False),)) if (funcs and SH) else ():
+    _real_check = check
+    def check(name, cond, detail="", _p=_awk[0], _c=_real_check):
+        _c(_p + name, cond, detail)
     with tempfile.TemporaryDirectory() as td:
-        b = awk_dir(td)
+        b = awk_dir(td) if _awk[1] else os.path.join(td, "nobin")
         env = dict(os.environ, PATH=b + os.pathsep + os.environ.get("PATH", ""))
+        LOG = os.path.join(td, "log")
+        PRE = "TMP='%s'\nlogger() { shift 2; echo \"$*\" >> '%s'; }\n" % (os.path.join(td, "feed.tmp"), LOG)
         def sh(body, stdin=""):
-            r = subprocess.run([SH, "-c", funcs + "\n" + body], input=stdin, capture_output=True, text=True, env=env)
+            try:
+                r = subprocess.run([SH, "-c", PRE + funcs + "\n" + body], input=stdin, capture_output=True, text=True, env=env, timeout=60)
+            except subprocess.TimeoutExpired:
+                return 124, [], "TIMEOUT"
             return r.returncode, r.stdout.strip().split("\n") if r.stdout.strip() else [], r.stderr
+        def logged():
+            t = open(LOG).read().splitlines() if os.path.exists(LOG) else []
+            if os.path.exists(LOG):
+                os.remove(LOG)
+            return t
         feed = "\n".join(["198.51.100.0/24", "203.0.113.7", "128.0.0.0/1", "1.0.0.0/1", "192.0.0.0/8",
                           "100.0.0.0/8", "10.1.2.3", "192.168.1.0/24", "172.20.0.0/16", "100.64.0.0/10",
                           "169.254.1.1", "127.0.0.1", "224.0.0.0/4", "0.0.0.0/8", "37.0.0.0/8", "999.1.1.1", "198.51.100.0/33"]) + "\n"
@@ -255,14 +292,94 @@ if funcs and SH:
         open(f1, "w").write("".join("%d.0.0.0/8\n" % n for n in range(11, 30)))       # 19 x 2^24 > 2^28
         rc, out, err = sh("rw_wide %s %s && echo WIDE || echo ok" % (f1, f2))
         check("F-7 wide test: ranges that add up to more than 1/16 of IPv4 are wide", out == ["WIDE"], (out, err))
-        open(f1, "w").write("198.51.100.0/24\n"); open(f2, "w").write("2400::/16\n")
+        # 2026-12-11: the IPv6 limit of a threat list went from 2^56 /64s to 2^44 (a /20): about a hundred /16 ranges hold
+        # every routed IPv6 address and passed the old limit. One /16 was "not wide" here; it is wide now, a /20 is the edge.
+        open(f1, "w").write("198.51.100.0/24\n"); open(f2, "w").write("2400::/20\n")
         rc, out, err = sh("rw_wide %s %s && echo WIDE || echo ok" % (f1, f2))
-        check("F-7 wide test: one IPv6 /16 is not wide", out == ["ok"], (out, err))
-        open(f2, "w").write("".join("24%02x::/16\n" % n for n in range(256)) + "2500::/16\n")   # 257 x 2^48 > 2^56
+        check("F-7 wide test: one IPv6 /20 is not wide", out == ["ok"], (out, err))
+        open(f2, "w").write("2400::/16\n")
         rc, out, err = sh("rw_wide %s %s && echo WIDE || echo ok" % (f1, f2))
-        check("F-7 wide test: IPv6 ranges that add up to more than 2^56 /64s are wide", out == ["WIDE"], (out, err))
+        check("F-7 wide test: one IPv6 /16 is wide for a threat list", out == ["WIDE"], (out, err))
+        open(f2, "w").write("".join("24%02x::/16\n" % n for n in range(256)) + "2500::/16\n")   # 257 x 2^48
+        rc, out, err = sh("rw_wide %s %s && echo WIDE || echo ok" % (f1, f2))
+        check("F-7 wide test: IPv6 ranges that add up to more than the limit are wide", out == ["WIDE"], (out, err))
+        open(f2, "w").write("".join("2a00:%x::/32\n" % n for n in range(4096)))                        # 4096 x 2^32 = 2^44
+        rc, out, err = sh("rw_wide %s %s && echo WIDE || echo ok" % (f1, f2))
+        check("F-7 wide test: 4,096 IPv6 /32 ranges (a /20 in all) are not wide", out == ["ok"], (out, err))
+        open(f2, "a").write("2a01::/32\n")
+        rc, out, err = sh("rw_wide %s %s && echo WIDE || echo ok" % (f1, f2))
+        check("F-7 wide test: one /32 more is", out == ["WIDE"], (out, err))
         rc, out, err = sh("rw_wide %s && echo WIDE || echo ok" % os.path.join(td, "missing"))
         check("F-7 wide test: no file is not wide", out == ["ok"], (out, err))
+
+        # ---- 2026-12-11 REAPER-WARDEN-OCTAL: a number with a leading zero is refused, not rewritten. awk reads such an
+        # octet as a decimal number and judges the range by it; the tool that fills the set reads it as octal. A first
+        # octet written as zero-one-two is twelve to awk (public) and ten to the set (the private 10.x range). That
+        # one is put together here from parts so that no public address stands in this file; the others use the
+        # documentation ranges. A lone 0 is a plain number and stays.
+        z12 = "0" + str(12) + ".0.0.0/8"
+        feed = "\n".join(["198.51.100.0/24", z12, z12.replace(".0.0.0/8", ".6.0.0/24"), "198.051.100.0/24", "203.0.113.007", "203.00.113.9",
+                          "198.51.100.64/026", "198.51.100.8/29", "203.0.113.0/24", "203.0.113.10", "198.51.100.0/08"]) + "\n"
+        rc, out, err = sh("rw_f4", feed)
+        check("leading zero, IPv4: an octet or a length written with a leading zero is dropped (first octet, a middle one, the last, the length); plain entries and a lone 0 stay",
+              out == ["198.51.100.0/24", "198.51.100.8/29", "203.0.113.0/24", "203.0.113.10"], (out, err))
+        rc, out, err = sh("rw_f6", "2001:db8::/32\n2001:db8:1::/048\n2001:db8:2::/032\n2001:db8::5\n2001:db8:0:1::/64\n")
+        check("leading zero, IPv6: a length written with a leading zero is dropped; a zero group in the address is not a length",
+              out == ["2001:db8::/32", "2001:db8::5", "2001:db8:0:1::/64"], (out, err))
+        # ---- REAPER-WARDEN-WIDE2: the shortest IPv6 prefix a list takes - 29 for a threat feed, 16 for a country
+        v6 = "2001:db8::/32\n2400::/16\n2a00::/28\n2a00::/29\n2a10::/20\n2001:db8:1::5\n2400::/12\n"
+        rc, out, err = sh("rw_f6 29", v6)
+        check("threat feed, IPv6: nothing wider than /29 is taken (a /16, a /20 and a /28 are dropped; a /29, a /32 and an address stay)",
+              out == ["2001:db8::/32", "2a00::/29", "2001:db8:1::5"], (out, err))
+        rc, out, err = sh("rw_f6", v6)
+        check("country list, IPv6: the limit stays /16 (a /12 is dropped, the /16 stays)",
+              out == ["2001:db8::/32", "2400::/16", "2a00::/28", "2a00::/29", "2a10::/20", "2001:db8:1::5"], (out, err))
+        allv6 = ["%x::/16" % (0x2400 + n) for n in range(101)]      # about what is routed today
+        rc, out, err = sh("rw_f6 29 | wc -l", "\n".join(allv6) + "\n")
+        check("threat feed, IPv6: 101 /16 ranges (about every routed address) - none is kept", [x.strip() for x in out] == ["0"], (out, err))
+        # ---- one feed at a time: rw_take <merged file> <name> reads the feed's filtered entries from $TMP.f
+        good = "".join("198.51.100.%d\n" % n for n in range(1, 200))
+        wide8 = "".join("%d.0.0.0/8\n" % n for n in range(11, 28))       # 17 x 2^24 > 2^28
+        mg = os.path.join(td, "merged")
+        for order in (("good", "hostile"), ("hostile", "good")):
+            open(mg, "w").close(); logged()
+            body = "".join("rw_f4 < '%s' > $TMP.f; rw_take '%s' '%s feed'\n" % (os.path.join(td, n), mg, n) for n in order)
+            open(os.path.join(td, "good"), "w").write(good); open(os.path.join(td, "hostile"), "w").write(wide8)
+            rc, out, err = sh(body + "rw_wide '%s' && echo WIDE || echo ok; ls \"$TMP.f\" 2>/dev/null" % mg)
+            lg = logged()
+            check("feed by feed (%s first): the feed that is too wide by itself is left out and named in the log; the good feed's 199 entries are merged and load"
+                  % order[0], out == ["ok"] and open(mg).read() == good and len(lg) == 1
+                  and lg[0] == "threat feed hostile feed: its entries alone add up to more than a threat list can hold - this feed is left out", (out, lg, err))
+        open(mg, "w").close(); logged()
+        open(os.path.join(td, "v6feed"), "w").write("".join("2a00:%x::/32\n" % n for n in range(4097)))
+        rc, out, err = sh("rw_f6 29 < '%s' > $TMP.f; rw_take '%s' 'six (IPv6)'; wc -l < '%s'" % (os.path.join(td, "v6feed"), mg, mg))
+        lg = logged()
+        check("feed by feed, IPv6: a feed of 4,097 /32 ranges is left out and named", [x.strip() for x in out] == ["0"] and len(lg) == 1 and "threat feed six (IPv6):" in lg[0], (out, lg, err))
+        # ---- a country list: rw_geo_ok <4|6> <country> measures the fetched file $TMP; 1 = too wide, the caller keeps the last good set
+        ok8 = [n for n in range(1, 224) if n not in (10, 100, 127, 169, 172, 192)]
+        def geo(fam, lines):
+            open(os.path.join(td, "feed.tmp"), "w").write("\n".join(lines) + "\n"); logged()
+            rc, out, err = sh("rw_geo_ok %s zz; echo rc=$?; ls \"$TMP.g\" 2>/dev/null" % fam)
+            return out, logged(), err
+        out, lg, err = geo(4, ["%d.0.0.0/8" % n for n in ok8[:128]])
+        check("country list, IPv4: 128 /8 ranges (half of all addresses, the limit itself) load, no log line", out == ["rc=0"] and not lg, (out, lg, err))
+        out, lg, err = geo(4, ["%d.0.0.0/8" % n for n in ok8[:129]])
+        check("country list, IPv4: 129 /8 ranges are NOT loaded, with one log line that names the country and the family",
+              out == ["rc=1"] and lg == ["country list zz (IPv4): its entries add up to more than a country list can hold - NOT loaded"], (out, lg, err))
+        out, lg, err = geo(4, ["%d.0.0.0/8" % n for n in range(256)])
+        check("country list, IPv4: a list of every /8 is NOT loaded", out == ["rc=1"] and len(lg) == 1, (out, lg, err))
+        out, lg, err = geo(4, ["198.51.100.0/24", "203.0.113.0/24", "192.0.2.7"])
+        check("country list, IPv4: an ordinary list loads", out == ["rc=0"] and not lg, (out, lg, err))
+        out, lg, err = geo(6, ["24%02x::/16" % n for n in range(32)])
+        check("country list, IPv6: 32 /16 ranges (the limit itself) load", out == ["rc=0"] and not lg, (out, lg, err))
+        out, lg, err = geo(6, ["24%02x::/16" % n for n in range(33)])
+        check("country list, IPv6: 33 /16 ranges are NOT loaded, with one log line",
+              out == ["rc=1"] and lg == ["country list zz (IPv6): its entries add up to more than a country list can hold - NOT loaded"], (out, lg, err))
+        out, lg, err = geo(6, allv6)
+        check("country list, IPv6: a list of 101 /16 ranges is NOT loaded", out == ["rc=1"] and len(lg) == 1, (out, lg, err))
+        out, lg, err = geo(4, [z12, z12.replace(".0.0.0/8", ".6.0.0/24")] + ["%d.0.0.0/8" % n for n in ok8[:3]])
+        check("country list: the leading-zero entries are not counted (the filter drops them before the sum)", out == ["rc=0"] and not lg, (out, lg, err))
+    check = _real_check
 
 # ------------------------------------------------------------------ B-1
 am = read("www/Reaper_AiMesh.asp")

@@ -18,6 +18,7 @@ reload or gate under DNS-over-TLS); renders the page's status in node; runs the 
 
 Exit 0 pass, 1 fail, 77 skipped (no router source tree, no compiler, no OpenSSL headers)."""
 import json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -530,7 +531,7 @@ else:
 
 # ------------------------------------------------------------------ the diag
 dg = rd(os.path.join(SRC, "others", "reaper_diag"))
-check("diag: v1.3.58", 'VER="REAPER-DIAG v1.3.62"' in dg and "REAPER-DIAG v1.3.62</span>" in rd(os.path.join(SRC, "www", "Reaper_Diag.asp")))
+check("diag: v1.3.58", diag_ver.ver_line(dg) in dg and diag_ver.page_span(dg) in rd(os.path.join(SRC, "www", "Reaper_Diag.asp")))
 snip = cut(dg, "# v1.3.58: under DNS-over-TLS the check asks", "# v1.3.34 (2026-10-10)")
 check("diag: the lines are found", "HCM=" in snip and "elif [" in snip)
 def diag(state, order):

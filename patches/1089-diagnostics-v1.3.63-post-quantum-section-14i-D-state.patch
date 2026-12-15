@@ -1,0 +1,218 @@
+From 0a4c8689b478b0505320b4dd5c884b315a2fb48c Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Thu, 10 Dec 2026 16:06:34 -0500
+Subject: [PATCH] diagnostics v1.3.63: post-quantum section 14i, D-state
+ re-sampling, guest isolation warning
+
+- 14i: post-quantum readiness of the router's own services (web interface TLS groups, IPsec,
+  WireGuard pre-shared keys).
+- A process counts as stuck in D-state only when it is D in every re-sample (a PHY poll's short
+  sleep had read as "14 h").
+- No false "guest networks are not isolated" warning when no network is isolated.
+- The Alerts section (rnotify_enable, destinations by kind) rides here.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/others/reaper_diag  | 108 ++++++++++++++++++++++---
+ release/src/router/www/Reaper_Diag.asp |   2 +-
+ 2 files changed, 97 insertions(+), 13 deletions(-)
+
+diff --git a/release/src/router/others/reaper_diag b/release/src/router/others/reaper_diag
+index 5263014162a..89b1434ac76 100644
+--- a/release/src/router/others/reaper_diag
++++ b/release/src/router/others/reaper_diag
+@@ -1,6 +1,11 @@
+ #!/bin/sh
+ # ============================================================================
+-#  REAPER-DIAG v1.3.62 (2026-11-20) - sanitized one-shot diagnostic bundle
++#  REAPER-DIAG v1.3.63 (2026-12-08) - sanitized one-shot diagnostic bundle
++#  v1.3.63 (v4.0.1): 12b re-samples a process seen in D-state before it counts (a field report read a kworker's
++#  normal msleep in Broadcom's PHY link poll as "D for 14 h" - the age shown was the process age); 14i post-quantum
++#  readiness and the 4d guest-isolation fix of 2026-12-06 ride in this version.
++#  v1.3.63 also (2026-12-09, REAPER-ALERTS): 12c has an alerts line - the switch, the destinations that are on, what
++#  waits and each destination's last result. Where alerts go is never printed.
+ #  v1.3.62 (owner 2026-11-20, REAPER-DIAG-V1362): the features of v3.4.9-v3.8.3 in the report. New 3c (mount flags,
+ #  conntrack helpers, the system log flood cap, the USB 3 levers), 4d (guest networks: isolation per network, the
+ #  v3.8.3 opt-ins, AP Isolation and its LAN choice, bridge-port flags, the Guest Portal, the mDNS reflector) and 14h
+@@ -10,6 +15,10 @@
+ #  type words only; a network or device name, a list address and a certificate name are never printed.
+ #  2026-11-22 (REAPER-FW-LISTS): 14d reports the fetched lists of Policy Routing (ASN / country): lists in use,
+ #  the source and size of each saved list, the last check, the daily job. No list name, no address.
++#  2026-12-06 (REAPER-PQ-DIAG): new 14i, post-quantum readiness - what the TLS library, the web interface, SSH,
++#  OpenVPN, WireGuard and IPsec can do and have switched on. States and counts only.
++#  2026-12-06 (REAPER-DIAG-GUF-TEARDOWN, field report RT-BE88U): 4d no longer warns about an empty REAPER_GUF
++#  when no network is isolated (apply.sh is then the teardown script and an empty chain is the right state).
+ #  v1.3.61 (review 2026-11-17, Phase 6): a new sanitizer stage (arg) masks secrets written into free text - a
+ #  `name=value` whose name ends in token / password / secret / apikey and the like, the user:password part of a URL,
+ #  a "Bearer" value - wherever they stand (a cron line the user added, a process command line, an add-on's log
+@@ -206,7 +215,7 @@
+ #  not add an unbounded command here.
+ # ============================================================================
+ PATH=/sbin:/bin:/usr/sbin:/usr/bin
+-VER="REAPER-DIAG v1.3.62"
++VER="REAPER-DIAG v1.3.63"
+ T0="$(date +%s 2>/dev/null)"
+ MODEL="$(nvram get productid 2>/dev/null)"
+ EXTNO="$(nvram get extendno 2>/dev/null)"
+@@ -1140,7 +1149,9 @@ echo "  apply script      : $( [ -f /tmp/rguest/apply.sh ] && echo "present, wri
+ [ -s /tmp/rguest/devskip ] && echo "  chosen devices left out: $(head -c 300 /tmp/rguest/devskip)"
+ echo "  zone paths        : reaper_fw_zpol_guest=$(nvram get reaper_fw_zpol_guest 2>/dev/null) (Firewall > Zones; needs the rules engine, reaper_fw_enable=$(nvram get reaper_fw_enable 2>/dev/null))"
+ [ "$(nvram get reaper_fw_zpol_guest 2>/dev/null)" = 1 ] && [ "$(nvram get reaper_fw_enable 2>/dev/null)" != 1 ] && finding INFO "zone paths into guest networks are switched on but the rules engine is off - no zone policy opens a path (see 4d)"
+-[ -f /tmp/rguest/apply.sh ] && [ "$(iptables -nL REAPER_GUF 2>/dev/null | tail -n +3 | wc -l)" = 0 ] && finding WARN "guest isolation wrote its rules (/tmp/rguest/apply.sh) but REAPER_GUF is empty or absent - guest networks are not isolated until the firewall restarts (see 4d)"
++# 2026-12-06 (REAPER-DIAG-GUF-TEARDOWN): with no network to isolate the generator still writes apply.sh - as the
++# script that REMOVES the chains - so the file alone proves nothing. Warn only when it adds rules to REAPER_GUF.
++grep -q -- '-A REAPER_GUF' /tmp/rguest/apply.sh 2>/dev/null && [ "$(iptables -nL REAPER_GUF 2>/dev/null | tail -n +3 | wc -l)" = 0 ] && finding WARN "guest isolation wrote its rules (/tmp/rguest/apply.sh) but REAPER_GUF is empty or absent - guest networks are not isolated until the firewall restarts (see 4d)"
+ grep -q -- '-A REAPER_GUN' /tmp/rguest/apply.sh 2>/dev/null && [ "$(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -- '-j REAPER_GUN')" = 0 ] && finding WARN "the guest DNS redirect (nat REAPER_GUN) is written but not hooked - a guest with a hand-set resolver bypasses its network's DNS (see 4d)"
+ echo "  -- bridge-port isolation (/sys/class/net/<port>/brport/isolated) --"
+ for B in $(ls /sys/class/net 2>/dev/null | grep '^br' | sort); do
+@@ -1338,7 +1349,7 @@ DW="$(nvram get wans_dualwan 2>/dev/null)"
+ case "$DW" in *" "*) DW2="${DW#* }";; *) DW2=none;; esac
+ if [ "$DW2" != "none" ] && [ -n "$DW2" ]; then
+   echo "  -- dual WAN --"
+-  echo "  wans_mode=$(nvram get wans_mode 2>/dev/null) wan_primary=$(nvram get wan_primary 2>/dev/null) wans_standby=$(nvram get wans_standby 2>/dev/null)"
++  echo "  wans_mode=$(nvram get wans_mode 2>/dev/null) wan_primary=$(nvram get wan_primary 2>/dev/null) wan0_primary=$(nvram get wan0_primary 2>/dev/null) wan1_primary=$(nvram get wan1_primary 2>/dev/null) wans_standby=$(nvram get wans_standby 2>/dev/null)"
+   echo "  wandog: enable=$(nvram get wandog_enable 2>/dev/null) interval=$(nvram get wandog_interval 2>/dev/null) maxfail=$(nvram get wandog_maxfail 2>/dev/null) fb_count=$(nvram get wandog_fb_count 2>/dev/null) target=$([ -n "$(nvram get wandog_target 2>/dev/null)" ] && echo SET || echo EMPTY)  dns_probe: enable=$(nvram get dns_probe_enable 2>/dev/null) host=$([ -n "$(nvram get dns_probe_host 2>/dev/null)" ] && echo SET || echo EMPTY)"
+   for u in 0 1; do
+     UIP="$(nvram get wan${u}_ipaddr 2>/dev/null)"
+@@ -1768,6 +1779,7 @@ UPNOW="$(cut -d. -f1 /proc/uptime)"; STUCK=0; DST=0; ZOMB=0
+ # v1.3.48 (Q-B-8): ONE walk of /proc, the stat line read by the shell itself (it forked cat ~300 times, twice);
+ # the CPU totals for the top-5 list below are collected on the same pass
+ : > "$CPUF"
++DSTF="$CPUF.dst"; : > "$DSTF"	# v1.3.63: D-state candidates, re-sampled after the walk
+ for PD in /proc/[0-9]*; do
+   PID="${PD#/proc/}"; [ -r "$PD/stat" ] || continue
+   { read -r LINE < "$PD/stat"; } 2>/dev/null || continue
+@@ -1781,7 +1793,7 @@ for PD in /proc/[0-9]*; do
+   echo "$(( (${12} + ${13}) / 100 )) $CMD $PID" >> "$CPUF"
+   AGE=$((UPNOW - STT / 100))
+   case "$STATE" in
+-    D) DST=$((DST+1)); echo "  D-state   pid=$PID $CMD age=${AGE}s wchan=$(cat $PD/wchan 2>/dev/null)";;
++    D) echo "$PID $AGE $CMD" >> "$DSTF";;	# v1.3.63: a candidate - it counts only if D in every re-sample below
+     Z) ZOMB=$((ZOMB+1));;
+   esac
+   case "$CMD" in
+@@ -1789,9 +1801,36 @@ for PD in /proc/[0-9]*; do
+       if [ "$AGE" -gt 60 ]; then STUCK=$((STUCK+1)); echo "  STUCK     pid=$PID $CMD age=${AGE}s state=$STATE wchan=$(cat $PD/wchan 2>/dev/null) parent=$(cat /proc/$2/comm 2>/dev/null)"; fi;;
+   esac
+ done
+-echo "  stuck readers >60s: $STUCK   D-state: $DST   zombies: $ZOMB"
++# v1.3.63 (field report RT-BE88U 2026-12-08, REAPER-DIAG-DSTATE): one read of /proc/<pid>/stat is a snapshot. A
++# kernel thread napping in msleep() is in D for that instant - Broadcom's 1 Hz PHY link poll sleeps ~10-20 ms per
++# linked SerDes port in merlin_chk_lane_link_status() - and the age printed beside it was the PROCESS's age (time since
++# it started), so a 14 h old kworker read as "D for 14 h". Each candidate is read again 10 times over ~2 s (8 at most):
++# D in every sample = stuck (the WARN, with its wait point and the top of its kernel stack); fewer = a short
++# uninterruptible sleep, listed but not a finding. RDIAG_PROC is for the host test only.
++_dp="${RDIAG_PROC:-/proc}"; DSTB=0; _dn=0
++while read -r P A C; do
++  [ -n "$P" ] || continue
++  _dn=$((_dn+1)); [ "$_dn" -gt 8 ] && { echo "  (further D-state candidates not re-sampled)"; break; }
++  _ds=0; _di=0
++  while [ "$_di" -lt 10 ]; do
++    _st=""; { read -r _l < "$_dp/$P/stat"; } 2>/dev/null && { _r="${_l##*) }"; _st="${_r%% *}"; }
++    [ "$_st" = D ] && _ds=$((_ds+1))
++    _di=$((_di+1)); usleep 200000 2>/dev/null || sleep 1
++  done
++  _wc="$(cat "$_dp/$P/wchan" 2>/dev/null)"
++  if [ "$_ds" -eq 10 ]; then
++    DST=$((DST+1))
++    echo "  D-state   pid=$P $C in D 10/10 samples over 2 s  process age=${A}s  wchan=$_wc"
++    sed -n '1,6s/^\[<[^>]*>\] /    stack: /p' "$_dp/$P/stack" 2>/dev/null
++  else
++    DSTB=$((DSTB+1))
++    echo "  D-brief   pid=$P $C in D $_ds/10 samples (process age=${A}s, wchan=$_wc) - a short uninterruptible sleep, normal"
++  fi
++done < "$DSTF"
++rm -f "$DSTF"
++echo "  stuck readers >60s: $STUCK   D-state (D in every sample): $DST   brief D: $DSTB   zombies: $ZOMB"
+ [ "$STUCK" -gt 0 ] && finding WARN "$STUCK stuck nvram/netfilter reader process(es) older than 60 s - see 12b (libnvram netlink hang signature)"
+-[ "$DST" -gt 0 ] && finding WARN "$DST process(es) in uninterruptible D-state - see 12b"
++[ "$DST" -gt 0 ] && finding WARN "$DST process(es) stuck in uninterruptible D-state (D in 10 of 10 samples over 2 s) - see 12b"
+ echo "  -- top 5 by accumulated CPU (utime+stime, seconds) --"
+ sort -rn "$CPUF" 2>/dev/null | head -5 | awk '{printf "  %6ss  %-20s pid=%s\n", $1, $2, $3}'
+ echo "  -- memory --"; grep -E '^(MemFree|MemAvailable|Slab|Committed_AS|SwapTotal|SwapFree)' /proc/meminfo 2>/dev/null | sed 's/^/  /'
+@@ -1841,12 +1880,19 @@ _rvl=$(sed -n 's/.*"seal":"\([a-z]*\)".*/\1/p' /tmp/reaper/review.json 2>/dev/nu
+ [ -n "$_rvl" ] || { [ -n "$(nvram get rwatch_review_seal 2>/dev/null)" ] && _rvl="set, no report yet" || _rvl="not set, no report yet"; }
+ echo "  security review   : rwatch_review=${_rv:-unset}  baseline=$_rvb  seal=$_rvl  report: $_rvr"
+ case "$_rvu$_rvn" in *[!0-9]*) _rvu=0; _rvn=0;; esac
+-[ "$_rv" = 1 ] && [ "$_rvb" = none ] && finding INFO "the security review is switched on but no baseline has been accepted - nothing is reported until Accept on the Firewall page, Status tab (see 12)"
+-case "$_rvl" in changed|removed) [ "$_rv" = 1 ] && finding WARN "security review: the accepted baseline or the watch rules were changed, or the baseline deleted, outside the Firewall page (state $_rvl) - the Firewall page, Status tab, lists every item as unreviewed (see 12)";;
+-  unsealed) [ "$_rv" = 1 ] && finding INFO "security review: the baseline has no seal yet - one Accept on the Firewall page, Status tab, seals it (expected once after the update to v3.8.4)";; esac
++[ "$_rv" = 1 ] && [ "$_rvb" = none ] && finding INFO "the security review is switched on but no baseline has been accepted - nothing is reported until Accept on the Firewall page, Alerts tab (see 12)"
++case "$_rvl" in changed|removed) [ "$_rv" = 1 ] && finding WARN "security review: the accepted baseline or the watch rules were changed, or the baseline deleted, outside the Firewall page (state $_rvl) - the Firewall page, Alerts tab, lists every item as unreviewed (see 12)";;
++  unsealed) [ "$_rv" = 1 ] && finding INFO "security review: the baseline has no seal yet - one Accept on the Firewall page, Alerts tab, seals it (expected once after the update to v3.8.4)";; esac
+ case "$_rvl" in changed|removed|unsealed) _rvu=0;; esac
+-[ "$_rv" = 1 ] && [ "${_rvu:-0}" -gt 0 ] && finding WARN "security review: ${_rvu} unreviewed change(s) to /jffs scripts, configs, SSH keys, add-ons, cron or the exposure settings since the accepted baseline - the Firewall page, Status tab, lists them (see 12)"
+-[ "$_rv" = 1 ] && [ "${_rvn:-0}" -gt 0 ] && finding WARN "security review: ${_rvn} failed-login burst(s) - 10 or more failed SSH or web logins from one source inside a 5 min check; the sources are on the Firewall page, Status tab (counts only here)"
++[ "$_rv" = 1 ] && [ "${_rvu:-0}" -gt 0 ] && finding WARN "security review: ${_rvu} unreviewed change(s) to /jffs scripts, configs, SSH keys, add-ons, cron or the exposure settings since the accepted baseline - the Firewall page, Alerts tab, lists them (see 12)"
++[ "$_rv" = 1 ] && [ "${_rvn:-0}" -gt 0 ] && finding WARN "security review: ${_rvn} failed-login burst(s) - 10 or more failed SSH or web logins from one source inside a 5 min check; the sources are on the Firewall page, Alerts tab (counts only here)"
++# v1.3.63 (v4.0.1, REAPER-ALERTS): Alerts (Firewall > Alerts) - the switch, which destinations are on, what waits and
++# the last result per destination. Never WHERE alerts go: that file holds topics, tokens and addresses.
++_alq=0; [ -d /tmp/reaper/notify/q ] && _alq=$(ls /tmp/reaper/notify/q 2>/dev/null | wc -l | tr -d ' ')
++_als=$(awk -F'\t' '{ printf "%s%s:%s", (NR > 1 ? " " : ""), $1, ($3 > 0 ? "error(" $4 ")" : ($2 > 0 ? "ok" : "never")) }' /tmp/reaper/notify/status 2>/dev/null)
++_alc=$(cru l 2>/dev/null | grep -c '#rnotify#')
++echo "  alerts            : rnotify_enable=$(nvram get rnotify_enable 2>/dev/null)  channels=$(nvram get rnotify_ch 2>/dev/null)  detail=$(nvram get rnotify_detail 2>/dev/null)  cron=$_alc  destinations=$([ -s /jffs/reaper/notify/dest ] && echo saved || echo none)  waiting=$_alq  last: ${_als:-none}"
++[ "$(nvram get rnotify_enable 2>/dev/null)" = 1 ] && [ "$_alc" = 0 ] && finding WARN "alerts are switched on but their minute job is not installed, so nothing is sent - press Save on the Firewall page, Alerts tab (see 12c)"
+ echo "  warden            : rwarden_enable=$(nvram get rwarden_enable 2>/dev/null)  cron=$(cru l 2>/dev/null | grep -cE '#rwarden')  chain=$(iptables -nL REAPER_WARDEN >/dev/null 2>&1 && echo present || echo absent)  chain6=$(ip6tables -nL REAPER_WARDEN >/dev/null 2>&1 && echo present || echo absent)"
+ echo "  rules engine      : reaper_fw_enable=$(nvram get reaper_fw_enable 2>/dev/null) active=$(nvram get reaper_fw_active 2>/dev/null) armed=$(nvram get reaper_fw_armed 2>/dev/null)"
+ echo "  policy routing    : reaper_pbr_enable=$(nvram get reaper_pbr_enable 2>/dev/null) active=$(nvram get reaper_pbr_active 2>/dev/null)"
+@@ -2394,6 +2440,44 @@ if have openssl && [ -r /etc/cert.pem ]; then
+ fi
+ # REAPER-DIAG-14H-END
+ 
++sec "14i. POST-QUANTUM READINESS (what is built in and what is switched on - no keys, no names, no addresses)"
++# 2026-12-06 (REAPER-PQ-DIAG, owner). Which of the router's own encrypted services can use a post-quantum key exchange,
++# and which do. States and counts only: no key, no peer name, no address. Every command here ends by itself; the one
++# live TLS handshake (to the router's own web interface on 127.0.0.1) is started in the background and stopped after
++# 5 s whatever it does - the web server may be the very process that is running this report.
++_pqk=0; have openssl && openssl list -kem-algorithms 2>/dev/null | grep -q 'X25519MLKEM768' && _pqk=1
++echo "  tls library       : $(openssl version 2>/dev/null | cut -d' ' -f1-2)  post-quantum hybrid X25519MLKEM768 built in=$_pqk"
++_pqb=0; grep -q 'X25519MLKEM768:X25519' /usr/lib/libmssl.so 2>/dev/null && _pqb=1
++_pqp="$(nvram get https_lanport 2>/dev/null)"; case "$_pqp" in ''|*[!0-9]*) _pqp=8443;; esac
++_pqg="not measured"
++if [ "$_pqk" = 1 ] && [ "$(nvram get http_enable 2>/dev/null)" != 0 ]; then
++  _pqf="$SCR/.rdiag_pq.$$"
++  openssl s_client -connect 127.0.0.1:$_pqp -groups X25519MLKEM768:X25519:P-256 </dev/null >"$_pqf" 2>/dev/null &
++  _pqi=$!; _pqn=0
++  while [ "$_pqn" -lt 5 ] && kill -0 "$_pqi" 2>/dev/null; do sleep 1; _pqn=$((_pqn+1)); done
++  kill "$_pqi" 2>/dev/null
++  _pql="$(grep -i -E 'Negotiated TLS1.3 group|Temp Key' "$_pqf" 2>/dev/null | head -n 1)"
++  rm -f "$_pqf"
++  case "$_pql" in
++    *group:*) _pqg="${_pql##*: }";;
++    *Key:*) _pqg="${_pql#*: }"; _pqg="${_pqg%%,*}"; [ "$_pqg" = ECDH ] && { _pqg="${_pql#*, }"; _pqg="${_pqg%%,*}"; };;
++    *) _pqg="no answer in 5 s (the web server was busy, or HTTPS is not on port $_pqp)";;
++  esac
++fi
++echo "  web interface     : offers the hybrid=$_pqb (built into its TLS layer)  live handshake with a post-quantum client: $_pqg"
++case "$_pqg" in X25519MLKEM768|"not measured"|"no answer"*) ;; *) [ "$_pqk" = 1 ] && finding INFO "the web interface answered a post-quantum-capable client with the classic key exchange $_pqg (see 14i)";; esac
++_pqs=0; grep -q 'mlkem768x25519-sha256' /usr/bin/dropbearmulti 2>/dev/null && _pqs=1
++echo "  ssh               : sshd_enable=$(nvram get sshd_enable 2>/dev/null)  post-quantum key exchange built in=$_pqs (mlkem768x25519; the client chooses)"
++_pqo=0; for _f in /etc/openvpn/server*/config.ovpn /etc/openvpn/client*/config.ovpn; do [ -f "$_f" ] && grep -q -E '^(tls-groups|ecdh-curve|tls-version-max)' "$_f" 2>/dev/null && _pqo=$((_pqo+1)); done
++echo "  openvpn           : configurations that restrict the key exchange or the TLS version: $_pqo (0 = the library's list, hybrid first, with a peer on OpenSSL 3.5 or newer)"
++_pqw="$(wg show all preshared-keys 2>/dev/null | awk '{ t++; if ($NF != "(none)") p++ } END { printf "%d of %d", p+0, t+0 }')"
++echo "  wireguard         : peers with a pre-shared key: ${_pqw:-0 of 0} (server and client tunnels that are up)  server switch wgs1_psk=$(nvram get wgs1_psk 2>/dev/null)"
++echo "                      (WireGuard has no post-quantum key exchange; the pre-shared key is what resists a later decryption)"
++echo "  ipsec (IKEv2)     : ipsec_server_enable=$(nvram get ipsec_server_enable 2>/dev/null)  ML-KEM option ipsec_pqc=$(nvram get ipsec_pqc 2>/dev/null)  proposals carrying it in /etc/ipsec.conf: $(grep -c 'ke1_mlkem' /etc/ipsec.conf 2>/dev/null || echo 0)"
++echo "  encrypted dns     : the router's DoT / DoH server and its DoT upstream client follow the library (no restriction written)"
++[ -f /usr/lib/libssl.so.1.1 ] && echo "  closed programs   : AiMesh control traffic and the other closed vendor programs use the older TLS library - classic key exchange only"
++# REAPER-PQ-DIAG-END
++
+ sec "15. DATAPLANE ACCELERATOR (one-shot reads)"
+ # ONE-SHOT, on operator demand only. rwatch's equivalent check is opt-in
+ # (rwatch_gdx=1) and default OFF because a PERIODIC kernel-facing /proc reader
+diff --git a/release/src/router/www/Reaper_Diag.asp b/release/src/router/www/Reaper_Diag.asp
+index c0311d175dd..0d4e2016659 100644
+--- a/release/src/router/www/Reaper_Diag.asp
++++ b/release/src/router/www/Reaper_Diag.asp
+@@ -70,7 +70,7 @@ pre.sample .g{color:var(--jade)} pre.sample .r{color:var(--cb-alert-pale,#e0837d
+ 
+ <div class="pagehead">
+   <h1><#RDIAG_00#> <a href="https://github.com/TheUnboundDeveloper/AM-Reaper/blob/Uni-Main/docs/REAPER-GUIDE.md#413-diagnostics" target="_blank" rel="noopener noreferrer" title="<#RABT_43#>" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:8px;border-radius:50%;border:1px solid #4a4a4e;color:#8d897f;font:700 13px Arial,sans-serif;text-decoration:none;vertical-align:middle">?</a></h1>
+-  <span class="ver"><#RDIAG_01#> &middot; REAPER-DIAG v1.3.62</span>
++  <span class="ver"><#RDIAG_01#> &middot; REAPER-DIAG v1.3.63</span>
+ </div>
+ <p class="lede"><#RDIAG_02#></p>
+ 
+-- 
+2.25.1
+

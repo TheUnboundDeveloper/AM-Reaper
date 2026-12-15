@@ -1,8 +1,8 @@
 # Reaper — the owner's guide
 
-> **Doc status:** current as of **v4.0.0** · 2026-12-05 <!--@stamp-->
+> **Doc status:** current as of **v4.1.0** · 2026-12-14 <!--@stamp-->
 
-**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v4.0.0 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
+**Applies to:** Reaper firmware for the ASUS RT-BE96U (primary model) and the sibling RT-BE86U, RT-BE88U, GT-BE98, GT-BE98 Pro, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro, in two lines with the same Reaper version: `3006.102.10_Reaper_v<X>` (RT-BE96U, RT-BE86U, RT-BE88U, GT-BE98 Pro) and `3006.102.8_Reaper_v<X>` (GT-BE98, GT-BE19000, BQ16, BQ16 Pro; see 2.1). This guide describes the feature set as of the v4.1.0 <!--@treever--> source tree. The newest *published* release may be behind that; where a feature is newer than the image you are running, the page simply will not be there yet. See [`CHANGELOG.md`](CHANGELOG.md) for what each version added and [`BACKLOG.md`](BACKLOG.md) for what is still pending confirmation.
 
 Reaper is based on **Asuswrt-Merlin by Eric "Merlin" Sauvageau**. Every line of Reaper is a patch on top of that work; the base firmware, most of its features, and most of what is good about the result are his. Reaper is an independent fork. Neither ASUS nor the Asuswrt-Merlin project has reviewed, approved or endorsed it, and neither should be contacted about it (see [Where to report issues](#214-where-to-report-issues)).
 
@@ -39,6 +39,7 @@ This guide is written for someone who will install and run the firmware: technic
      - 4.1.1 [Status](#411-status)
      - 4.1.1a [Rule Status](#411a-rule-status)
      - 4.1.1b [Security Review](#411b-security-review)
+     - 4.1.1c [Alerts](#411c-alerts)
      - 4.1.2 [General](#412-general)
      - 4.1.3 [Rules](#413-rules)
      - 4.1.4 [Objects](#414-objects)
@@ -181,12 +182,13 @@ This guide is written for someone who will install and run the firmware: technic
      - 4.27.4 [System > Time and NTP](#4274-system--time-and-ntp)
      - 4.27.5 [System > Hardware](#4275-system--hardware)
      - 4.27.6 [System > Maintenance](#4276-system--maintenance)
-     - 4.27.7 [System > Accessibility](#4277-system--accessibility)
-     - 4.27.8 [Backup & Restore](#4278-backup--restore)
-     - 4.27.9 [SNMP](#4279-snmp)
-     - 4.27.10 [Tweaks: the other settings](#42710-tweaks-the-other-settings)
-     - 4.27.11 [System Information](#42711-system-information)
-     - 4.27.12 [The security banner](#42712-the-security-banner)
+     - 4.27.7 [System > Aura RGB](#4277-system--aura-rgb)
+     - 4.27.8 [System > Accessibility](#4278-system--accessibility)
+     - 4.27.9 [Backup & Restore](#4279-backup--restore)
+     - 4.27.10 [SNMP](#42710-snmp)
+     - 4.27.11 [Tweaks: the other settings](#42711-tweaks-the-other-settings)
+     - 4.27.12 [System Information](#42712-system-information)
+     - 4.27.13 [The security banner](#42713-the-security-banner)
    - 4.28 [USB Application](#428-usb-application)
      - 4.28.1 [The USB Application page](#4281-the-usb-application-page)
      - 4.28.2 [Accounts and folder rights (Samba and FTP)](#4282-accounts-and-folder-rights-samba-and-ftp)
@@ -245,7 +247,7 @@ Reaper is distributed as a patch series applied to the public Asuswrt-Merlin sou
 - **The USB application network installer** (v3.3.7): it installed plain-HTTP packages as root. The USB Application page, the mount chain and the disk check stay.
 - **Phone-home.** The ASUS AWS-IoT cloud connector and account binding, the AAE/AiHome cloud tunnel, AiCloud/WebDAV, the AiDisk cloud-share wizard, the stock privacy-policy check, the stock "Security Update" (Trend Micro signature) panel, and every browser-side callback to ASUS servers — device and app icons, the FAQ index, DNS-provider and ISP lists, the Open NAT game database, timezone tables and so on. The build now fails if an ASUS CDN reference reaches the shipped web root, so this cannot silently creep back. Nothing in the web interface contacts ASUS any more; the only outbound checks the firmware makes on its own are the opt-in firmware check, which goes to the Reaper GitHub release channel, and — with the LAN name resolution check switched on (4.14a, off at factory) — one DNS query a minute for a random name under the domain you set there, or the stock network-monitoring name, which that domain's DNS servers see.
 - **Adaptive QoS / Trend Micro DPI.** AiProtection, DPI-based Adaptive QoS and the web-history feature are gone with the engine that powered them. Reaper's own hardware QoS and Traffic Analyzer take their place.
-- **Alexa / Google Assistant** integration, the Download Master advert, the stock Network Map page (its device list and per-device detail now live on the dashboard and the Devices page), the Open NAT menu entry (it was port forwarding, which is still there), and the legacy SNMPv1/v2c protocols (SNMPv3 only; SHA with AES is the default and the choice to keep, MD5, DES and no privacy remain selectable for old managers, 4.27.9).
+- **Alexa / Google Assistant** integration, the Download Master advert, the stock Network Map page (its device list and per-device detail now live on the dashboard and the Devices page), the Open NAT menu entry (it was port forwarding, which is still there), and the legacy SNMPv1/v2c protocols (SNMPv3 only; SHA with AES is the default and the choice to keep, MD5, DES and no privacy remain selectable for old managers, 4.27.10).
 - **Instant Guard and the VPN Fusion app.** Both needed the ASUS account and phone app that the phone-home removal took out, so they could never pair. Their old addresses open the VPN Server and VPN Client pages, where every server and client type they offered is configured instead.
 - **Unused stock request addresses and page hooks (v3.8.4).** 51 request addresses and 36 page hooks that no
   shipped page and no part of the firmware calls are gone. Among them: the stock /jffs archive download and restore
@@ -266,6 +268,12 @@ Reaper is distributed as a patch series applied to the public Asuswrt-Merlin sou
   switched the USB shares and started USB application installs, the stock ROG first-QoS address
   `rog_first_qos.cgi`, and the rows of the stock offline, manifest and network-map files. A request for
   `update.cgi` or `rog_first_qos.cgi` also writes the system-log line described above.
+- **Thirteen more stock addresses (v4.1.0)** that exported or restored the router's settings, or changed something,
+  on a signed-in session alone, and that no Reaper page uses: `*.CFG`, `save_all_profile.cgi`,
+  `backup_cfg_cntrl.cgi`, `upload_cfg_cntrl.cgi`, `upload_config_sync.cgi`, `upload_blacklist_config.cgi`,
+  `start_config_sync.cgi`, `uploadIconFile.tar`, `modemlog.txt`, `change_lang.cgi`, `change_location.cgi`,
+  `get_ipsec_profile.cgi`, `clean_offline_clientlist.cgi`. Saving and restoring settings is the Backup page's job
+  (2.5); the stock setup wizard's settings upload stays for a router that is not set up yet (9.3).
 - **No packet-capture page is bundled.** If you want `tcpdump`, install it through Entware on a USB stick.
 
 ### 1.3 What it adds
@@ -415,6 +423,8 @@ For the record, the sealed container is plain enough to open without a router: a
 
 **On the way in.** Every export, import and refused request is logged with the client's address. A restore refuses a `/jffs` archive in which a later entry would be written **through** a symlink the archive itself planted (the one way a crafted archive could reach outside `/jffs`); links that nothing is written through restore as before, so addon setups are unaffected.
 
+**Only these two ways out and in (v4.1.0).** The addresses the stock web interface kept for saving and restoring settings are gone: the stock `.CFG` download (`*.CFG`), the stock settings upload and settings sync (`upload_config_sync.cgi`, `start_config_sync.cgi`, `upload_cfg_cntrl.cgi`, `backup_cfg_cntrl.cgi`, `save_all_profile.cgi`), along with six other leftover addresses that changed something or gave something away on a signed-in session alone. No Reaper page used them. A script or bookmark that fetched `Settings_<model>.CFG` gets nothing: use **Export settings** or **Download full backup**, which ask for the admin password. The stock setup wizard's settings upload (`upload.cgi`) still works, but only on a router that is not set up yet (factory-fresh, factory password).
+
 ### 2.6 A USB disk for the long-term store
 
 Live data — the traffic graphs, device presence, channel quality, the Flow Explorer's destination-name table — is kept in RAM and resets at reboot. If you want history over long spans, you choose a **durable location** on the Long-Term Storage page (System Log → Long-Term Storage): **RAM only**, **Internal (JFFS)**, or **USB storage**, per dataset. The datasets are device history and the action audit trail, Traffic Analyzer history, watchdog (`rwatch`) incident dumps, channel-quality history, a syslog mirror, Wallguard's block lists (USB only), Wallguard's and Dreadwatch's blocked lookups, and Encrypted DNS activity. Warden's cache and the Encrypted DNS blocked-address list are locked to JFFS regardless. Connection-health history for analytics export lands in the same location.
@@ -450,10 +460,15 @@ Why you must press Keep: this is what stops a bad rule locking you out. The roll
 
 The **auto-revert timer** is set on the Firewall page (Rules tab): default **60 seconds**, clamped to **15–3600**. It can be lengthened but never switched off — a value of 0 is promoted. The same timer governs Policy Routing.
 
+**What the System Log records (v4.1.0).** On the Firewall page each Apply and each Keep writes one line naming the lists the change touches: `reaper-audit: firewall apply rules,forwards`, then `reaper-audit: firewall keep rules,forwards` (the lists are rules, objects, groups, services, zones, zone-policies, egress-defaults and forwards; `no-list-changed` when the draft matches the confirmed set). **Revert now**, the engine's on/off switch and a new timer value write `firewall revert`, `firewall engine on` / `off` and `firewall confirm-timer <seconds>`.
+
 Three consequences worth knowing:
 
 - **A change still awaiting confirmation at a reboot boots the last confirmed rules**, not the pending ones (v2.5.0 closed a hole where an unrelated save could have carried a pending rule across a reboot).
 - On the Firewall and Policy Routing pages, **Keep is what writes flash**; each page's confirmed lists are its snapshot on `/jffs`. A Policy Routing Keep also saves the address objects and groups it uses into the firewall's snapshot, because the two pages share them. If `/jffs` is too full to save, Keep leaves the rules live, keeps your edits as a draft and says so on the page; the previous confirmed rules are what a reboot brings back.
+- **No change goes live without its way back (v4.1.0).** If the router cannot write the confirm deadline that drives
+  the revert, the Firewall page's Apply is refused and Policy Routing rolls back to its confirmed rules, instead of
+  applying a change nothing would undo.
 - Test from a device that is **not** itself affected by the rule you are testing, so that the browser you are using is not the thing that gets cut off while you look for the Keep button.
 
 The Firewall page's other tabs (General, Network Services, URL Filter, Keyword Filter) are the long-standing Asuswrt controls and apply straight away with no countdown. The Firewall Status tab tells you what is actually live; what you configured and what is live can differ while a restart is in flight or if a ruleset failed to build.
@@ -474,8 +489,9 @@ report the link differently is never warned by mistake.
 
 Merlin's user scripts (`firewall-start`, `nat-start`, `services-start` and the rest) and Entware add-ons all keep working. But be aware of how Reaper's own layers are built, so that a script does not fight them:
 
-- Since v2.6.2, every Reaper firewall layer registers into **one shared front chain per base chain** (`REAPER_HOOK_*`, at position 1 of INPUT/FORWARD/OUTPUT), in a **fixed order: Warden → guest isolation → Gatekeeper → rules engine** — every deny-only layer before the one that can accept. Guest isolation's one accept, the main-network devices you let a guest network reach (4.21.3), is hooked last, after the rules engine. A single script rebuilds that order after any layer applies, so it converges whichever service restarted.
-- Gatekeeper and Warden **self-heal**: Gatekeeper repairs a lost hook within about 30 seconds and re-applies when a bridge appears without one; Warden re-arms after any firewall restart; the `rwatch` watchdog re-applies Policy Routing mark rules if the live chain is short of what it meant to load.
+- Since v2.6.2, every Reaper firewall layer registers into **one shared front chain per base chain** (`REAPER_HOOK_*`, at position 1 of INPUT/FORWARD/OUTPUT), in a **fixed order: Warden → guest isolation → Gatekeeper → rules engine** — every deny-only layer before the one that can accept. Guest isolation's one accept, the main-network devices you let a guest network reach (4.21.3), is hooked last, after the rules engine. A single script rebuilds that order after any layer applies, so it converges whichever service restarted. Since v4.1.0 it loads the front chains in **one step** (one `iptables-restore` per family), so no layer is missing while another is re-applied; if that load is refused, the old rule-by-rule build runs and the log says `hook: iptables front chains were not loaded in one step - rule by rule`. Warden, the rules engine and the guest networks' redirects are also built beside their old chains and swapped in, not emptied first.
+- **The AiMesh exemption holds on the main LAN only (v4.1.0).** The main-network layers (rules engine, Gatekeeper, Policy Routing, the DoT / DoH block) leave a known AiMesh node's traffic alone only when it arrives on the main LAN bridge; on a guest network's bridge a node's address is judged like any other device (guest chains never exempt nodes).
+- Gatekeeper and Warden **self-heal**: Gatekeeper repairs a lost hook within about 30 seconds and re-applies when a bridge appears without one; Warden re-arms after any firewall restart; the `rwatch` watchdog re-applies Policy Routing mark rules if the live chain is short of what it meant to load. Since v4.1.0 `rwatch` also starts a Reaper daemon again when it is found stopped twice in a row while its feature is on: Gatekeeper's daemon (`gkd`), the firewall log (`rflogd`), the Connections names (`rdnsmapd`), the traffic daemon (`rtrafd`), the channel monitor (`rchqd`), the IPv6 names (`rv6names`) and AiMesh backhaul parking (`amaspark`). Each start is one log line (`<name> (<what it does>) was not running with its feature on - started again (n of 3 this hour)`); after three in an hour it is left alone until the hour is over (`... keeps stopping ...`). Gatekeeper's also raises the Watchdog failure alert (4.1.1c).
 - Since v3.1.2 `rwatch` also checks **chain integrity** every tick, which is what catches another script quietly disarming a layer. Two things: each of Warden's block chains must still *end* in the block itself with nothing inserted ahead of it that would let traffic through, and nothing that can let traffic past unchecked may sit in front of Reaper's chains in INPUT/FORWARD/OUTPUT. A chain found disarmed is reported as critical. **Since v3.1.3 the second check looks at *what* is in front rather than insisting on position 1**, because a narrow carve-out ahead of Reaper is sometimes deliberate and occasionally required — a DNS rule that has to beat Gatekeeper so restricted devices keep resolving, for instance. A rule that can only affect a narrowed class of traffic is tolerated and logged once — in INPUT and OUTPUT that means a port or a destination; in FORWARD, since v3.2.8, a destination only, because a port-only or interface-only accept there would pass every device to every host on that port past all three layers (a negated match narrows nothing). A chain you jump to is judged by its own accepts; its returns do not count, since a return simply resumes the base chain where Reaper's jump comes next. So is any **user chain** you list, one name per line, in **`/jffs/reaper/front_exempt`** — chain names only: built-in targets such as `ACCEPT`, `RETURN` or `DROP` are ignored there (and logged once), because listing `ACCEPT` would exempt every blanket accept. A rule that could wave anything through is still re-pinned and the displacement logged — but if the repair is undone twice, `rwatch` says so and stops re-pinning rather than trading places with whatever keeps inserting itself. Note the Gatekeeper and rules-engine chains are deliberately **not** checked the first way — they interleave allow and deny by design, so "ends in a block" is not a property they have.
 
 **What happens to a script that inserts at position 1.** An `ACCEPT` placed above Reaper's hook lets traffic past Warden, Gatekeeper and the rules engine entirely — the defect v2.6.2 fixed inside Reaper. Your rule is not removed. After the 5-minute boot grace, the next `rwatch` tick (every 5 minutes) moves Reaper's hook back above it, logs `FAILURE detected: front-chain-drift` with an incident dump in `/jffs/rwatch`, and names the rule (`rule(s) ahead of the Reaper hook ...`); it repeats at most twice, 600 s apart, then stops and says so. Your script runs again on the next firewall rebuild, so the pattern repeats every boot: drift logged about 8 minutes after each start. VPN helpers (Tailscale, WireGuard, OpenVPN) commonly do this with an interface rule such as `iptables -I FORWARD 1 -i tailscale0 -j ACCEPT`.
@@ -556,6 +572,7 @@ v1.3.62** covers the features of v3.4.9 - v3.8.3:
 | 14c Layer order | guest isolation in the front-chain order; the AiMesh exemption set against the registered nodes |
 | 14d Policy Routing | the fetched lists (ASN / country): how many are in use, each saved list's source, size and last check, the daily update job; no list name and no address |
 | 14h Bastion | the four Bastion switches; Wallguard's table, which DNS instances map it, each subscribed list's state and last good download, the last build, your rules counted, pauses and counters; Encrypted DNS listeners by protocol, queries, refusals, devices by protocol, the option 162 offer, how many devices DNS Director leaves out of it, and the block chain; how many devices skip Dreadwatch and how many listed lookups were let through (counts only); Let's Encrypt via DNS state and the web certificate's issuer and expiry |
+| 14i Post-quantum readiness | the TLS library and whether it has the hybrid X25519MLKEM768; what the web interface offers and what a live handshake to it negotiated (stopped after 5 s); whether SSH has the post-quantum exchange; OpenVPN configurations that restrict the key exchange; WireGuard peers with a pre-shared key (a count); the IPsec ML-KEM switch and the proposals carrying it; that the closed vendor programs stay on classic exchanges. No key, name or address |
 
 Each new section adds FINDINGS for the states that need action: a Guest Portal without its isolation rules or without
 chilli, chosen devices with no live rule, a guest DNS redirect that is written but not hooked, a Wallguard list that
@@ -623,8 +640,8 @@ Do not enable remote (WAN) web administration or WAN SSH. The real-world attacks
 **Dashboard cards**
 
 - **Internet** — WAN state (it updates itself during boot without a refresh), your real WAN IPv6 address (never a `fe80::` link-local; the IPv6 half is re-read on every poll since v3.3.7), gateway and DNS, and an **internet on/off switch**. The switch is persistent across a reboot and asks before turning the internet off; the router's web interface stays reachable over the LAN. With the **LAN name resolution check** on (4.14a, v3.4.0), the Internet dot and word turn **amber** while LAN devices cannot resolve names even though the WAN is up, and the tooltip on the card and on the header's WAN pill names the state, how long it has lasted and the servers that did not answer. Since v3.4.0 that tooltip is on the header of every page, not only the dashboard; the pill shows the mode name in Access Point, repeater and bridge modes. **What Connected means (v3.7.7).** The header and the card say **Connected** only while the router has a WAN address *and* its own internet check (Network Monitoring, 4.19) passes on that line; with an address but a failing check they say **No internet** in red, matching the WAN LED. IPv6 counts as up only while the router has a working IPv6 default route, not merely an address. After an ISP outage the router asks for Native IPv6 again once, so IPv6 returns without a reboot.
-- **Clients** — the connected-device list grouped by band; **View List** opens the full Devices page.
-- **Security Posture** — sixteen rows: firewall (SPI), DDoS protection, remote/cloud access, admin login (HTTPS only / HTTP + HTTPS, LAN-only / WAN reachable), SSH access, JFFS partition and custom scripts, DNS rebind + DNSSEC, Wi-Fi encryption, MLO, WPS, UPnP, QoS engine, **Gatekeeper**, **Warden**, **Rule Status** (the cached result of 4.1.1a; it never starts a walk) and **Security Review** (2.9): amber *Disabled* or *No baseline*, green *Baseline* with the last check time, red *Review* with the number of changes and login notices waiting — the same report the amber bar reads. After a boot the row shows *Baseline* in amber until the first check, which can take up to 10 minutes. Every row is clickable and takes you to the page (and tab) that owns the setting. The Security Review row also reads *Review* (red) when the accepted baseline or the watch rules were changed, or the baseline deleted, outside the Firewall page, and an amber *Baseline* while the baseline has no seal yet (once after updating to v3.8.4); the bar above the dashboard is red in the first two cases (4.1.1b).
+- **Clients** — the connected-device list grouped by band; **View List** opens the full Devices page. With an AiMesh node the counts are the **whole mesh** (devices connected through a node are counted on the node's band, and the card says *Whole mesh*); a node itself is not counted as a device. The Wireless Log (System Log) shows each unit's radios separately, so its per-radio tables add up to the card only together with its node cards.
+- **Security Posture** — sixteen rows: firewall (SPI), DDoS protection, remote/cloud access, admin login (HTTPS only / HTTP + HTTPS, LAN-only / WAN reachable), SSH access, JFFS partition and custom scripts, DNS rebind + DNSSEC, Wi-Fi encryption (since v4.1.0 every network on the air - name, bands, mode and Protected Management Frames; the hidden internal network and the AiMesh onboarding network are left out, the weakest network is listed first - the line is cut to one row on the card, the whole list is in its hover text - and the weakest mode sets the tag), MLO, WPS, UPnP, QoS engine, **Gatekeeper**, **Warden**, **Rule Status** (the cached result of 4.1.1a; it never starts a walk) and **Security Review** (2.9): amber *Disabled* or *No baseline*, green *Baseline* with the last check time, red *Review* with the number of changes and login notices waiting — the same report the amber bar reads. After a boot the row shows *Baseline* in amber until the first check, which can take up to 10 minutes. Every row is clickable and takes you to the page (and tab) that owns the setting. The Security Review row also reads *Review* (red) when the accepted baseline or the watch rules were changed, or the baseline deleted, outside the Firewall page, and an amber *Baseline* while the baseline has no seal yet (once after updating to v3.8.4); the bar above the dashboard is red in the first two cases (4.1.1b).
 - **Radio tiles** for each band, showing the SSID in its real case, and **USB tiles** per physical port (a hub shows as connected with a device count). A disk selector appears on the Storage card once two or more disks are attached.
 - **System** — CPU load, memory, temperature, uptime, and the **firmware-update banner** at the top of the page when the check has found a release. A second crimson
   banner, **Wi-Fi needs a power cycle**, appears only while MLO is on and the last start was a restart without a
@@ -672,7 +689,7 @@ Every list has **Modify**: the record loads back into the add-row, Add becomes S
 
 **What to expect.** The master switch shows "Working…" and then the measured outcome — the engine sets a marker as its final act, only when its rules really went on, so a boot where the LAN was not ready yet reports as *inactive* rather than claiming success. Failures to load part of the ruleset are counted and reported; a partial load is distinguishable from "LAN not ready, will retry". Precedence within forwarded traffic is **explicit rule > Egress default > Zone policy**.
 
-The eleven tabs follow, in the order they appear in the interface.
+The tabs follow in the order they appear in the interface, with one exception: **Alerts**, the second tab, is described in 4.1.1c, after the Security Review card it holds (4.1.1b).
 
 #### 4.1.1 Status
 
@@ -709,16 +726,16 @@ Finally there is one row that is always **Not applicable** on purpose, named *Ou
 
 #### 4.1.1b Security Review
 
-**What it is.** A change detector for the places router malware and mistakes persist: `/jffs` scripts, configs, SSH keys and add-ons, the cron table, the settings that expose the router to the internet and Reaper's own protection switches. It is a card on **Firewall → Status**, an amber bar on the dashboard and a row of the dashboard's Security Posture card. It only reports; it never undoes anything.
+**What it is.** A change detector for the places router malware and mistakes persist: `/jffs` scripts, configs, SSH keys and add-ons, the cron table, the settings that expose the router to the internet and Reaper's own protection switches. It is a card on **Firewall → Alerts** (on the Status tab before v4.1.0), an amber bar on the dashboard and a row of the dashboard's Security Posture card. It only reports; it never undoes anything.
 
 **How to use it.**
 
-1. **Firewall → Status**, Security Review card: switch it on.
+1. **Firewall → Alerts**, Security Review card: switch it on.
 2. Look at what the router holds now (your scripts, keys and add-ons), then press **Accept current state as baseline**. Nothing is reported before a baseline exists.
 3. From then on, check the card when the dashboard shows the amber bar or the posture row reads *Review*. For each listed item decide: your own change → tick it and **Accept**; a file that legitimately changes all the time → tick it and choose **Existence only**, **Ignore** or **Ignore folder** (each writes a watch rule); something you did not do → investigate before accepting (start with the file's contents and the system log around its date).
 4. Add watch rules for add-ons you run (below) so their normal churn stops showing up.
 
-**Security review (2026-10-19).** Off by default; the switch is on the Firewall page's Status tab. Once on, every self-monitor tick inventories `/jffs/scripts`, `/jffs/configs` and `/jffs/.ssh/authorized_keys` (content hashes and modes), the other files in `/jffs/.ssh` (size, date and mode — a private key is never hashed), `/jffs/addons` (name, size and date), every cron entry that is not one of Reaper's own (a Reaper job counts as its own only with the exact command the firmware installs for it, in each of its forms), and the settings that expose the router to the internet (NAT, port forwards, DMZ, UPnP, remote web access, SSH, Telnet, custom scripts, the WAN DNS servers, remote syslog, the firewall master switch, cloud sync; since v3.8.4 also the admin user name, Access restriction and its list, the router's web ports, SSH password logins, WAN ping replies, the second WAN's NAT, UPnP and DNS switches, FTP, Samba and its share mode, SNMP, the PPTP, IPsec, WireGuard and OpenVPN servers, the LAN and IPv6 DNS servers, DNS-over-TLS and its servers, DNS Director and its rules, static routes, DDNS, the DoS, network-service, URL and keyword filters, the firmware update check, the beta channel and the signature override, WPS, the Encrypted DNS block and the ASUS Router app switch), together with Reaper's own protection switches (Warden and its feeds, country list and self-filter, Dreadwatch and its feeds, Gatekeeper and its default, Wallguard, the rules engine, policy routing, the Encrypted DNS server) — a protection turned off is listed like any other change. Since v3.8.4 the lists that let traffic through are watched as files too: Warden's Whitelist and custom feeds, and Dreadwatch's never-block names, its sources and the devices that skip it (`/jffs/rwarden`); a list that only blocks (Warden's Ban list) is not. When a firmware update widens what is watched, the newly watched settings — and, once, those list files — are adopted into your accepted baseline as they stand, with one log line naming them, rather than reported as changes; after that, an edited or a new list file is a change like any other. Nothing is reported until you press **Accept current state as baseline**; after that, anything added, changed or removed is listed on the card, announced once in the system log (`rwatch: security review: N change(s) …`) and shown as an amber bar on the dashboard until you accept the new state. It is advisory end to end: nothing is undone, no failure is declared and no incident dump is written, because the changes it sees are most often your own — a new script, a port forward, an add-on update. What it is for: persistence and exposure are how router malware survives a reboot, and a change you did not make is the signal. A baseline you accept is written to `/jffs/reaper/review/baseline`; the full backup carries it. The check waits for the 5-minute boot grace and skips a tick while a Firewall rules change is waiting for Keep. The report itself is not kept across a reboot, so after a boot the card says *no report yet* and the posture row shows **Baseline** in amber until the first check, which runs 5 minutes after boot (the grace) whatever the tick's alignment.
+**Security review (2026-10-19).** Off by default; the switch is on the Firewall page's Alerts tab. Once on, every self-monitor tick inventories `/jffs/scripts`, `/jffs/configs` and `/jffs/.ssh/authorized_keys` (content hashes and modes), the other files in `/jffs/.ssh` (size, date and mode — a private key is never hashed), `/jffs/addons` (name, size and date), every cron entry that is not one of Reaper's own (a Reaper job counts as its own only with the exact command the firmware installs for it, in each of its forms), and the settings that expose the router to the internet (NAT, port forwards, DMZ, UPnP, remote web access, SSH, Telnet, custom scripts, the WAN DNS servers, remote syslog, the firewall master switch, cloud sync; since v3.8.4 also the admin user name, Access restriction and its list, the router's web ports, SSH password logins, WAN ping replies, the second WAN's NAT, UPnP and DNS switches, FTP, Samba and its share mode, SNMP, the PPTP, IPsec, WireGuard and OpenVPN servers, the LAN and IPv6 DNS servers, DNS-over-TLS and its servers, DNS Director and its rules, static routes, DDNS, the DoS, network-service, URL and keyword filters, the firmware update check, the beta channel and the signature override, WPS, the Encrypted DNS block and the ASUS Router app switch; since v4.1.0 also each WireGuard server's own switch, Access Intranet and pre-shared-key switch, its peer table as one hashed item - name, address, allowed IPs and public key of every peer; a private or pre-shared key is never read into it - and Tor and its device list), together with Reaper's own protection switches (Warden and its feeds, country list and self-filter, Dreadwatch and its feeds, Gatekeeper and its default, Wallguard, the rules engine, policy routing, the Encrypted DNS server) — a protection turned off is listed like any other change. Since v3.8.4 the lists that let traffic through are watched as files too: Warden's Whitelist and custom feeds, and Dreadwatch's never-block names, its sources and the devices that skip it (`/jffs/rwarden`); a list that only blocks (Warden's Ban list) is not. When a firmware update widens what is watched, the newly watched settings — and, once, those list files — are adopted into your accepted baseline as they stand, with one log line naming them, rather than reported as changes; after that, an edited or a new list file is a change like any other. The entries the firmware itself adds once to a watched list (v4.1.0) are taken in without a review; since v4.1.0 only those exact entries are, so any other line that appears in the same file at the same time is listed for review. Nothing is reported until you press **Accept current state as baseline**; after that, anything added, changed or removed is listed on the card, announced once in the system log (`rwatch: security review: N change(s) …`) and shown as an amber bar on the dashboard until you accept the new state. It is advisory end to end: nothing is undone, no failure is declared and no incident dump is written, because the changes it sees are most often your own — a new script, a port forward, an add-on update. What it is for: persistence and exposure are how router malware survives a reboot, and a change you did not make is the signal. A baseline you accept is written to `/jffs/reaper/review/baseline`; the full backup carries it. The check waits for the 5-minute boot grace and skips a tick while a Firewall rules change is waiting for Keep. The report itself is not kept across a reboot, so after a boot the card says *no report yet* and the posture row shows **Baseline** in amber until the first check, which runs 5 minutes after boot (the grace) whatever the tick's alignment.
 
 **Watch rules (v3.4.8; a list since v3.5.0).** `/jffs` has expected churn — an add-on rewriting its stats file every hour — so the card keeps **Watch rules**, shown as a list under the report: each rule is a mode and a pattern. The **Add** form under the list takes a mode and a pattern; a new rule goes first, and the first matching rule wins. Each row has **Delete**; **Delete selected** and **Delete all rules** act on several at once, and **Edit as text** shows the raw rules, one per line, for pasting or bulk edits. With no rules, every item is watched in full. `hash` reports any change of content, `meta` a change of size, date or mode, `exist` only a file appearing or disappearing, `ignore` stops watching. A pattern is a full path with `*` and `?` wildcards (`/jffs/addons/diversion/*`), `cron:` and a cron-line pattern, or `nvram:` and a setting name. The first matching rule wins, and anything no rule matches keeps its default: `hash` for `/jffs/scripts`, `/jffs/configs` and `authorized_keys`, `meta` for the rest of `/jffs/.ssh` and for `/jffs/addons`. A private SSH key is never hashed, whatever a rule says. At most 100 rules; quotes, backslashes and backticks are refused. The rules live in `/jffs/reaper/review/rules`, so they survive firmware updates, and they travel with the settings export. They are part of the seal (below): edit them on this card. A rules file edited over SSH, or replaced by importing a settings file with different rules, shows the red row until you accept the current state again. An ignored path disappears from the report without being reported as removed. When a rule changes how an item is watched, its row turns grey with the status *rule changed*: that is not a change to the file, it is not counted as unreviewed, and **Accept** records the new mode.
 
@@ -737,6 +754,63 @@ While one of these rows is shown, nothing on the router is trusted to compare ag
 **What this does not stop.** Someone who already has root on the router (an SSH session, a custom script) can change the stored fingerprint as well as the files; the seal does not protect against that. Nor does it stop a signed-in admin session (yours, or one left open or taken over): that session can accept changes, as it can restore a full backup, flash firmware or import a settings file. What the seal does is make an edit of the baseline or of the rules by anything that only writes `/jffs` show up instead of passing unnoticed. A settings file, or a page that posts settings, cannot switch the review (or the self-monitor that runs it) off: that is refused and logged, and only this card's switch does it. Watch rules replaced by an import show the red row until you accept.
 
 The same card lists **failed-login bursts**: ten or more failed SSH or web-interface logins from one source inside one check (5 minutes) become a notice — source, count, time — plus one log line per source per hour (`rwatch: security review: N failed ssh logins from …`); **Accept** clears them. The self-monitor reads the system log from where it left off, so a rotated log loses nothing. It only reports: the IPv4 SSH brute-force lock-out is the stock one, and the web interface has its own lock (4.27.2): five wrong passwords refuse that address, and 20 failures on one side within 5 minutes lock that side.
+
+#### 4.1.1c Alerts
+
+**What it is.** The second tab of the Firewall page. It tells you about security and change events when you are not at the router: a short message through a free service you choose — **ntfy**, a **Telegram** bot, **email** (SMTP) or a **webhook** (Discord, Slack, Home Assistant, Gotify and similar). The router only opens outgoing TLS connections to that service; no port is opened and nothing listens. It is off until you switch it on. The tab also holds the **Security Review** card (4.1.1b).
+
+**How to use it.**
+
+1. **Firewall → Alerts**, *Where alerts go*: fill in one destination (table below) and switch it on.
+2. Switch **Send alerts** on and press **Save**.
+3. Press **Test** on the destination. A test message arrives within seconds; if it does not, the line beside the button says why. The router sends the test in the background: while a slow service is waited for (up to 30 seconds) the button stays busy and the other pages keep answering. One test at a time.
+4. Under *Events*, choose what you want to hear about. The security events are on when you start.
+
+| Destination | What you need | Steps |
+|---|---|---|
+| **ntfy** | The ntfy app (Android, iOS) or a browser. No account. | Press **Generate** for a topic and subscribe to that topic in the app (the tab shows the address while the topic is new), then Save. Server: `ntfy.sh` unless you run your own (https only). An access token is needed only for a protected topic. On `ntfy.sh` the topic is the only lock (anyone who knows it can read your alerts and post to it), so without an access token a topic you type yourself needs **at least 16 characters** (v4.1.0; **Generate** makes 32); the page says so under the box, and Save refuses a shorter one. A shorter topic saved earlier keeps sending, but the next Save asks for a longer one: press Generate, subscribe to the new topic in the app, Save. |
+| **Telegram** | A Telegram account. | In Telegram, write to `@BotFather`, create a bot and copy its token into *Bot token*; Save. Press **Find chat ID**: the line beside it shows a one-time code. Send that code to your bot, press **Find chat ID** again (*Chat found:* and the chat's name), then Save. Only the chat that sent the code is taken; a code is good for one pairing. |
+| **Email** | A mailbox that accepts a password over SMTP with TLS. | Server, port, security, user name, password, From and To address. Gmail: `smtp.gmail.com`, port 465, TLS and an **app password** (it needs 2-Step Verification on the Google account). Outlook.com and Hotmail accept only an OAuth sign-in and cannot be used. |
+| **Webhook** | An https address that a service gives you. | Paste the address and pick the format: *Generic JSON* (`title`, `message`, `priority`, `router`, `time`, `events`; fits Home Assistant and Gotify), *Discord* (`content`) or *Slack-compatible* (`text`). An Authorization header value is optional. The address may not hold `[ ] { }`. |
+
+Each destination has a **Minimum severity** and receives only events at that level or above, so one destination can take everything and another only what is urgent.
+
+**Events.**
+
+| Event | Severity | On at first | Comes from |
+|---|---|---|---|
+| Security Review finds changes | High | yes | the Security Review (4.1.1b), once per set of changes |
+| Security Review baseline or watch rules altered outside the router pages | Critical | yes | the seal check (4.1.1b) |
+| Web login locked after failed logins | High | yes | the web interface's own lock (4.27.2) |
+| Many failed logins from one address (web or SSH) | High | yes | the Security Review's failed-login notice; needs the Security Review on |
+| Administrator login from a new address | Normal | yes | a web login from a device or address that is not among the 16 seen last. A device on one of the router's networks counts once, whatever address it uses (its changing temporary IPv6 addresses included). An address from anywhere else counts as it is; an IPv6 one by its /64 network |
+| Firewall rules applied | Normal | yes | **Apply** on the Rules tab |
+| Firewall rules reverted | High | yes | **Revert**, or the confirm time running out |
+| Watchdog critical finding | Critical | yes | the self-monitor (2.9), once per change of the finding |
+| Any other Reaper setting changed | Low | no | every change the audit trail records (`reaper-audit:`) |
+| New device seen by Gatekeeper | Normal | no | Gatekeeper's watcher (4.2); needs Gatekeeper on. More than five new devices in one sweep are one alert with their number |
+| Internet connection lost or back | Normal | no | the WAN state; both messages leave when the connection is back, each with its own time |
+| Router restarted | Normal | no | the first start after a boot |
+| Watchdog failure or recovery | High, Normal | no | the self-monitor (2.9) |
+| Firmware update available | Low | no | the scheduled update check |
+
+A change to the alert settings themselves is always reported and has no switch. It goes first to the destinations **as they were before the change** (tried for up to an hour), then to the new ones, so that redirecting the alerts or switching them off does not pass unnoticed. A change made anywhere else than this tab (a settings import, a restored backup, a shell) is reported the same way: the switch, the destinations, the channels and the event list are compared at every run.
+
+**The most serious events** are Security Review finds changes, the seal check, Firewall rules reverted, Watchdog critical finding and a change of the alert settings. They have room of their own in the queue and in the hourly allowance (below), so no number of lesser events can hold them back.
+
+**What a message says.** By default: the router's name, what happened, when and how often — `12:13 Web login: failed logins caused a lockout (x3)`. No device name, address or setting. With **Detailed messages** on, a line is added that names the device, the address or the setting. Messages pass through the servers of the service you chose. A password, key or token is never part of a message. Message text is English.
+
+**How it sends.** Events are collected for up to a minute and sent as one message per destination; the same event several times is one line with a count. At most 20 messages an hour are composed, and 10 more only for a message that carries one of the most serious events; beyond that the events wait and go out together. Nothing is sent before the router's clock is set, because TLS needs it. A message that cannot be delivered is kept for its destination and tried again after 1, 2, 4 and 8 minutes, then every 15 minutes for 24 hours. A message the service refuses as wrong (HTTP 400, 413 or 422) is tried once more and then dropped with one `rnotify:` line, so the messages behind it are not held; Telegram's 400 is the exception, because it also means a wrong chat ID: fix the setting and the waiting alerts leave. Email works the same way by what the mail server answered: a message the server received and then refused for good (a 5xx answer after the message was sent) is tried once more and dropped; a refused sign-in, sender or recipient is a setting to correct, and the waiting alerts leave once it is fixed. The tab shows the last error (`curl <code>`, `HTTP <status>` or, for email, `SMTP <the server's code>`), and the system log has one `rnotify:` line when a message is first not delivered and one when it is dropped. Certificates are always verified.
+
+**Secrets.** The topic, the tokens, the mail password, the webhook address and the Authorization value are stored in a file only root can read (`/jffs/reaper/notify/dest`) and are never shown again: the box says *A value is saved*. Leave it empty to keep the value, or press **Clear**. A saved value belongs to the server it was saved for: when you change the ntfy server, the mail server or its port, or the webhook address, the tab asks you to enter the saved token, password or Authorization value again (*the server of ... was changed*), and the old value is not sent to the new server. They are part of the settings backup and of the full backup, like the other keys. The Security Review watches the alert switches and the destinations (as one item, `alert_dest`), so a change to them is listed on its card as well; accept it there once the alerts are set up. The first time you switch alerts on with the Security Review on, a note under **Save** says so, because an alert about that very change can arrive a few minutes later.
+
+**Messages on the tab.** Each destination has a result line beside its **Test** button. It shows the answer of Test or Find chat ID, and a Save refusal that is about that destination (*... is switched on but not filled in*, *the server of ... was changed*, the 16-character topic rule, a value the router does not store); the line beside **Save** then says *Not saved:* with the destination's name. A refusal about the whole tab is shown beside **Save**. These messages clear after 15 seconds; a Telegram pairing code stays for as long as it can be used (10 minutes). The *Last error* line beside a destination's name is not a message but the destination's state: it stays until a message gets through.
+
+**Removing a destination.** Press **Clear all** in its section: every box is emptied, its saved secrets are marked for removal (as **Clear** does), its choices and minimum severity go back to the first and the destination is switched off. Nothing is removed until you press **Save**; reloading the page instead keeps everything as it was. The removal is a change of the alert settings, so it is reported to the destinations as they were (above).
+
+**Limits.** No SMS and no paid service. An alert about the internet connection cannot leave while the connection is down. A free service may limit how many messages it accepts; the hourly cap keeps the router far below such limits. Events that are still waiting when the router restarts are lost (they are held in memory); the restart itself is an event you can switch on. Alerts are sent by the main router in router mode.
+
+**Example.** You are away and a message arrives: *Reaper-Home: Firewall: rules were applied (+1 more)*. You did not apply anything. The second line of the message is *Web login: an administrator logged in from a new address*, a minute earlier. You know to change the admin password and to look at the Rules tab as soon as you can reach the router.
 
 #### 4.1.2 General
 
@@ -778,6 +852,7 @@ Because an explicit rule beats an Egress default, which beats a Zone policy, you
 **Worth knowing.**
 
 - Rate limiting needs a kernel module that is not always present. If it is missing, rules that use a rate limit are **skipped** rather than silently applied without the limit, and a line saying so is written to the system log.
+- **A rate is per source address, at most 10000/sec, 600000/min or 1000000/hour.** That is what the firewall itself accepts; the rule form refuses a higher value. A rule saved by an earlier version with a higher rate is left out when the rules load, with a system-log line `rule N: invalid rate (or above the firewall's limit ...) - rule DROPPED`: edit the rule and save a rate within the limit.
 - **Direction decides what a rule can see.** An **Inbound** rule sees only traffic addressed to the router itself (DNS, DHCP, the admin page), so its destination is always one of the router's own addresses. To keep one network away from another, use **Forwarded**. An Inbound "home → kids: Drop" rule does not isolate anything; it can only match the router's kids-side address, which is how it ends up blocking the kids network's DNS and DHCP.
 - **Objects that overlap act as both.** If a `home` subnet object also covers the kids range (a `/16` where a `/24` was meant, say), every kids device is also "home" and matches rules written for home. Keep each network's object to exactly that network. A red Rule Status row whose rule column names one of your own rules is the usual first sign.
 - **An empty source or destination means "anything". A named object that currently resolves to nothing is not the same thing** — that rule is left out entirely rather than becoming a rule that matches everything. A domain object that has not resolved yet, or an emptied group, therefore fails to a missing rule, never to an unintended block.
@@ -1041,7 +1116,7 @@ the sign-in page on the admin port, which keeps its usual login lock (see the li
 
 **An evening visitor.** Set **Guest pass**, 8 hours. They get internet, never your LAN, and the pass expires without you having to remember.
 
-**A new device you did not expect.** It appears in **Pending approval** with its name, connection type, band, and a flag if it is using a private address. Leave it pending — pending is already blocked — until you know what it is.
+**A new device you did not expect.** It appears in **Pending approval** with its name, connection type, band, and a flag if it is using a private address. A device on an AiMesh node shows Wi-Fi and the band the node reports (since v4.1.0; it used to read Wired), and it stays Wi-Fi while its Wi-Fi dozes, because the router's Wi-Fi client tracker still lists it. Leave it pending — pending is already blocked — until you know what it is.
 
 **Back out entirely.** Set *New devices* to **Alert only**, or switch Gatekeeper off. The admin page is reachable in every state, so this is always possible from a LAN device.
 
@@ -1215,7 +1290,7 @@ What follows from the order:
 
 All selected feeds and custom feeds merge into **one de-duplicated set** (`rw_threat` / `rw_threat6`, up to 524,288 entries each), so overlap costs nothing. **FireHOL Level 1 already contains Spamhaus DROP, DShield and Feodo**; ticking them as well adds little, except Spamhaus's IPv6 list.
 
-**Every list is filtered before it is loaded.** Private, loopback, link-local, CGNAT (`100.64.0.0/10`), multicast and reserved ranges are removed from every feed and country list, IPv4 and IPv6. FireHOL Level 1 contains `10.0.0.0/8`, `192.168.0.0/16` and `127.0.0.0/8` on purpose (it is meant for a WAN interface); loaded unfiltered, it once took a whole network offline. A range is dropped when it overlaps one of those ranges, not only when it starts inside one, and nothing wider than a /8 (IPv4) or a /16 (IPv6) is taken. Threat feeds whose entries add up to more than a threat list can hold (over 1/16 of all IPv4 addresses) are not loaded: the last good list stays and the System Log says so. A careless or hostile list cannot block your own network, or cut it off from the Internet.
+**Every list is filtered before it is loaded.** Private, loopback, link-local, CGNAT (`100.64.0.0/10`), multicast and reserved ranges are removed from every feed and country list, IPv4 and IPv6. FireHOL Level 1 contains `10.0.0.0/8`, `192.168.0.0/16` and `127.0.0.0/8` on purpose (it is meant for a WAN interface); loaded unfiltered, it once took a whole network offline. A range is dropped when it overlaps one of those ranges, not only when it starts inside one. A threat feed gives nothing wider than a /8 (IPv4) or a /29 (IPv6, since v4.1.0; /16 before); a country list nothing wider than a /4 (IPv4) or a /16 (IPv6). From v3.8.9 to v4.1.0 country lists also stopped at /8, which left a large country's widest ranges out of its set (the United States list holds six of them); v4.1.0 takes them again. A country list whose entries add up to more than any country holds (over 2^31 IPv4 addresses, or over 2^53 IPv6 /64 networks) is not loaded: the System Log says `country list <cc> (IPv4): its entries add up to more than a country list can hold - NOT loaded`. Threat feeds whose entries add up to more than a threat list can hold (over 1/16 of all IPv4 addresses) are not loaded: the last good list stays and the System Log says so. A careless or hostile list cannot block your own network, or cut it off from the Internet.
 
 **Custom feeds.** Up to 8, each a **Name** (up to 24 characters: letters, digits, space, `.`, `_`, `-`), an **https** address of up to 200 characters with no quotes, spaces or `@`, and an optional IPv6 list address. The router pulls every IPv4 address or CIDR out of the file (any text format works) and loads them into the same set, so they appear in the same counters. Only add lists you trust: whatever they contain is dropped.
 
@@ -1399,6 +1474,7 @@ In C2IntelFeeds, entries marked as domain *fronting* name legitimate CDNs and se
 |---|---|
 | **Template** | *Your own list (a web address)*, *abuse.ch ThreatFox - API, needs your Auth-Key*, *abuse.ch URLhaus - API, needs your Auth-Key*. A template fills every field except the key. |
 | **Name** | Up to 40 characters, no quotes or `< > &`. |
+| **List type** | *Deny - block the names on this list* (the default; a new source always opens on it) or *Allow - never block the names on this list*. See **Allow sources** below. |
 | **Address (https://)** | Up to 400 characters, https only. |
 | **Answer format** | *A list (hosts, domains, `\|\|name^` or dnsmasq lines)*, or *JSON*. |
 | **JSON field that holds the names** | For JSON: letters, digits or `_`. A URL in that field is cut to its host; IP addresses are skipped. |
@@ -1414,6 +1490,15 @@ A plain list accepts hosts files (any IPv4 address before the name), plain names
 **Where keys are kept.** In `/jffs/rwarden/dnskeys`, readable by root only. The page never shows a key again: the row says *API · key saved*, and leaving the key box empty on **Modify** keeps the saved key. A key reaches the download tool in a root-only file, never on a command line. A source that sends its key in a header never follows a redirect (the log says to give its final address). Both backup files carry the sources and keys (2.5).
 
 Each source has its own row with a tick, figures and state; **Modify** edits it, **Delete** removes it with its download and key. A source that needs a key it does not have is not fetched; its row and the log say so. A source's own host is never blocked. Your sources fill the name limit after the built-in lists (4.3.2.6).
+
+**Allow sources.** A source whose **List type** is *Allow* is a downloaded never-block list. It is fetched, checked and kept like any other source (same formats, same key handling, the previous download kept when a new one fails), but its names are not blocked: every name on it, with its subdomains, is taken out of the threat list at the next update, exactly like a name typed under **Never block these names** (4.3.2.5), and for every device. Its row carries an **Allow list** mark and its Names column reads *N allowed*; an unticked Allow source allows nothing. At most the first 100,000 names of one Allow source are used (the log says when a list is longer).
+
+| Keep in mind | Why |
+|---|---|
+| An Allow source beats every threat list, Reaper's Basics included | It has the power of Never block. The list can change at every download, so add only a source you trust. |
+| **Modify** can switch a source between Deny and Allow | The change applies at **Save**, with the download that follows. A source whose type or address changed uses no earlier download until its next good one (v4.1.0): a copy fetched as a Deny list never allows, and a copy from another address is never used. A copy downloaded by v4.0.0 or older serves a Deny source only. |
+| A public suffix on an Allow source allows that name only | An entry such as `co.uk` or `github.io` (a name under which anyone can register their own) allows exactly that name, not every name under it (v4.1.0). Names you type under **Never block these names** are not narrowed. |
+| Firmware older than this version does not use an Allow source | It does not know the line and skips it; nothing on that list is blocked or allowed there. The older page does not show the source either. |
 
 ##### 4.3.2.5 Never block these names
 
@@ -1576,6 +1661,8 @@ Each built-in row shows the address its list is downloaded from, as a link under
 **Delete** removes a built-in list from the table; *Removed built-in lists:* brings it back with **Restore**. **Update lists now** downloads every subscribed list now; **Update** on a row downloads that list alone, which suits list servers that dislike repeated full downloads.
 
 **Your own sources.** **Add a source**: up to 8, with the same form, formats, API options, `$APIkey` rule and key handling as Dreadwatch (4.3.2.4), without the Template row. Keys are kept in `/jffs/wallguard/keys` (root only) and are never shown again. Wallguard's list compiler also accepts `*.name` (name and subdomains), `|name^` (that name only), `||name^$dnsrewrite=` to a sinkhole (`ad-block.dns.adguard.com`, `0.0.0.0`, `::`, `NXDOMAIN`, `REFUSED` — AdGuard DNS's *Popup Hosts* list is written that way; a rewrite to a real address is not a block and is left out), and `@@||name^` / `@@|name^` exception lines. **An exception line allows**: in any list, or in a source made only of such lines (an allowlist by address), it lets that name and its subdomains through for every device and every profile, like **Never block**. Dreadwatch ignores `@@` lines; its only exemption is its own Never block list. Hosts-file and plain-name lines block exactly that name; `||name^`, `*.name` and dnsmasq lines block the name and its subdomains. Regular-expression and cosmetic (`##`) lines are skipped and counted.
+
+**Allow sources.** The form's **List type** is *Deny - block the names on this list* (the default; a new source always opens on it) or *Allow - never block the names on this list*. With *Allow*, every line of the list allows, whatever its form: hosts-file, plain-name, `||name^` and dnsmasq lines all let the name and its subdomains through, for every device and every profile, like **Never block** (4.3.3.4). An Allow source beats every list, takes no tick box in a profile (it is not a block list a profile can choose) and its row carries an **Allow list** mark with *N allowed* under Names. The list can change at every download, so add only a source you trust; a failed download keeps the previous copy. **Modify** switches a source between Deny and Allow; **Save** applies it. Since v4.1.0 a source whose type or address changed uses no earlier download until its next good one (a copy fetched as a Deny list never allows; a copy downloaded by v4.1.0 or older serves a Deny source only), and an Allow entry or an `@@` exception line of a downloaded list that is a public suffix (`co.uk`, `github.io`: a name under which anyone can register their own) allows exactly that name, not every name under it. Your own never-block names are not narrowed. Firmware older than this version skips an Allow source (its names are neither blocked nor allowed there), and its page does not show the source; saving the Lists tab there removes it.
 
 ##### 4.3.3.4 My rules, and the names never blocked
 
@@ -2079,7 +2166,7 @@ The next source is asked only when the one before it gave no usable range. The r
 **What is kept out of a list.** A downloaded list decides where your traffic goes, so the router does not take it on trust:
 
 - Only entries of the form address/length are read; everything else in a reply is ignored.
-- Private, loopback, link-local, carrier-NAT, multicast and reserved ranges are dropped, and so is any wider range that contains one of them (`192.0.0.0/8` holds `192.168.0.0/16`) and anything wider than /8 (IPv4) or /16 (IPv6).
+- Private, loopback, link-local, carrier-NAT, multicast and reserved ranges are dropped, and so is any wider range that contains one of them (`192.0.0.0/8` holds `192.168.0.0/16`) and anything wider than /4 (IPv4; /8 before v4.1.0, which left a large country's widest ranges out) or /16 (IPv6). The sum rule below is what refuses a list that is too wide.
 - A reply that adds up to more than half of the internet (over 2,147,483,648 IPv4 addresses, or half of the IPv6 unicast space) is not used at all, since no network operator or country holds that much: the next source is asked, and the row says *covers too much of the internet, not used*. With the rule above, a wrong list cannot capture your LAN or the whole internet.
 - A list is replaced whole or not at all. One with more ranges than its set can hold (65,536 per family for an ASN list, 262,144 for a country), or more than a quarter of the free memory, is refused: the row says *too large, not loaded* or *not enough free memory, not loaded* and the previous list stays.
 - The new list is built beside the old one and swapped in, so a rule never matches an empty or half-loaded list during a refresh.
@@ -2159,6 +2246,7 @@ Selector **Source IP** (or **Object**), target **Block**. A hard stop that does 
 - **WireGuard costs hardware acceleration.** The traffic accelerator does not honour a routing rule whose exit is a WireGuard tunnel, so Policy Routing does what VPN Director does and tells the accelerator to leave the affected flows alone. A **source** rule bypasses only that address. A **destination-list or MAC** rule must bypass the **whole LAN** — LAN traffic loses hardware acceleration while such a rule exists. The note under the rules table says so whenever a WireGuard rule exists, and the log says so on every apply. Prefer a source rule over a destination-list rule where you can. Entries VPN Director or the WireGuard server placed are never removed.
 - **Why the bypass has to exist, and what it cannot do.** The accelerator decides a flow's path on its first packets; once a flow has been handed to it, the marking chain and the routing rules never see that flow again. A bypass entry is checked on packets the router's CPU sees, so it cannot pull back a flow that was accelerated *before* the entry existed — which is why every apply that installs a WireGuard bypass also clears the accelerator's learned flows, so that every flow is judged afresh. A *new* connection from a bypassed source always takes the CPU path and is judged by your rule. If a source rule to a WireGuard client still reaches the internet directly, look at the bypass first (section 14d of the diagnostics bundle: *pending* means the client interface was down at apply time — before v3.1.7 nothing installed it later; a *table full* log line means the eight slots for that address family were taken), then at the tunnel's own routing table (14d warns when a rule targets a client whose table has no default-covering route: check the client's Allowed IPs). Before v3.1.7 a rule whose target was changed from one WireGuard client to another also kept routing existing connections by the old, now unrouted verdict; those connections used the WAN until they ended.
 - **Replies come home (v3.2.4).** Before v3.2.4 a source rule to a WireGuard client sent the request into the tunnel correctly, but the reply was routed straight back into the tunnel, because the WireGuard client's table has no route to the LAN; the device saw no answer at all. The marking chain now leaves reply traffic to the main table. OpenVPN targets and VPN Director were never affected.
+- **DNS follows a source or MAC rule (v4.1.0).** A device that a source rule or a MAC rule sends through a VPN client uses that client's DNS whenever the client redirects DNS: an OpenVPN client whose **Accept DNS configuration** is *Exclusive*, or a WireGuard client with a **DNS Server** set. It is the redirect VPN Director gives its own rules (4.20). Before v4.1.0 only VPN Director's rules were covered: a device routed by Policy Routing left through the tunnel but kept the router's resolver. The redirect covers port 53 over IPv4, applies only while Policy Routing is sending that device into that tunnel, and ends when the tunnel goes down. **What happens in between (v4.1.0):** such a device's lookups to the router itself are refused over IPv6 always (the device then asks over IPv4, which is redirected), and over IPv4 while the client's **Killswitch** is on and its tunnel is down or its DNS rules are being rebuilt, so a lookup never leaves by the WAN while the tunnel is missing. With the Killswitch off, IPv4 lookups fall back to the router's resolver as before. The refusal is an immediate answer, not a silent drop, so a lookup fails at once instead of after a timeout. Two cases: a change of the client's **Accept DNS configuration** (or of a WireGuard client's **DNS Server**) rebuilds these rules at once; and an OpenVPN client set to *Exclusive* whose server sends no DNS server has nothing to redirect to, so while its tunnel is up its devices' IPv4 lookups are answered by the router's resolver and the System Log says so (`reaper_pbr: OpenVPN client N is set to use its own DNS only, but the server sent no DNS server`). To see it: `iptables -S REAPER_PBRD` and `ip6tables -S REAPER_PBRD` (the chain exists only while some rule sends a device to a client in that mode). A device a rule sends to the WAN, to another tunnel or to a block is never redirected by a client, even where a VPN Director rule of that client would take it. A redirected device no longer uses the router's resolver, so Wallguard, Dreadwatch and DNS Director do not see its lookups; the Wallguard page says so. Destination rules (domain lists, objects) name no device and change no DNS. IPv6 lookups and encrypted DNS (DoT, DoH) are not redirected.
 - **Protocol and port matching is not offered.**
 - **A list that has not resolved yet, or an emptied group, produces no rule** rather than a rule that matches everything — the same fail-to-nothing behaviour the firewall uses.
 - **Objects are shared with the Firewall.** Domain lists are edited here or on Firewall → Objects; they are the same objects. Address and MAC objects are still created on the Firewall page; address objects appear in the dropdown, a MAC object cannot be selected here. A country object made on either page is the same object. An ASN list exists only on this page (4.4.4a).
@@ -2428,6 +2516,12 @@ hand - shows as pinned too, but its **Unpin** button is greyed out: change it wh
 DHCP page is in place, **Pin IP** is greyed out as well and a note above the table links to that page, so there is
 one list of reservations, not two.
 
+**Pin IP** and **Pin IPv6** reserve on the main LAN, so they are offered only for a device whose address is inside the
+main LAN subnet. A device on a Guest Network Pro network with a subnet of its own gets its address from that network's
+own DHCP server: reserve its address on **Network** - open the network, then **Manually Assigned IP around the DHCP
+list**. A Guest Network Pro network that shares the main subnet keeps both buttons, and **Unpin** is always offered for
+an existing reservation.
+
 **Widen pool** extends the DHCP range toward the usable subnet when the pool is tight.
 
 **IPv6.** The IP column also shows a device's IPv6 address (its first global one, learned from the router's
@@ -2454,7 +2548,7 @@ The ledger card flags things that will bite you later:
 Wired versus wireless is read from the LAN bridge's forwarding table rather than guessed, so Wi-Fi 7 and 6 GHz clients are no longer mislabelled as Wired.
 
 - A **Wi-Fi 7 MLO** device is one row showing its combined bands (`MLO · 5+6 GHz`), with its affiliated links labelled rather than flagged as faults.
-- Devices behind an **AiMesh node** are shown as Wi-Fi on their real band. The node itself gets an **AiMesh Node** chip and shows its backhaul band, or Wired if it is cabled.
+- Devices behind an **AiMesh node** are shown as Wi-Fi on their real band. The node itself gets an **AiMesh Node** chip and shows its backhaul band, or Wired if it is cabled. Since v4.1.0 Gatekeeper's own record learns the band from the node's report and the Wi-Fi client tracker too, so a node device whose Wi-Fi dozes (an iPhone does, often) stays Wi-Fi on this page and on Gatekeeper's list instead of reading Wired.
 - **First-seen** stamping waits for the clock to be set, so a device does not claim to have been first seen 961 days ago.
 - **After a restart (v3.8.0)** every device that still holds a DHCP lease is listed and named at once: the router keeps
   its lease lists in flash and puts them back when it starts (see *DHCP leases kept across a restart* in 4.26.3).
@@ -2714,10 +2808,10 @@ The last tab of **USB Application** (v3.4.9; it was the first): each attached di
 
 **Administration → Firmware Upgrade** is a Reaper page:
 
-- **Installed Firmware** — model, variant (Standard / AI Advisor), Reaper version, base build.
-- **Updates** — **Check for Update**, the release notes inline, **Download and Install** (verified end-to-end, 2.11), **Scheduled Check** with **Check at** hour, and (v3.1.0) **Beta Channel**: off by default; on, the check also reads the beta line of the update manifest and offers a beta only when this router already runs the newest stable release and the beta's number is higher than that stable's — a beta with the stable's own number is never offered. A beta offer is labelled **Beta** here and on the dashboard badge, and its release note opens with the beta warning. The previous firmware stays in the standby partition either way.
+- **Installed Firmware** — model, variant (Standard / AI Advisor), Reaper version (a beta build carries the **Beta** label), base build.
+- **Updates** — **Check for Update**, the release notes inline, **Download and Install** (verified end-to-end, 2.11), **Scheduled Check** with **Check at** hour, and (v3.1.0) **Beta Channel**: off by default; on, the check also reads the beta line of the update manifest and offers a beta only when this router already runs the newest stable release and the beta's number is higher than that stable's — a beta with the stable's own number is never offered. A router that runs the beta of a version is offered the stable release of that same version once it is published, with the Beta Channel on or off. A beta offer is labelled **Beta** here and on the dashboard badge, and its release note opens with the beta warning. The previous firmware stays in the standby partition either way.
 - **Manual Upload** — with a real progress bar; it warns if the file does not look like an image for this model or variant. The page gives a good image up to ~5 minutes to be verified before calling it rejected. If the router **refuses** the image - it was not written (too large for the flash slot, or a damaged file) or it failed validation (not an image for this router) - the page says so at once instead of waiting for a reboot, the system log records the reason (`firmware upgrade FAILED`), and the page shows that last refusal on every later visit until an upgrade succeeds. The router restarts on its current firmware in that case; nothing is lost. Behind the scenes the build itself now refuses to produce an image whose root filesystem would not fit this model's flash slot.
-- **Mesh Nodes** (at the bottom) — every AiMesh node with name, address, reported firmware version and online state; **Update** opens that node's own firmware page in a new tab where you flash it natively (the image is never relayed through this router), and **Update all nodes** pushes the current firmware the way the stock AiMesh upgrade does. Update one node at a time and let it come back.
+- **Mesh Nodes** (at the bottom) — every AiMesh node with name, address, reported firmware version and online state. While a node is listed, **Check for Update** also asks every node to look for an update of its own (a node on ASUS firmware asks ASUS's servers), and a node that has one shows **New firmware available**; nothing asks the nodes unless you press it, and if the mesh does not answer the router checks alone. **Update** opens that node's own firmware page in a new tab where you flash it natively (the image is never relayed through this router), and **Update all nodes** pushes the current firmware the way the stock AiMesh upgrade does. Update one node at a time and let it come back.
 
 The flashing overlay shows download, upload and flash phases with an elapsed-time heartbeat. It has no Cancel button: neither an upload nor a download from the update server can be stopped cleanly once it has started, and a button that did nothing was removed in v3.3.4. A **Close** button appears on any error. After the flash the page waits for the router and returns you to sign-in.
 
@@ -2762,9 +2856,12 @@ the memory of a dead one that strict order lacks.
 One more switch sits beneath, for the layout where **clients are handed the router alone as their DNS**
 and the router forwards to the LAN filter, which makes the failover complete (no client ever retries)
 and catches devices with a hard-coded DNS when paired with the port-53 intercept.
-**Router DNS cache** off turns the router into a pure forwarder: a per-client decision is never served
-from the router's cache to a different client, and the filter sees every lookup, as it does when clients
-talk to it directly. The filter keeps its own cache.
+The **Router DNS cache** row's switch reads *Do not cache DNS answers on the router*. Switched off (the
+factory setting), the router caches answers as usual. Switched on, the router becomes a pure forwarder: a
+per-client decision is never served from the router's cache to a different client, and the filter sees
+every lookup, as it does when clients talk to it directly. The filter keeps its own cache. While DNSSEC
+validation is on, dnsmasq will not start without a cache, so the router keeps the minimum of 150 entries
+instead of none (the page says so under the switch).
 
 **The DNSMASQ row at a glance.** Every switch on it is off at factory from v3.4.2; an upgrade keeps the
 values a router already has.
@@ -2938,7 +3035,7 @@ pinned on.
 
 ### 4.17 Administration → Tweaks: the Reaper setting
 
-The menu names this tab **Tweaks**, under **Administration**. There is no Tools menu. The page has four panels: **Warden** (below), **Connection tracking**, **Advanced tweaks** (including *mDNS across networks*) and **Wireless stability**; 4.27.10 describes the other three. The Warden panel has one setting, with a **?** beside it:
+The menu names this tab **Tweaks**, under **Administration**. There is no Tools menu. The page has four panels: **Warden** (below), **Connection tracking**, **Advanced tweaks** (including *mDNS across networks*) and **Wireless stability**; 4.27.11 describes the other three. The Warden panel has one setting, with a **?** beside it:
 
 - **Warden feed update schedule** — cron format; empty = 04:30 daily.
 
@@ -3309,7 +3406,7 @@ everything else is per instance.
 | **Persistent Keepalive** | Seconds between keepalive packets a peer sends so NAT mappings stay open; 0 disables. | 25 |
 | **Push router as DNS** | Peers use this router for DNS. Changing it restarts the DNS server. | On |
 | **Enable NAT - IPv6** | Shown when the router has IPv6. Translates the peers' IPv6 addresses to the router's. | On |
-| **Pre-shared Key (Secret)** | Adds a pre-shared key to every peer. Peers must import a new configuration after a change. | Off |
+| **Pre-shared Key (Secret)** | Adds a pre-shared key to every peer. Peers must import a new configuration after a change. WireGuard has no post-quantum key exchange: the pre-shared key is what keeps a recorded tunnel from being decrypted later by a quantum computer. | On for a server that was never set up; a server already saved keeps its choice |
 | **Public Key** | Read-only: the server's public key. | - |
 | **Private Key** / **Renew keys** | The private key is never shown. **Renew keys** marks a new key pair for Apply; every peer must then import a new configuration. | generated at first start |
 | **Peer** table | Up to ten peers: connection dot, name, address, allowed IPs, and **Edit**, **Export** and **x** (delete). | empty |
@@ -3330,6 +3427,7 @@ everything else is per instance.
 | **Client will use VPN to access** | *Internet only* or *Internet and local network*. | Internet and local network |
 | **Client IP address** | The first three octets of the private network handed to clients; they get .1 to .254. Must not overlap the LAN, an OpenVPN instance, the WireGuard server or the PPTP pool. | `10.10.10` (`10.10.11` when the LAN itself is 10.10.10.x) |
 | **Dead Peer Detection** / **DPD Checking Interval** | Drops clients that stopped answering so their addresses are freed; interval 10-900 seconds. | On, 10 s |
+| **Post-quantum key exchange** | IKEv2 only. Offers ML-KEM (768 and 1024) as an additional key exchange after the classic one (RFC 9370), in front of the proposals the server already has. A client that supports it (strongSwan 6 or newer, configured with an ML-KEM proposal) uses it; the built-in clients of Windows, iOS, macOS and Android connect as before. | Off |
 | **DNS Server1 / 2**, **WINS Server1 / 2** | Servers pushed to clients. Empty pushes the router. | empty |
 | **IKE / ISAKMP Port** / **NAT-T Port** | Read-only: UDP 500 and 4500, fixed on this build. | 500 / 4500 |
 | **Instant Guard** | Shown only when an Instant Guard profile from stock firmware is still saved. Its app and page are gone, but the router keeps an IPsec server running for those accounts until **Turn off and remove** is pressed and applied. | - |
@@ -3444,7 +3542,7 @@ tunnel; the routing and Killswitch rules are re-applied instead.
 | **Server is on the same subnet** | TAP only. Off: distinct subnets cannot be bridged, the tunnel is routed instead. | On |
 | **NAT on the tunnel** | Translates LAN addresses to the tunnel address. Off: the far side must route your LAN back. Hidden for a bridged TAP client. | On |
 | **Block inbound traffic** | On: connections coming in through the tunnel are dropped. Off: the tunnel is treated like the LAN. | On |
-| **Accept DNS configuration** | What to do with DNS servers the server pushes: *Ignore*; *Relaxed* (add them); *Strict* (use them first); *Exclusive* (devices routed through this client by VPN Director use only them). | Relaxed |
+| **Accept DNS configuration** | What to do with DNS servers the server pushes: *Ignore*; *Relaxed* (add them); *Strict* (use them first); *Exclusive* (devices routed through this client by VPN Director, or by a Policy Routing source or MAC rule, use only them; 4.4.9). | Relaxed |
 | **Redirect Internet traffic** | *No*: only routes the server pushes. *Yes, all traffic*: every LAN device uses the tunnel. *VPN Director rules*: the rules decide (TUN only). For TAP with redirection a **Gateway** field appears. | No |
 | **Killswitch** | Shown when Redirect is not *No*. On: routed devices lose Internet access while the tunnel is down. With *Yes, all traffic* that is every device on the LAN. With Redirect *No* (or a TAP client) a saved Killswitch does nothing, for VPN Director and for Policy Routing alike (4.4.7); changing Redirect away from *No* with a Killswitch still saved asks first, because it starts to count. | Off |
 | **Username and password** / **Username** / **Password** | Account authentication; username and password up to 64 characters, required when enabled. | Off |
@@ -3477,9 +3575,9 @@ tunnel; the routing and Killswitch rules are re-applied instead.
 | **Private Key** | The `[Interface] PrivateKey`, 44 base64 characters ending with `=`. Never shown; the line beside it says *A key is saved (hidden)* or *No key saved*. **Show** reveals what you type. | - |
 | **MTU** | 576 to 1500; empty keeps the WireGuard default. | empty |
 | **Address** | Tunnel address(es) with prefix length, comma separated, for example `10.8.0.2/32, 2001:db8::2/128`. Required when enabled. | - |
-| **DNS Server** | DNS server addresses the tunnel provides, comma separated (addresses only). Used by VPN Director's exclusive-DNS rules for this client. | empty |
+| **DNS Server** | DNS server addresses the tunnel provides, comma separated (addresses only). Used by the exclusive-DNS rules for this client: the devices VPN Director, or a Policy Routing source or MAC rule (4.4.9), sends through it. | empty |
 | **Public Key** | The server's `[Peer] PublicKey`, 44 characters. | - |
-| **Pre-shared Key** | Optional, 44 characters. | - |
+| **Pre-shared Key** | Optional, 44 characters. If the provider gives one, use it: it is the only protection a WireGuard tunnel has against a future quantum computer. | - |
 | **Allowed IPs** | Destinations sent through the tunnel, comma separated with prefix length; `0.0.0.0/0` and `::/0` mean everything. Limited to 996 bytes; the counter shows the budget. | - |
 | **Endpoint** | Host name or address of the server, and its UDP port. | - |
 | **Persistent keepalive** | Seconds between keepalive packets, 1 to 65535. | 25 |
@@ -3709,7 +3807,7 @@ instead.
 | **LAN IP** | The router's address on this network; the network is the subnet around it. The pool is `.1`-`.254` of a new /24 | Picked by the router |
 | **Subnet Mask** | 255.255.255.0 (253 clients) down to 255.255.255.240 (13 clients) | The main LAN's |
 | **Lease time** | Seconds, 120 to 604800 | The main LAN's when created |
-| **Manually Assigned IP around the DHCP list** | Reservations for this network: MAC, address inside the pool, optional DNS server and host name (the device's DNS name on this network) | Empty |
+| **Manually Assigned IP around the DHCP list** | Reservations for this network: MAC, address inside the pool, optional DNS server and host name (the device's DNS name on this network). Each row starts with the device's label (its Name, else its Hostname, 4.8.1) when the router knows one | Empty |
 | **VLAN ID** | The 802.1Q tag of the network, 3 to 4093. **Assign** opens the VLAN profiles (4.22.4) | Picked by the router |
 | **Hide SSID** | The SSID is not broadcast; devices must enter it by hand | Off |
 | **DNS Server** | **Default** (the router's resolver for this network) or **Assign**: a provider from the list or two addresses. See 4.21.6 | Copied from the main LAN's *Handed to clients* servers (4.22.2) when the network is created; empty = Default |
@@ -3754,7 +3852,7 @@ deny-only, so the stock rules, Gatekeeper and the firewall still decide what the
 
 | Direction | Allowed | Dropped |
 |---|---|---|
-| To the router | DHCP (UDP 67 / 547), DNS (port 53) to the network's own gateway address, IPv6 neighbour discovery, replies to connections the router started, the redirects the router itself made for DNS (DNS Director, Gatekeeper's sinkhole) and for Gatekeeper's waiting room (a request made on port 80) - no other redirect, so a port forward or Service Intercept that points a guest network at another router service (the web interface through the WAN address, NTP) does not work from it; AiMesh nodes; a portal also its sign-in ports; mDNS (UDP 5353, IPv4) while **Device discovery** is on | Everything else on every router address: the web interface, SSH, ping, NTP, mDNS (unless Device discovery is on), the encrypted DNS server |
+| To the router | DHCP (UDP 67 / 547), DNS (port 53) to the network's own gateway address, IPv6 neighbour discovery, replies to connections the router started (since v4.1.0 only in the reply direction: a connection a guest opened to the router is judged on every packet, not let through once it is established), the redirects the router itself made for DNS (DNS Director, Gatekeeper's sinkhole) and for Gatekeeper's waiting room (a request made on port 80) - no other redirect, so a port forward or Service Intercept that points a guest network at another router service (the web interface through the WAN address, NTP) does not work from it; AiMesh nodes; a portal also its sign-in ports; mDNS (UDP 5353, IPv4) while **Device discovery** is on | Everything else on every router address: the web interface, SSH, ping, NTP, mDNS (unless Device discovery is on), the encrypted DNS server |
 | Out through the router | The WAN; the network's bound VPN client; a VPN client that VPN Director, an OpenVPN *redirect all* client or a Policy Routing rule sends it to (4.21.4); DNS queries DNS Director redirected (port 53 only); the main-network devices ticked in **Reach these main-network devices** (new connections from the guest only) | The main LAN, every other guest network, the router's VPN clients it is not routed to |
 | Into the network | Replies; port forwards from the WAN; connections from clients of the router's **own** WireGuard / OpenVPN server (the server's own access setting still decides); with the Firewall switch **Zone policies may open one-way paths from the main network into isolated guest networks** on, connections an Accept zone policy from the main network allows (4.1.5) | Everything from the main LAN and from other networks |
 
@@ -4721,6 +4819,7 @@ extension*, with the name of a near miss such as `ddns-start.sh` to rename), or 
   the hint says browsers are not served it; set *Web access protocol* on Administration > System to HTTPS or HTTP +
   HTTPS.
 - **A new certificate reaches the web interface after you sign out;** Encrypted DNS and FTP over TLS restart with it.
+- **Post-quantum key exchange on the web interface.** Over HTTPS the web interface (and the AI Advisor's connection) offers the hybrid X25519MLKEM768 first and the classic X25519 / P-256 / P-384 after it. Current Chrome, Edge, Firefox and Safari use the hybrid (the browser's developer tools show it under Security); an older browser connects with a classic exchange as before. The diagnostics report says what is in use (section 14i).
 - **An update with nothing changed** (same server, host and address as the last update) asks before forcing another.
 - Behind a provider's carrier-grade NAT the WAN address is not public; DDNS then publishes an address nobody can reach.
 
@@ -5202,13 +5301,14 @@ phone's private (random) address does not change this.
 2. Under each radio the networks it carries are listed by name and type (*Main network*, *Guest Network*, *IoT
    Network*, *Guest Portal*, *Multi-Link Operation (MLO)* and the other Network-page profiles); the radio's own
    *Primary BSS (mesh backhaul)* carries AiMesh nodes, marked *AiMesh Node*.
-3. Each client row: **Name** (the device label, 4.8.1), **IP address**, **MAC address**, **RSSI** (signal in dBm), **Rx / Tx
+3. Each client row: **Name** (the device label, 4.8.1), **IP address** (the device's IPv6 addresses below it, one per
+   line, while IPv6 is on), **MAC address**, **RSSI** (signal in dBm), **Rx / Tx
    Mbps**, **Rx / Tx retries**, **Connected** (how long), **Link** (spatial streams, PHY and channel width) and **Flags**. The list opens
    sorted by signal, strongest first; click a column heading to sort another way (kept in your browser).
 4. Below the radios, each AiMesh node has its own card, **AiMesh Node:** and your name for the node (with its
    model), showing the node's **IP address** and **MAC address**. Its wireless devices are listed by band with **Name**,
-   **IP address**, **MAC address**, **RSSI** (as the node reports it), **Rx / Tx Mbps** and **Connected**. The node does
-   not send the link rate or how long a device has been connected, so those show *-*. The node list is read every 30
+   **IP address**, **MAC address** and **RSSI** (as the node reports it). The node does not send a link rate or a
+   connected time, so a node card has no Rx / Tx column and, since v4.1.0, no Connected column. The node list is read every 30
    seconds; a device the router's own radios list is not repeated, and the count at the top includes the node devices.
 5. **Refresh every** *Off* / 3 s / 5 s / 10 s (10 s until you pick one; your pick is kept in your browser). **Refresh**
    reads once now. Reading stops while the browser tab is hidden.
@@ -5222,12 +5322,20 @@ mid-join.
 **Rx / Tx retries**: of the frames the router received from the device (Rx) and sent to it (Tx) since it joined, the
 share that needed a retransmission. Tx counts every transmission, first tries and retries, so it stays between 0 and
 100 %. A few percent is normal; a high or rising share means a weak or crowded link: move the device or the router
-closer, or pick a less busy channel. A dash means the driver gave no counters for that device.
+closer, or pick a less busy channel. A dash means the driver gave no counters for that device. Rx also shows a dash
+when the router counted more frames with the retry bit than data frames from the device: the retry count takes in
+keep-alive and management frames and duplicates the router discards. On a link that carries little data from the device,
+such as an AiMesh node's spare 2.4 GHz backhaul, the Rx share reads high; the Tx share and **dropped** say whether the
+traffic arrives.
 
 **dropped** (a second line in the same cell, from 0.1 %): of the frames the router sent to the device, the share it gave up
 on after every retry failed. A retried frame still arrives; a dropped one does not. More than about 1 % means the device
 often does not hear the router even when the signal reads well - interference near the device, or a mesh node whose radio
 is busy. The two figures of **Rx / Tx Mbps** show the same thing: a router-to-device rate far below the device's own.
+
+**IPv6 addresses**: the global addresses the router has recently exchanged IPv6 traffic with the device on, on any of
+its networks (main, guest, IoT, VLAN). Before v4.1.0 only devices on the main network showed them. A device that has
+been quiet for a while may show none until it sends traffic again.
 
 **When to use it.** To see which band, network or AiMesh node a device is on, whether it has a usable link rate, and whether a
 device that cannot get online is associated at all. For the history of a device's signal, use Wireless Quality
@@ -5242,7 +5350,7 @@ network, with the time left on each lease.
 |---|---|
 | **Name** | The name you gave the device on the Devices page; empty if you have not named it (4.8.1) |
 | **Hostname** | The name the device sent; else the maker of its network card; `Private-Address` for a randomized MAC |
-| **IP address** / **MAC address** | The lease |
+| **IP address** / **MAC address** | The lease; the device's IPv6 addresses are listed under its IPv4 address, one per line, while IPv6 is on (v4.1.0) |
 | **Lease time left** | Days, hours and minutes; *Address set on the device (no DHCP)* for a device on a DHCP network that is active but holds no lease, because its address was typed in on the device itself |
 | **VLAN** | The network the lease belongs to; shown only when a lease on a guest or VLAN network exists |
 
@@ -5278,7 +5386,10 @@ Shown while IPv6 is enabled (*IPv6 is not enabled.* otherwise). Three cards:
 - **IPv6 configuration**: the router's IPv6 connection as the router reports it (connection type, addresses, prefix,
   DNS servers), one item per row.
 - **IPv6 clients**: each device with its **Name**, **Hostname** (4.8.1), **MAC address** and every **IPv6 address** the router
-  has seen it use, one per line.
+  has seen it use, one per line, on any of the router's networks (before v4.1.0, the main network only). A row is
+  one device on one network: a device the router has seen on two of its networks (a phone that moved from the guest
+  network to the main one) has a row for each until the older entry ages out. At most 16 addresses are listed per
+  row.
 - **IPv6 firewall pinholes**: the inbound IPv6 openings devices asked for over UPnP IGD2: **Protocol**, **Remote
   address** / **port**, **Local address** / **port**. *Pinholes are off (UPnP IGD2 setting).* when the setting
   `upnp_pinhole_enable` is off. Shown on builds with UPnP IGD2 only.
@@ -5344,14 +5455,14 @@ The **Administration** menu holds the router-wide settings. Its tabs, in menu or
 | System | `Reaper_System.asp` | Reaper page, stock settings | 4.27.1 to 4.27.6 |
 | DNS Failover | `Reaper_Failover.asp` | Reaper | 4.14a, 4.14b (routing modes only) |
 | Firmware Upgrade | `Reaper_Firmware.asp` | Reaper | 4.14 |
-| Backup & Restore | `Reaper_Backup.asp` | Reaper | 4.27.8 |
+| Backup & Restore | `Reaper_Backup.asp` | Reaper | 4.27.9 |
 | System Temperature | `Advanced_PerformanceTuning_Content.asp` | Stock | Only on a model with fan control; none of the current models has it |
-| SNMP | `Reaper_SNMP.asp` | Reaper page, Merlin agent | 4.27.9 |
-| Tweaks | `Reaper_Tweaks.asp` | Reaper | 4.17 and 4.27.10 |
+| SNMP | `Reaper_SNMP.asp` | Reaper page, Merlin agent | 4.27.10 |
+| Tweaks | `Reaper_Tweaks.asp` | Reaper | 4.17 and 4.27.11 |
 | Diagnostics | `Reaper_Diag.asp` | Reaper | 4.13 |
 | Data Export | `Reaper_Analytics.asp` | Reaper | 4.11 |
 
-**System Info** is a menu of its own (4.27.11). `Reaper_SecBanner.asp` is not a page (4.27.12).
+**System Info** is a menu of its own (4.27.12). `Reaper_SecBanner.asp` is not a page (4.27.13).
 
 **Operation Mode** (`Reaper_OpMode.asp`) switches the router between the operation modes the model offers (wireless
 router and the others); it lists them, marks the one in use and describes the one you pick. The mode decides which menus exist: in a mode that does not route (access point, repeater,
@@ -5378,8 +5489,8 @@ setup wizard for their steps (9.3).
 
 **What it is.** Reaper's replacement for the stock System page (`Advanced_System_Content.asp`, which no longer
 ships). Every setting the stock page posted is here, under the same nvram keys, in five tabs: **Login and access**,
-**SSH**, **Time and NTP**, **Hardware** and **Maintenance**; a sixth, **Accessibility**, holds the colour-blind mode
-switch (4.27.7). A tab whose panels do not apply to the model or the
+**SSH**, **Time and NTP**, **Hardware** and **Maintenance**; **Aura RGB** holds the lighting of the three models that
+have it (4.27.7), and **Accessibility** the colour-blind mode switch (4.27.8). A tab whose panels do not apply to the model or the
 operation mode is hidden. On a phone (from the image after v3.8.2) the menu's tab bar keeps its size: a page wider than the screen
 pans sideways instead of shrinking the tabs, and long values such as the remote-access address wrap inside the screen.
 
@@ -5412,7 +5523,7 @@ list of addresses allowed to reach the interface and SSH.
 3. Enter the **New login name** and the **New password** twice. Press the box's own **Apply**.
 4. The router saves the account and signs you out. Sign in with the new name and password.
 
-The new password is also the SSH password (4.27.3). The login name is also the SNMPv3 user name (4.27.9) and the
+The new password is also the SSH password (4.27.3). The login name is also the SNMPv3 user name (4.27.10) and the
 first account of the USB file services (4.28.2), so those follow the change.
 
 **Rules for the login.** Name: 2 to 32 letters, digits, `-` or `_`, starting with a letter or digit; not `root`,
@@ -5476,6 +5587,13 @@ be renewed here. With the protocol at HTTP only, the renew buttons are hidden. T
 - **A sign-in must finish within 15 seconds (v3.7.6)**, so a slow or stalled client cannot hold the interface for
   everybody. Every save from a page carries a per-boot page token; a save without it is refused and logged as
   `apply without the page token refused` (v3.7.0). Scripts that post settings are not affected.
+- **One slow client cannot hold the web interface (v4.1.0).** A request that keeps the web server busy for 4 seconds
+  or more without signing in (a connection that stops half way, an answer it does not read) is counted against its
+  address (an IPv4 address, or an IPv6 /64). 12 seconds of that within a minute and the address's connections are
+  closed on arrival for 30 seconds, twice as long each time it happens again, up to 10 minutes; the System Log has one
+  line, `connections from <address> are closed on arrival for <n> s`. Never counted and never refused: a request that
+  signed in, an address that signed in during the last week, and a router that is not set up yet. Nothing is stored;
+  a restart of the web server forgets it.
 - **The ASUS Router phone app is not supported (v3.8.4); an opt-in lets it through on the home network.**
   Manage the router from a browser. The app's ASUS account and remote connection went with the phone-home code
   (1.2), and from v3.8.4 the request addresses only the app used - family groups, per-device internet blocking, the
@@ -5538,6 +5656,12 @@ at all (8.3).
 - Combine SSH with **Enable Access Restrictions** (4.27.2) and tick **SSH** on the entries that may use it.
 - With the Security Review on (2.9), a change to the authorized keys is reported as a change.
 - The idle timeout ends a shell left open; a running copy over SFTP is not idle.
+- **Host keys.** The router's SSH host keys are made once and kept in `/jffs/.ssh`. v4.1.0 replaces an ECDSA host
+  key made by an earlier version once, at its first boot (dropbear CVE-2026-146431): an SSH client that stored the
+  old ECDSA key warns once that the host key changed. Check that you are on your own LAN, then accept the new key
+  (`ssh-keygen -R 192.168.50.1` removes the old entry). A client that stored the Ed25519 or RSA key sees nothing. The
+  old key is deleted (with SSH switched off too); the Security Review accepts the replacement by itself, once, and
+  reports any later change to a host key. A router without JFFS makes new keys at every boot.
 
 #### 4.27.4 System > Time and NTP
 
@@ -5566,7 +5690,7 @@ A reminder appears under the zone when it is more than an hour away from your br
 | NTP Server | Primary time server (`ntp_server0`). | `pool.ntp.org` |
 | Secondary NTP server | Second time server (`ntp_server1`). | Empty |
 | Enable local NTP server | The router answers NTP on the LAN (`ntpd_enable`). Routing modes, where the model has it. | Off |
-| Intercept NTP client requests | Redirects LAN NTP traffic to the router's server (`ntpd_server_redir`). Shown while the local server is on. | Off |
+| Intercept NTP client requests | Redirects NTP traffic to the router's server (`ntpd_server_redir`): the main network and every network with a subnet of its own (Guest Network Pro, IoT, VLAN), not a Guest Portal network. NTP over IPv6 is refused on the way out, so a device falls back to IPv4 and is answered by the router. The other networks and the IPv6 rule need the firewall on (and the IPv6 firewall while IPv6 is on); without it only the main network's IPv4 requests are redirected. A device still looks up its time server's name (a DNS log keeps showing those names); only the time request itself is answered by the router. Shown while the local server is on. | Off |
 
 **Limits and gotchas**
 
@@ -5583,7 +5707,7 @@ has the hardware; the tab is hidden when none applies.
 
 | Setting | What it does | Default |
 |---|---|---|
-| Enable LEDs | All front LEDs on or off (`AllLED`). | On |
+| Enable LEDs | All front LEDs on or off (`AllLED`). On the GT-BE98, GT-BE98 Pro and GT-BE19000 this switch is on the Aura RGB tab instead (4.27.7). | On |
 | WPS Button behavior | What the WPS button does: **WPS**, **Wi-Fi on/off** or **LED on/off** (`btn_ez_radiotoggle`, `btn_ez_mode`). Shown when the model offers more than one choice. | Model default |
 | Boost key | What the boost button does: **LED on/off**, **Aura RGB** or **DFS channels** (the last only with a DFS region) (`turbo_mode`). Models with a boost key. | Model default |
 | Power Save Mode | **Performance**, **Auto** or **Power Save** (`pwrsave_mode`). Models that offer it. | Model default |
@@ -5636,7 +5760,53 @@ The router reboots at that time by its own clock (4.27.4). A weekly schedule nee
   them back when it returns. Turn it off if a WAN outage should leave LAN traffic untouched.
 - A custom script that does not run: see *When a script seems not to run* in 2.9.
 
-#### 4.27.7 System > Accessibility
+#### 4.27.7 System > Aura RGB
+
+**What it is.** The Aura RGB lighting of the GT-BE98, GT-BE98 Pro and GT-BE19000, the three models whose stock firmware
+has a lighting page. The tab is shown on these models only; every other model has no Aura RGB tab and keeps **Enable
+LEDs** on Hardware. On these three models **Enable LEDs** sits here instead. The controls are the stock page's, and
+each model keeps its own zone count (three on the GT-BE98 and GT-BE98 Pro, four on the GT-BE19000), default colours,
+gradient presets and wave colours.
+
+**How to use it**
+
+1. Open **Administration > System**, tab **Aura RGB**.
+2. Leave **Enable LEDs** on (with it off every LED is dark and the Aura controls are hidden) and switch **AURA RGB** on.
+3. Pick an **Effect**. **Static**, **Breathing** and **Marquee** take one colour for every zone: drag the colour bar.
+   **Gradient** takes one of eleven presets. **Wave**, **Evolution** and **Rainbow** use their own colours.
+   **Default** puts back this model's default colour for the effect. **Preview** shows the colour of each zone.
+4. Press **Apply**.
+
+**The settings**
+
+| Setting | What it does | Default |
+|---|---|---|
+| Enable LEDs | Every LED on the router (`AllLED`); with it off the Aura lights are off too. The same switch as on Hardware on other models. | On |
+| AURA RGB | The Aura lights on or off (`ledg_scheme` 0 = off; the effect is kept in `ledg_scheme_old` for the next time). | On |
+| Night Mode | A dimmer version of the effect in this model's own night colours (`ledg_night_mode`). The night colours are fixed per model; the stock page cannot change them either. | Off |
+| Effect | Static, Breathing, Wave, Marquee, Gradient, Evolution or Rainbow (`ledg_scheme` 2, 3, 6, 7, 1, 4, 5). | Static |
+| Colour | One colour for every zone, or a gradient preset (`ledg_rgb1`, `ledg_rgb2`, `ledg_rgb3`, `ledg_rgb7`: R,G,B per zone at half scale, 0 to 128). | Model default |
+| AURA Offline Schedule | The lights are off during the rules below it (`aura_timesched`, `aura_sched`). | Off |
+| Night Mode Schedule | Night Mode is on during the rules below it (`aura_night_timesched`, `aura_night_sched`). | Off |
+
+**Schedules.** Each schedule holds up to five rules: the days, a start and an end time, and an on / off switch per rule.
+A rule whose end is at or before its start runs past midnight (Saturday into Sunday too). Switching a schedule on with
+no rule adds one (every day, 22:00 to 07:00). A rule that overlaps an active rule of the other Aura schedule or of the
+LED schedule asks first and turns that rule off, as the stock scheduler does. The router checks the schedules every 10
+seconds. Switching the lights or Night Mode by hand while a schedule is in force asks first, names the schedule's next
+change, and holds until then.
+
+**Limits and gotchas**
+
+- The effect, its colour and Night Mode are applied the way the stock page applies them (`set_ledg.cgi`), which also
+  passes them to AiMesh nodes. The schedules are copied to every node that supports them. The colours are not copied:
+  the stock firmware does not copy them either.
+- A network profile (Network page) can light the LEDs with its own effect (`ledg_sdn`). Changing the effect or a colour
+  asks first and turns that effect off, as on stock.
+- The **Boost key** option **Aura RGB** on Hardware (4.27.5) turns the lighting on and off with the button.
+- The stock light-effect page's address opens this tab. An AiMesh node keeps the stock page.
+
+#### 4.27.8 System > Accessibility
 
 **What it is.** One switch, **Colour-blind mode**, which swaps the interface's red, green, teal and amber for colours
 that stay distinct with colour-blind vision. Only colours change: no page, control, word or behaviour changes, and the
@@ -5677,7 +5847,7 @@ chosen to stay apart for every kind of colour-blind vision.
   labels carry a word); the new colours add separation, they do not replace the words.
 - The stock setup wizard that Operation Mode still runs for Repeater and AiMesh Node follows the switch as far as Reaper restyles it.
 
-#### 4.27.8 Backup & Restore
+#### 4.27.9 Backup & Restore
 
 **What it is.** Reaper's page for both backups and the factory reset. It replaced the stock Restore/Save/Upload
 Setting page in v2.9.8. What each file holds, sealing, and what a restore does are in **2.5**; the factory reset and
@@ -5708,11 +5878,13 @@ the `/jffs` checkbox are in **8.4**. This section lists the page's controls.
 **Limits and gotchas**
 
 - Five wrong admin passwords lock exports for a minute. A lost passphrase cannot be recovered.
+- The stock `.CFG` download and the stock settings upload addresses are gone (v4.1.0, 2.5): this page is the only way
+  to save or restore the settings.
 - If the router has not gone down within 3 minutes of a reset request, the page says the reset was not accepted and
   releases itself; nothing was changed.
 - The page's **?** opens 2.5 of this guide.
 
-#### 4.27.9 SNMP
+#### 4.27.10 SNMP
 
 **What it is.** Reaper's page for the router's SNMP agent (net-snmp, from Asuswrt-Merlin). Only **SNMPv3** is
 served: v1 and v2c send the community string in clear text and are not configured at all, whatever the old
@@ -5751,7 +5923,7 @@ served: v1 and v2c send the community string in clear text and are not configure
 - **What SNMP SET can change (from the image after v3.8.0).** The user reads the whole tree and can SET three objects only: `sysContact`, `sysName` and `sysLocation`. Everything else answers *noAccess* to a SET: interface state, the agent's own user and access tables, the tunnel tables. Stock gave the user write access to every writable object (`rwuser`), which included a module loader that loads a library by path as root; that module is no longer in the build. With **WAN access** on, nothing is writable. For a wider SET, add your own `view` / `access` lines to `/jffs/configs/snmpd.conf.add`.
 - A guest or IoT network does not reach the agent: it answers on the main LAN address only.
 
-#### 4.27.10 Tweaks: the other settings
+#### 4.27.11 Tweaks: the other settings
 
 **Administration > Tweaks** (`Reaper_Tweaks.asp`) has four panels. 4.17 describes the first, **Warden** (the feed
 update schedule). The other three:
@@ -5770,8 +5942,8 @@ almost every network; Apply restarts connection tracking.
 
 | Setting | What it does | Default |
 |---|---|---|
-| Redirect the login page to the router domain name | Opening the router by its IP address switches the browser to `www.asusrouter.com`, or to the address in **Redirect to** below (`http_dut_redir`). | Off |
-| Redirect to | Shown while the switch above is on: your own address for the router - protocol (`https` / `http`), name and port (`reaper_dut_redir_proto`, `reaper_dut_redir_host`, `reaper_dut_redir_port`). An empty name keeps `www.asusrouter.com`; an empty port uses the router's own port for that protocol (8443 for https, 80 for http, unless changed). The name: letters, digits and `-` in parts joined by dots, no `-` at either end of a part, up to 57 characters, not an IP address; the port 1 to 65535. The name must lead to this router for the devices on your network (your DNS, or a DNS rewrite in Wallguard, 4.3.3.14) and, with https, needs a certificate for that name (Let's Encrypt or an uploaded certificate under WAN › DDNS, the one the web interface uses - 4.3.4.3, or your own). The login page moves only when the address answers, so a wrong one changes nothing. The address is sent to the login page only while the redirect is switched on. The web interface's cross-site check follows the same switch: the name counts as the router's own only while the redirect is on. Saved only, nothing restarts. | https / empty / empty |
+| Redirect the login page to the router domain name | Opening the router by its IP address switches the browser to `www.asusrouter.com`, or to the address in **Redirect to** below (`http_dut_redir`). Since v4.1.0 the move goes to an **https** address only: the login page asks for the router's icon at that address as an image (nothing that can run is loaded) and moves only when it arrives, which over https means the browser accepted the router's certificate for the name. Opened over plain http with no https address set, the page stays where it is. | Off |
+| Redirect to | Shown while the switch above is on: your own address for the router - protocol (`https`; http is no longer offered, and an older saved `http` is shown and saved as https), name and port (`reaper_dut_redir_proto`, `reaper_dut_redir_host`, `reaper_dut_redir_port`). An empty name keeps `www.asusrouter.com`; an empty port uses the router's own https port (8443 unless changed). The name: letters, digits and `-` in parts joined by dots, no `-` at either end of a part, up to 57 characters, not an IP address; the port 1 to 65535. The name must lead to this router for the devices on your network (your DNS, or a DNS rewrite in Wallguard, 4.3.3.14) and, with https, needs a certificate for that name (Let's Encrypt or an uploaded certificate under WAN › DDNS, the one the web interface uses - 4.3.4.3, or your own). The login page moves only when the address answers, so a wrong one changes nothing. The address is sent to the login page only while the redirect is switched on. The web interface's cross-site check follows the same switch: the name counts as the router's own only while the redirect is on. Saved only, nothing restarts. | https / empty / empty |
 | Drop IPv6 neighbour solicitation floods on the WAN | Drops multicast neighbour solicitations arriving on the WAN, for providers that flood them (`ipv6_ns_drop`). Restarts the firewall. | Off |
 | Answer WPAD requests with an empty entry | The DHCP server answers the WPAD option with an empty value, so Windows stops searching for a proxy file (`dhcpd_send_wpad`). Restarts DNS and DHCP. | On |
 | mDNS across networks | Devices on the main network and on every network with **Main Network** ticked in Access Intranet find each other (casting, printers, AirPlay); avahi relays mDNS between those networks (`reaper_mdns_reflect`). Networks with **AP Isolation**, networks without intranet access and Guest Portals are left out, and the router does not answer mDNS on the last two. Routing modes. | On |
@@ -5789,7 +5961,7 @@ time and give each a few days.
 **Not on the page any more: Portal secret.** The Guest Portal sign-in secret has no control here. Each router makes
 a random secret of its own the first time a portal starts, and keeps it.
 
-#### 4.27.11 System Information
+#### 4.27.12 System Information
 
 **What it is.** A read-only Reaper page (its own menu, **System Info**) that replaced the stock `Tools_Sysinfo.asp`
 in v3.1.8. It reads the same router data as the stock page, grouped by question. Nothing on it changes a setting.
@@ -5801,14 +5973,14 @@ Uptime sits in the header.
 | Processor | CPU, cores, clock, load average over 1, 5 and 15 minutes against the core count, per-core usage bars, CPU and per-radio temperatures. |
 | Memory | Used, buffers, cache and free as one bar; total, **Available** and swap. *Available* is the figure that matters: buffers and cache are handed back on demand, so a low *Free* on a busy router is normal. |
 | Storage | NVRAM used of its fixed size, and JFFS used. A full NVRAM is what stops settings saving (2.4). |
-| Network capacity | Active connections against the router's connection-tracking maximum, with the headroom left (the limit is set on Tweaks, 4.27.10); hardware acceleration state; per radio the wireless clients associated, authorised and authenticated. An off radio reads *off*. |
+| Network capacity | Active connections against the router's connection-tracking maximum, with the headroom left (the limit is set on Tweaks, 4.27.11); hardware acceleration state; per radio the wireless clients associated, authorised and authenticated. An off radio reads *off*. |
 | Add-on board | Model, hardware, firmware and address of an add-on board; shown only on a router that reports one. |
-| Capabilities | The features this image was built with, by name. They decide which pages and options exist, which is why a setting another model has can be absent here. |
+| Capabilities | The features this image was built with, by name. They decide which pages and options exist, which is why a setting another model has can be absent here. Reaper's own features are listed too (Gatekeeper, Warden, the rules engine, Policy Routing, Wallguard, Dreadwatch, Alerts, Encrypted DNS, Hardware QoS and the others), and **AURA RGB** on the models with Aura lighting. |
 
 The figures refresh every 2.5 to 5 seconds while the page is open. Band labels come from each radio's band, so a
 quad-band model is labelled correctly.
 
-#### 4.27.12 The security banner
+#### 4.27.13 The security banner
 
 `Reaper_SecBanner.asp` is not a page and has no menu entry. It is the text of the first-boot banner (2.3), fetched by
 every signed-in admin page while the login or the Wi-Fi is still at its factory value; it is never served before
@@ -6167,7 +6339,9 @@ is graded by its Internet connection: green with a *Connected* label while it is
 when it is not (in access point, repeater and media bridge modes it reads green). The selected row is outlined in grey,
 so red always means a connection is down. **Add AiMesh Node**
 finds nodes in range and pairs one; **Optimization** asks the wireless nodes to look for a better uplink. Selecting
-a member shows its location (28 presets or a custom text), connection quality and signal, and firmware version, and
+a member shows its location (28 presets or a custom text), connection quality and signal, and firmware version (with a
+*new firmware* mark when the last update check found one for it; opening this page starts no check — **Check for
+Update** on the Firmware page does, 4.14), and
 three views. **Clients** lists the devices connected through it; a wireless device can be reconnected, bound to a
 node or unbound, and a click on a connected device opens **Devices** (4.8); each device shows its picture or device type icon, and a click on the icon opens that device's **Device picture** dialog on the Devices page (4.8.1a). **Network** shows the WAN status (the
 router) or the uplink (a node), the port states, the backhaul link and one card per radio, with traffic figures when
@@ -6179,8 +6353,14 @@ reports no rate). The cards a member serves (fronthaul) show Current and Average
 backhaul connection priority, preferred Wi-Fi uplink AP, link aggregation, the radios, reconnect, reboot and remove.
 The **System Settings** tab holds Ethernet-only backhaul, the system LED switch with its schedule (the stock
 scheduler), the roaming block list (4.25), and system reset and reboot. The menu shows on a router that can be an
-AiMesh router in its current mode. AiMesh's sync and discovery services are closed vendor binaries (1.1). Related: adding a new Reaper node (2.2), node firmware updates (4.14), backhaul parking (4.10.13), the
-roaming block list (4.25) and **Keep devices that a node claims** (4.27.10).
+AiMesh router in its current mode. AiMesh's sync and discovery services are closed vendor binaries (1.1).
+
+**The Location box.** A custom location may not hold `"`, `<`, `>` or a control character (a TAB pasted from a table
+cell, for example), and is at most 32 bytes (letters outside ASCII take more than one; on a model without UTF-8 network
+names only ASCII is taken). A location or model name a node reports, and the model name of a device found by **Add
+AiMesh Node**, is shown as text on every page; in the search list a found device's model name keeps only letters,
+digits, spaces and `_ ( ) + . -` (v4.1.0). Related: adding a new Reaper node (2.2), node firmware updates (4.14), backhaul parking (4.10.13), the
+roaming block list (4.25) and **Keep devices that a node claims** (4.27.11).
 
 From the image after v3.8.2 a device connected with MLO shows the MLO icon on the AiMesh tab, and *MLO* as its band
 in the client list, whenever Reaper's own device scan knows it is MLO: on the main router and in Access Point mode,
@@ -6230,7 +6410,7 @@ offers the DHX2 login only (v3.7.2). The backup folder is root's own on the volu
 6. **USB choice.** An ext4 stick that stays in the router is the right home for traffic history, the syslog mirror and incident dumps. FAT32 is for disks you carry about. Keep the file share closed to untrusted users if the store is on it.
 7. **Apply, test, then Keep.** On the Firewall and Policy Routing pages, make the change from a device the rule does not touch, confirm what you meant to allow still works, then press Keep. If you are not sure, let the timer run; reverting is free.
 8. **After every upgrade**, look at: the System Log for migration lines (`gatekeeper: device list migrated …`, `rule list migrated …`, `N list(s) migrated …`) and any `hwqos … REJECTED` or `FATAL` line; the Firewall **Status** tab (engine active? exposure as expected?); the Warden tile (countries amber?); the Gatekeeper state (Enabled, not Arming/Not enforcing); the About page's patch count; and — if you run QoS Classful — that you still have IPv4. Then take a fresh Reaper settings export.
-9. **Read the diag FINDINGS first.** The report's top block is a list of one-line verdicts the script derives itself: an nvram value near the 1 KB cap, an un-migrated Gatekeeper list, a stuck `nvram`/`iptables` reader, a D-state process, a daemon enabled but not running, a missing cron line, an old direct firewall hook or a missing front chain, rules that failed to load, a conntrack table over 80 %, a WAN link stuck at 10/100 Mb/s, a Wi-Fi station with hundreds of disassociations, or a `/jffs` that is unmounted, read-only, nearly full or unwritable. Most field problems to date would have been named there; check it before reading the sections. The syslog-history part of the report (station churn, deauth errors, DHCP discover sources, boot and panic counts) is what separates "the router did it" from "one client is flapping".
+9. **Read the diag FINDINGS first.** The report's top block is a list of one-line verdicts the script derives itself: an nvram value near the 1 KB cap, an un-migrated Gatekeeper list, a stuck `nvram`/`iptables` reader, a process stuck in D-state (since diag v1.3.63 only one seen in D in every one of 10 samples over 2 s - a short uninterruptible sleep, such as a kernel worker napping in a PHY link poll, is listed in 12b as *D-brief* and is not a finding; the age printed there is how long the process has existed, not how long it was in D), a daemon enabled but not running, a missing cron line, an old direct firewall hook or a missing front chain, rules that failed to load, a conntrack table over 80 %, a WAN link stuck at 10/100 Mb/s, a Wi-Fi station with hundreds of disassociations, or a `/jffs` that is unmounted, read-only, nearly full or unwritable. Most field problems to date would have been named there; check it before reading the sections. The syslog-history part of the report (station churn, deauth errors, DHCP discover sources, boot and panic counts) is what separates "the router did it" from "one client is flapping".
 10. **Leave logging off** on the Firewall Logging tab and Warden's drop log except while you are diagnosing something; a busy line can write thousands of lines a minute, which costs CPU and rolls the entries you need out of the firewall log's RAM ring (4.1.12).
 11. **Leave the extras off** unless you use them: the Advisor's network-diagnostics tick-box, the router-self filter in Warden, the Traffic latency probe, and the accelerator health probe in `rwatch` (`rwatch_gdx=1`) are all opt-in for a reason.
 
@@ -6265,16 +6445,21 @@ offers the DHX2 login only (v3.7.2). The backup folder is root's own on the volu
 | Dreadwatch shows a *Not recorded* tile | Bastion › Dreadwatch | More than 50 blocked lookups a second, typically one device retrying a blocked name in a loop. Blocking is unaffected; the records beyond the limit are counted, not kept. The *Devices* card shows which device. |
 | Wallguard: a newly ticked list stays *not downloaded yet* after **Save** | Bastion › Wallguard, the list's *State*; log `wallguard` | Save downloads a list that has no copy yet; if it still reads *not downloaded yet*, that download failed and the State says why. Check the internet connection, then **Update lists now** (4.3.3.2). |
 | Wallguard: a list reads *blocked by Warden (…)* | Bastion › Wallguard, the list's *State* (hover for the address) | Warden's router-traffic filter drops the list's server. Whitelist that address on the Warden tab, or untick the list (4.3.1.8). |
-| Wallguard shows a banner that devices' DNS lookups are sent straight to another address | Bastion › Wallguard; Firewall › Service Intercept; LAN › DNS › DNS Director; a VPN client in *Exclusive* DNS mode with VPN Director rules | A port-53 redirect sends lookups past the router's resolver, so Wallguard and Dreadwatch never see them. Remove the redirect, or point that server's upstream at the router (4.3). |
+| Wallguard shows a banner that devices' DNS lookups are sent straight to another address | Bastion › Wallguard; Firewall › Service Intercept; LAN › DNS › DNS Director; a VPN client in *Exclusive* DNS mode with VPN Director rules or Policy Routing source or MAC rules | A port-53 redirect sends lookups past the router's resolver, so Wallguard and Dreadwatch never see them. Remove the redirect, or point that server's upstream at the router (4.3). |
 | A remote OpenVPN or IPsec user cannot connect while Warden blocks countries or uses feeds | Warden with **Log dropped packets** on; log `REAPER-WARDEN` | Only enabled WireGuard servers' listen ports are exempt. Whitelist the user's address, or connect through WireGuard (4.3.1.13). |
 | Dreadwatch or Wallguard: a source of your own says it sends an API key but no key is saved | The source's **Modify** | Enter the key there; it is stored write-only and never shown again (4.3.2.4). |
-| Dashboard shows an amber bar: *N unreviewed change(s) to scripts, cron entries or exposure settings* | Firewall › Status, the Security review card; log `rwatch: security review:` | The self-monitor found a difference from the baseline you accepted (4.1.1b). Read the list: your own change → **Accept**; a script, cron entry or forward you did not make → treat it as a compromise and check the diagnostics report. Nothing has been undone. |
-| Security Review row is amber *Baseline* after a reboot; the review card says *no report yet* | Dashboard; Firewall › Status, the Security review card | Not a fault: the report lives in RAM, and the first check after a boot waits out the 5-minute boot grace and the next five-minute tick — up to 10 minutes. The row turns green (or red) on its own. |
+| Dashboard shows an amber bar: *N unreviewed change(s) to scripts, cron entries or exposure settings* | Firewall › Alerts, the Security review card; log `rwatch: security review:` | The self-monitor found a difference from the baseline you accepted (4.1.1b). Read the list: your own change → **Accept**; a script, cron entry or forward you did not make → treat it as a compromise and check the diagnostics report. Nothing has been undone. |
+| Security Review row is amber *Baseline* after a reboot; the review card says *no report yet* | Dashboard; Firewall › Alerts, the Security review card | Not a fault: the report lives in RAM, and the first check after a boot waits out the 5-minute boot grace and the next five-minute tick — up to 10 minutes. The row turns green (or red) on its own. |
 | Log line `httpd: reaper: a request for the removed address <name> came from <address> (written once per boot)` | System Log | Something on your network asked for a request address that v3.8.4 or a later release removed (1.2): an add-on page, a script, the ASUS app. Harmless; it tells you what to update. The notice is temporary and goes away after the next stable version. |
-| Security Review card shows an amber row *This baseline has no seal* after updating | Firewall › Status, the Security review card; log `rwatch: security review: the baseline on this router has no seal` | Expected once after updating to v3.8.4: older firmware did not seal the baseline. Check the list and press **Accept current state as baseline**. |
+| Security Review card shows an amber row *This baseline has no seal* after updating | Firewall › Alerts, the Security review card; log `rwatch: security review: the baseline on this router has no seal` | Expected once after updating to v3.8.4: older firmware did not seal the baseline. Check the list and press **Accept current state as baseline**. |
 | Red row *The accepted baseline or the watch rules were changed outside this page*; dashboard bar is red | The same card; log `rwatch: security review: the accepted baseline or the watch rules were changed outside the Firewall page (fingerprint sealed ..., found now: ...)` | `/jffs/reaper/review/baseline` or `/jffs/reaper/review/rules` was changed without an Accept on the card (SSH, a script, a settings import with other rules, a restore of older router settings). Review the whole list; accept it if it is yours. |
-| The Security Review is still on after a settings import or a script that posts settings; log `review: switching the security review off through a settings file REFUSED` (or `through the settings handler`) | System Log; Firewall › Status, the Security review card | Intended (v3.8.4): only the card's own switch turns the review off. The import reports that value as rejected; everything else in the file is applied. |
-| `rwatch: security review: N failed ssh logins from <address>` and a notice on the review card | Firewall › Status, the Security review card; `/jffs/security_recored.log`; the dropbear lines in the system log | A password-guessing run. Over IPv4 the stock guard locks the source after its own threshold; over IPv6 from the internet the router now allows 5 new SSH connections a minute per /64 (2.9). If you do not need SSH from the internet, set SSH to LAN only on the Administration page — the notice is information, nothing has been undone. |
+| The Security Review is still on after a settings import or a script that posts settings; log `review: switching the security review off through a settings file REFUSED` (or `through the settings handler`) | System Log; Firewall › Alerts, the Security review card | Intended (v3.8.4): only the card's own switch turns the review off. The import reports that value as rejected; everything else in the file is applied. |
+| Wi-Fi went down on every band at once; log `wireless: Wi-Fi switched off on all radios (Wi-Fi button or radio switch command)` | System Log | The Wi-Fi button was pressed (or the WPS button, where it is set to switch the radios), or a script ran the radio switch command. Press the button again; the matching `switched on` line follows. |
+| Port forwards, a VPN server or remote access cannot be reached from the internet; log `WAN Connection: WAN(0): the internet does not see this router's WAN address ...` | System Log (written once per connection) | The router is behind another router (double NAT), the provider uses carrier-grade NAT, or the connection is mobile broadband. Forward the ports on the upstream router or put it in bridge mode, or ask the provider for a public address. |
+| `rwatch: security review: N failed ssh logins from <address>` and a notice on the review card | Firewall › Alerts, the Security review card; `/jffs/security_recored.log`; the dropbear lines in the system log | A password-guessing run. Over IPv4 the stock guard locks the source after its own threshold; over IPv6 from the internet the router now allows 5 new SSH connections a minute per /64 (2.9). If you do not need SSH from the internet, set SSH to LAN only on the Administration page — the notice is information, nothing has been undone. |
+| **Test** on the Alerts tab says *Not sent*, or an alert never arrives | Firewall › Alerts: the line beside **Test** and the last error of the destination; log `rnotify:` | The text names the cause and keeps the code: `curl 6`, `7` or `28` = the service was not reached (DNS, no route, timeout: check the internet connection and the server name); `curl 60` = its certificate was not accepted (often a wrong clock: check the time); `HTTP 401` or `403`, or `curl 67` for email = the token, password or address was refused; `HTTP 404` = wrong topic or address; `HTTP 429` = the service is limiting messages. *This destination is not filled in* = a required box is empty. |
+| Alerts are on but nothing is sent; the tab says *Waiting for the router clock to be set* | Firewall › Alerts; Administration › System, the time settings | TLS needs the correct time. Events wait and go out once the clock is set (NTP needs the internet connection). |
+| A message *Alert settings were changed* arrives and you did not change them | Firewall › Alerts; log `reaper-audit: alerts save`; the Security Review card (item `alert_dest`) | Someone with access to the web interface changed where alerts go or switched them off. The message went to the destination as it was before the change. Change the admin password and review the tab. |
 | `rwatch: FAILURE detected: front-chain-drift` about 8 minutes after every boot, with an incident dump each time | Log `rwatch` line `rule(s) ahead of the Reaper hook ...` (names the rule); `iptables -S FORWARD` | A `firewall-start` / `nat-start` script or an add-on inserts a broad `ACCEPT` at position 1 — typically a VPN helper's interface rule. Make it insert after `REAPER_HOOK` / `REAPER_HOOK_F` (2.9). Listing `ACCEPT` in `front_exempt` does nothing. |
 | A phone on mobile data cannot reach the router's WireGuard server while Warden blocks countries or uses feeds | Firmware version; Warden page | Fixed in v3.6.5: Warden lets UDP through to the listen port of each enabled WireGuard server (packets to the router only) and re-applies when a server is switched on or off or its port changes. OpenVPN and IPsec servers are not exempted (4.3.1.13). |
 | Router itself cannot reach feeds / DDNS / a VPN peer with Warden's self filter on | Log `REAPER-WARDEN-SELF`; `rwatch: FAILURE detected: warden-self-drop` | That is the feature reporting. The log names the destination; whitelist it or turn the self filter off. |
@@ -6284,6 +6469,7 @@ offers the DHX2 login only (v3.7.2). The backup folder is root's own on the volu
 | LAN throughput dropped after adding a routing rule | Policy Routing page: the WireGuard note under the rules table; log on apply | A destination-list or MAC rule to WireGuard bypasses acceleration for the LAN (4.4). Use a source rule, or an OpenVPN target. |
 | A source rule to a WireGuard client still goes out the WAN, while the same rule to OpenVPN works | Diag §14d (bypass *new/pre/pending*, `table wgcN` route count, last handshake, per-rule packets); log `reaper_pbr: … skip-bypass …` / `blog skip table full`; from the device, `traceroute` to a public address | The accelerator, not the rule, is carrying the flow (4.4.9). A *pending* bypass or a full table means the flow was never diverted; upgrade to v3.1.7 (the bypass is installed when the client starts and a changed target no longer keeps stale verdicts), free a slot if the table is full, and check the client's Allowed IPs cover the destination. |
 | A device behind a source rule to a WireGuard client gets no replies at all | Policy Routing page; firmware version | Fixed in v3.2.4: replies were routed back into the tunnel (4.4.9). Upgrade. |
+| A device behind a Policy Routing source rule shows the tunnel's address but the router's DNS servers in a DNS leak test | VPN client page: **Accept DNS configuration** (OpenVPN) or **DNS Server** (WireGuard); firmware version | Before v4.1.0 the client's DNS redirect covered VPN Director rules only. From v4.1.0 a source or MAC rule is covered as well (4.4.9); the OpenVPN client must be in *Exclusive* mode. |
 | An ASN list or a country list reads *not used by a rule*, *loads after Apply* or *no source answered* | Policy Routing: the list's **Loaded** and **Source** columns; System Log `reaper_fw: lists:` | A list is loaded only while an enabled rule uses it, after **Apply**. *no source answered* names what each source said; with Warden's **Also filter the router itself** on, a blocked country that covers a source stops the router's own download (4.4.4a). The list already loaded stays in use. Press **Update now** after fixing the cause. |
 | An AS number is routed but some of that service's traffic still leaves by the other path | `ipset test rwfw_<list> <address>` for the address in question | The address is not announced under that AS number: content served from inside your ISP, or a customer network with its own number (4.4.4a). Add a domain list, or the other AS number. |
 | An AiMesh node drops off after adding a broad firewall, Service Intercept or Policy Routing rule | Firmware version; Firewall → Rule Status | Fixed in v3.6.5: the rules engine, Service Intercept and Policy Routing skip a paired node's own traffic, as Gatekeeper does (4.1.3). A node that joins after the rules were applied is exempt within one watchdog tick (5 minutes). |
@@ -6312,6 +6498,12 @@ offers the DHX2 login only (v3.7.2). The backup folder is root's own on the volu
 | Guest Portal: the phone never shows the sign-in page, or signed-in guests have no internet | Diag section 4d (portal networks, chilli, the portal listener, watchdog restarts, REAPER_GUN); log `watchdog` / `chilli` | chilli not running: save the network on the Network page (the watchdog restarts it at most three times a boot). REAPER_GUN written but not hooked: a firewall restart puts it back. |
 | Header says **No internet** in red, or IPv6 is missing after an ISP outage | Header WAN pill tooltip; **WAN → WAN Ports**, Network Monitoring; diag section 5 | *No internet* means the router's own internet check fails on the line (v3.7.7) - check the targets on WAN Ports. IPv6 is asked for again once after an outage; if it stays missing, apply the IPv6 page once. |
 | The login page says this address is refused | Wait 5 minutes, or sign in from another device | Five wrong passwords lock that address for 5 minutes (4.27.2). |
+| One device cannot open the web interface for a while; the System Log says `connections from <address> are closed on arrival` | System Log; that device's open browser tabs, scripts or monitoring tools | Its requests kept the web server busy without signing in (4.27.2). The refusal ends by itself (30 s, up to 10 minutes); close whatever keeps half-open connections to the router. An address that signed in during the last week is never refused. |
+| After updating to v4.1.0 an SSH client warns that the router's host key changed | Administration › System › SSH (4.27.3) | Expected once: the router's ECDSA host key was replaced (dropbear CVE-2026-146431). On your own LAN, remove the old entry (`ssh-keygen -R <router address>`) and accept the new key. |
+| The login page no longer moves to the router's name | Administration › Tweaks, *Redirect the login page* (4.27.11) | Since v4.1.0 it moves to an https address only, and only when the browser accepts the router's certificate for that name. Open the router over https, or install a certificate for the name. |
+| Alerts will not save: *On ntfy.sh without an access token the topic needs at least 16 characters* | Firewall › Alerts, ntfy (4.1.1c) | The topic is the only lock on the public server. Press **Generate** (or type 16 characters or more), subscribe to the new topic in the ntfy app, Save. Your own ntfy server, or an access token, has no length rule. |
+| Telegram: *no message with the code was found* | Firewall › Alerts, Telegram (4.1.1c) | Send the code the line shows to your bot (not to another chat), then press **Find chat ID** again. |
+| A script or bookmark that downloaded `Settings_<model>.CFG` gets nothing | Administration › Backup & Restore (2.5) | The stock settings download address is gone (v4.1.0). Use **Export settings** or **Download full backup**. |
 | `custom_script: /jffs/scripts/<name> exited with status N: …` | `/tmp/reaper/script-<name>.log`; diag section 13 | The script ran and a command in it failed (2.9). The log line quotes the last thing it printed. |
 | Firewall page: the collector line shows *lost* or *held back* lines | Firewall → Logging; diag section 14 | *Held back*: a rule passed 10,000 lines a second; the packets were handled, only lines were skipped. *Lost*: the kernel dropped a batch under load. Log less (Drop instead of Both). |
 | Wallguard or Encrypted DNS behaves differently than the page says | Diag section 14h (table, list states, last build, rednsd listeners, the block chain) | The FINDINGS name what is missing: a list that failed, a skipped build, a listener that could not bind, the block chain absent. |
@@ -6370,7 +6562,7 @@ offers the DHX2 login only (v3.7.2). The backup folder is root's own on the volu
 - **RFC 4638 / baby jumbo** — the PPPoE extension that allows a 1500-byte MTU by widening the WAN port to 1508; requires provider support and both MTU and MRU above 1492.
 - **rtrafd** — the Traffic Analyzer collector.
 - **rwatch** — the health watchdog (every 5 minutes): WAN first-hop ping, loopback DNS, the Warden self-lockout canary, Policy Routing self-heal, hung-nvram reaping, the optional accelerator probe, the PPPoE stale-session re-dial; writes incident dumps on first failure.
-- **Security review** — the self-monitor's advisory drift check (2.9): `/jffs` scripts, configs and SSH keys, add-on files, cron entries and the exposure settings, compared against a baseline you accepted on the Firewall page's Status tab; amber dashboard bar and one log line per change set, nothing undone. Watch rules set what is hashed, checked for existence only or ignored; every acceptance is logged.
+- **Security review** — the self-monitor's advisory drift check (2.9): `/jffs` scripts, configs and SSH keys, add-on files, cron entries and the exposure settings, compared against a baseline you accepted on the Firewall page's Alerts tab; amber dashboard bar and one log line per change set, nothing undone. Watch rules set what is hashed, checked for existence only or ignored; every acceptance is logged.
 - **SDN / Guest Network Pro** — ASUS's per-network profiles (guest, IoT, VLAN). Gatekeeper enforces on every one; the Traffic Analyzer labels each by name and VLAN.
 - **Warden** — the threat-feed, country and manual IP blocking layer.
 - **Wallguard** — the router's ad and tracker blocker (4.3.3): block lists compiled into one table every resolver on the router shares, with per-device profiles, Unbreak and Why?.
@@ -6428,7 +6620,7 @@ Earlier editions of this guide also listed `psc6g` (6 GHz preferred scanning cha
 `0` to `1`. On every model in the fleet the stock factory value was already `1`; the stock table's
 second, conflicting entry applies only to two unrelated ASUS models.
 
-Reaper also **adds 135** entries of its own (8.2) and **removes 18** that belong to features it strips
+Reaper also **adds 140** entries of its own (8.2) and **removes 18** that belong to features it strips
 out: AiCloud and WebDAV (`enable_webdav`, `st_webdav_mode`, `webdav_proxy`, `webdav_aidisk`,
 `webdav_http_port`, `webdav_https_port`, `acc_webdavproxy`, `enable_webdav_captcha`,
 `enable_webdav_lock`, `webdav_acc_lock`, `webdav_lock_interval`, `webdav_lock_times`,
@@ -6519,7 +6711,7 @@ on every network with Main Network ticked in Access Intranet can find each other
 those networks only. A network with **AP Isolation** on, a network without intranet access and a Guest
 Portal are left out, and on the last two the router no longer answers mDNS at all. Off (`0`): each network sees only its own devices. `reaper_mdns_types` empty (v3.8.4): every kind of device is relayed. Set from **Only chosen kinds of devices** to presets (`print`, `airplay`, `cast`, `homekit`, `audio`) and service types, comma-separated, at most 16 types expanded: only those are relayed between the main network and the Access Intranet networks (4.21.8). Carried by the settings file. Per guest network (stored with the network's own Wi-Fi settings; their three template rows are in this count): `apgN_rg_devs` (the devices ticked in Reach these main-network devices) and `apgN_rg_mdns` (the Device discovery service types), both empty at factory and cleared when the network is deleted (4.21.2), and `apgN_ap_isolate_lan` `0` (the network's **AP Isolation** choice: `0` Wi-Fi only, `1` Wi-Fi and LAN ports; set to `0` for a new network and cleared when the network is deleted).
 
-**Login page redirect address** (Administration › Tweaks, 4.27.10) — `reaper_dut_redir_proto` `https`,
+**Login page redirect address** (Administration › Tweaks, 4.27.11) — `reaper_dut_redir_proto` `https`,
 `reaper_dut_redir_host` empty, `reaper_dut_redir_port` empty: with the redirect switch (`http_dut_redir`) on, the
 login page moves to the stock router domain name, as before. A name typed here replaces it (with that protocol, and
 that port or the router's own one). Kept in the settings file (Backup).
@@ -6532,7 +6724,7 @@ ports are never isolated. It covers every network on the main subnet.
 save restarts Wi-Fi at once, as stock. `1`: a create / edit / switch-on is saved at once and its Wi-Fi restart waits
 for **Apply now** (or for the next change that runs at once); kept in the settings backup.
 
-**Colour-blind mode** (Administration › System, tab Accessibility, 4.27.7) — `reaper_cbmode` `0`: the standard
+**Colour-blind mode** (Administration › System, tab Accessibility, 4.27.8) — `reaper_cbmode` `0`: the standard
 colours. `1`: every page, the sign-in page included, uses the colour-blind palette; kept in the settings backup.
 
 **No setuid on USB disks** (Administration › System, tab Hardware, USB) — `reaper_usb_nosuid` `0`: USB volumes are
@@ -6568,7 +6760,7 @@ certificate under WAN › DDNS), `reaper_ledns_provider` `cf`, `reaper_ledns_dom
 empty: they are the last request's state, written by the router for the page.
 
 **Self-monitor** (2.9, 4.13) — `rwatch_enable` **`1`**, `rwatch_iv` `5` minutes, `rwatch_review` `0` (the
-security review, Firewall › Status: off until you switch it on; its watch rules file starts empty, so
+security review, Firewall › Alerts: off until you switch it on; its watch rules file starts empty, so
 the built-in defaults apply),
 `reaper_wanbounce_enable` **`1`**. The WAN bounce fires only on a PPPoE link that has failed all
 three reachability probes after the boot grace period.
@@ -6680,6 +6872,7 @@ turn it on. The key column is what to read with `nvram get` when you want to che
 | Encrypted DNS (DNS-over-HTTPS server for devices, 4.3.4) | Off | `reaper_doh_srv` `0` |
 | Block encrypted DNS that goes around the router (4.3.4.6), both switches | Off | `reaper_doh_block` `0`, `reaper_dot_block` empty (follows `reaper_doh_block`) |
 | Security review | Off | `rwatch_review` `0` |
+| Alerts (4.1.1c) | Off | `rnotify_enable` `0`; no destination saved |
 | Parental controls | Off | `MULTIFILTER_ALL` `0` |
 
 **Wireless** (every radio unless a row says otherwise)
@@ -6725,6 +6918,7 @@ turn it on. The key column is what to read with `nvram get` when you want to che
 | OpenVPN clients | None start at boot | `vpn_clientx_eas` empty |
 | WireGuard server, clients | Off, none enabled | `wgs_enable` `0`, `wgc_enable` `0` |
 | IPsec server | Off | `ipsec_server_enable` `0` |
+| IPsec post-quantum key exchange (IKEv2, ML-KEM) | Off | `ipsec_pqc` `0` |
 | PPTP server | Off | `pptpd_enable` `0` |
 | VPN Director, Policy Routing | No rules; Policy Routing off | `reaper_pbr_enable` `0` |
 
@@ -6812,7 +7006,9 @@ for two choices of Operation Mode (4.27): **Repeater** and **AiMesh Node** run t
 modes. Access Point, Media Bridge and the return to Router use Reaper's own step page, and AiMesh → Add node is part of
 the AiMesh page. The other setup routes into the wizard are closed: the default setup address sends you to the
 dashboard, there is no first-use redirect while the WAN is down, and the landing after a LAN subnet change is the
-dashboard. The wizard follows the colour-blind switch (4.27.7).
+dashboard. The wizard follows the colour-blind switch (4.27.8). Since v4.1.0 an address of the wizard no longer
+starts an AiMesh search on its own (use **Add AiMesh Node** on the AiMesh page, 4.31.1), and the wizard's settings
+upload works only on a router that is not set up yet (2.5).
 
 ### 9.4 Kept for an AiMesh node
 
@@ -6823,7 +7019,10 @@ node serves them. On the main router their addresses open Reaper's Network Print
 
 `SDN/sdn.html` (the stock network editor) and `internet_speed.html` (the stock speed test) stay, with the files they
 load, because a closed library in the firmware names them and it cannot be checked when it asks for one. They are not
-in the menu, carry no Reaper styling, and Reaper's Network (4.21) and Internet Speed pages replace them.
+in the menu, carry no Reaper styling, and Reaper's Network (4.21) and Internet Speed pages replace them. Since
+v4.1.0 a browser that asks for either of them, or for the stock MLO page (`mlo.html`), gets the Reaper page instead
+(Network, Internet Speed, Wireless > MLO); the ASUS Router app, with its opt-in on (4.27.2), still gets the stock
+page, and an AiMesh node serves them as before.
 
 ### 9.6 Kept for add-ons
 
@@ -6864,6 +7063,7 @@ the add-on's author can be told.
 ### 9.7 Why these were kept
 
 Each file above is still loaded by something that works, or may be: a mode change, an AiMesh node, closed code, or an
-add-on. Removing one would break that flow for no benefit a user can see. Everything else the stock interface used
+add-on. Removing one would break that flow for no benefit a user can see. Since v4.1.0 the kept stock pages open only
+from the router's own pages: a link to one of them from another site lands on the dashboard. Everything else the stock interface used
 was removed from the image, including the language-pack strings that only the removed pages displayed (about 430 KB
 across the 25 languages). Every string a shipped page displays is still present in every language.

@@ -67,7 +67,7 @@ or a release with no reproducible provenance.
 | 1 | `patches/` | The build *is* the series. A missing rung silently builds the previous version. |
 | 2 | `EXPECTED_VERSION` in `public-build.yml` | Asserted after the series is applied; a mismatch aborts the run by design. |
 | 3 | `provenance/manifest.json` | `patch_count` is the key CI matches on; without an entry the build warns and the release is not self-verifying. |
-| 4 | `overlays/*.patch` | Only if the rung touches a file a per-model overlay also patches — then sibling builds conflict. |
+| 4 | `overlays/*.patch` | Only if the rung touches a file a per-model overlay also patches — then sibling builds conflict. After any regeneration run `ci/check_overlays.py --repin overlays`, review each printed change and commit `overlays/identity-pins.txt` with them. |
 | 5 | `.github/pii-allowlist.txt` | Path-matched, so any renumber invalidates it. |
 
 One command does all five, plus the sibling fan-out:

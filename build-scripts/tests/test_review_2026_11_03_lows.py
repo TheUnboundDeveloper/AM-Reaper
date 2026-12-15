@@ -164,7 +164,8 @@ for f in ("aimesh/aimesh_topology.html", "Main_Password.asp", "Reaper_Firmware.a
 # ---------------------------------------------------------------- daemons and scripts
 wg = rd(os.path.join(SRC, "wallguard/wallguard.sh"))
 pin("wallguard/wallguard.sh", "D-1: the update gates a download through list_gate before the swap",
-    has=("list_gate() {", '[ -z "$why" ] && why=$(list_gate "$id" "$L/$id.new")'))
+    # 2026-12-09 (REAPER-SRC-LISTTYPE): the gate is told the feed's kind - an Allow source is test-compiled as one
+    has=("list_gate() {", '[ -z "$why" ] && why=$(list_gate "$id" "$L/$id.new" "$kind")'))
 i_gate, i_mv = wg.find('why=$(list_gate "$id"'), wg.find('mv "$L/$id.new" "$L/$id"')
 check("D-1: ...and the gate comes before the mv", 0 <= i_gate < i_mv, (i_gate, i_mv))
 pin("wallguard/wallguard.sh", "wallguard unbreak: minutes are digits only", has=("case \"$mins\" in ''|*[!0-9]*|??????*) mins=15 ;; esac",))

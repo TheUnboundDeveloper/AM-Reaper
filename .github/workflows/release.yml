@@ -190,12 +190,43 @@ jobs:
               # review 2026-11-30 (F-5): a run id typed by hand must be a run of the build workflow, and not one a
               # pull request started (its author controls that run's workflow file and what it uploads)
               case "$SRC_RUN" in *[!0-9]*) echo "::error::run_id must be a number"; exit 1 ;; esac
-              want_wf=$(sed -n 's/^name: *//p' .github/workflows/public-build.yml | head -n 1)
-              info=$(gh run view "$SRC_RUN" --repo "$GITHUB_REPOSITORY" --json workflowName,event,headBranch --jq '[.workflowName, .event, .headBranch] | @tsv')
-              run_wf=$(printf '%s' "$info" | cut -f1); run_ev=$(printf '%s' "$info" | cut -f2); run_br=$(printf '%s' "$info" | cut -f3)
-              echo "   run $SRC_RUN: workflow '$run_wf', event '$run_ev', branch '$run_br'"
-              if [ "$run_wf" != "$want_wf" ] || [ "$run_ev" = "pull_request" ] || [ "$run_ev" = "pull_request_target" ]; then
-                echo "::error::run $SRC_RUN is not a '$want_wf' run started from this repository's own branches; its artifacts are not published"
+              # review 2026-12-10 (F-7) REAPER-RUNID: the old test compared the workflow's NAME and refused pull-request
+              # runs only: any workflow file on any branch with the same name passed, the branch was printed and
+              # never compared, and the run was not tied to the tag. Now: the run's workflow FILE, started by hand
+              # (the only way the build workflow starts), from one of the two release branches of this repository,
+              # finished green, and built from the very commit the tag names.
+              info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SRC_RUN" \
+                       --jq '[.path, .event, .head_branch, .head_sha, .status, .conclusion, .head_repository.full_name] | @tsv')
+              run_path=$(printf '%s' "$info" | cut -f1); run_ev=$(printf '%s' "$info" | cut -f2); run_br=$(printf '%s' "$info" | cut -f3)
+              run_sha=$(printf '%s' "$info" | cut -f4); run_st=$(printf '%s' "$info" | cut -f5); run_res=$(printf '%s' "$info" | cut -f6)
+              run_repo=$(printf '%s' "$info" | cut -f7)
+              tag_sha=$(git rev-parse HEAD)   # the checkout step above checked out the tag: HEAD is the tagged commit
+              echo "   run $SRC_RUN: workflow file '$run_path', event '$run_ev', branch '$run_br', commit $run_sha, $run_st / $run_res, repository '$run_repo'"
+              echo "   the tag being published names commit $tag_sha"
+              bad=""
+              case "$run_path" in .github/workflows/public-build.yml|.github/workflows/public-build.yml@*) ;; *) bad="it is not a run of .github/workflows/public-build.yml" ;; esac
+              [ "$run_ev" = "workflow_dispatch" ] || bad="${bad:+$bad; }it was started by '$run_ev', not by hand"
+              case "$run_br" in Dev-Uni|Uni-Main) ;; *) bad="${bad:+$bad; }its branch '$run_br' is not a release branch" ;; esac
+              [ "$run_repo" = "$GITHUB_REPOSITORY" ] || bad="${bad:+$bad; }it ran for another repository"
+              # review 2026-12-13: "finished green" was the conclusion of the WHOLE run. The one case this input exists
+              # for - a run whose builds succeeded and whose publish leg failed for a model (the artifact store's 503)
+              # - ends as a failed run, so it was always refused and the only way out was a full rebuild. The run
+              # must be over; when it did not end green, THIS model's build jobs ("<model> MCP", "<model> noMCP": the
+              # build job's name in public-build.yml) must all have succeeded - their artifacts are what is taken.
+              [ "$run_st" = "completed" ] || bad="${bad:+$bad; }it has not finished"
+              if [ "$run_st" = "completed" ] && [ "$run_res" != "success" ]; then
+                jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SRC_RUN/jobs?per_page=100" --jq '.jobs[] | [.name, .conclusion] | @tsv')
+                n_all=$(printf '%s\n' "$jobs" | awk -F'\t' -v m="$M" '$1 == m " MCP" || $1 == m " noMCP"' | grep -c . || true)
+                n_ok=$(printf '%s\n' "$jobs" | awk -F'\t' -v m="$M" '($1 == m " MCP" || $1 == m " noMCP") && $2 == "success"' | grep -c . || true)
+                if [ "$n_all" -ge 1 ] && [ "$n_ok" = "$n_all" ]; then
+                  echo "   the run ended '$run_res', but every $M build job in it succeeded ($n_all): its artifacts are taken"
+                else
+                  bad="${bad:+$bad; }it did not finish green, and not every $M build job in it succeeded ($n_ok of $n_all)"
+                fi
+              fi
+              { [ -n "$run_sha" ] && [ "$run_sha" = "$tag_sha" ]; } || bad="${bad:+$bad; }it built commit $run_sha, the tag names $tag_sha"
+              if [ -n "$bad" ]; then
+                echo "::error::run $SRC_RUN is not published: $bad"
                 exit 1
               fi
             fi

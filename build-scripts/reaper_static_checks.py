@@ -415,7 +415,10 @@ def check_pbr_reassert(router):
                 continue
             nchecked += 1
             window = "\n".join(lines[i:i + REASSERT_LOOKAHEAD])
-            if "reaper_pbr_reassert()" not in window:
+            # 2026-12-14 (REAPER-PBR-ONCE): the flush takes the routing rules and nothing else, so these sites
+            # now call reaper_pbr_reassert_rules() (the script's routing-rules-only mode); the whole re-assert
+            # still satisfies the check.
+            if "reaper_pbr_reassert()" not in window and "reaper_pbr_reassert_rules()" not in window:
                 details.append("%s:%d add_multi_routes() call with no "
                                "reaper_pbr_reassert() within %d lines -- the ip "
                                "rule flush would leave policy routing FAIL-OPEN"

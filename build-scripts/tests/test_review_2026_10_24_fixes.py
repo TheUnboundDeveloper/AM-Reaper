@@ -21,6 +21,7 @@ rsec_* helpers (mask, split, unmask) compiled with stubs: masks per key, unmask 
 Exit 0 pass, 1 fail, 77 skipped (no router source tree).
 """
 import os, re, shutil, subprocess, sys, tempfile
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -90,6 +91,10 @@ if os.path.isfile(os.path.join(SRC, "rc", "reaper_ledns.c")):   # 2026-11-23: Le
     want["reaper_ledns"] = ("/sbin/reaper_ledns run",)
     check("the Let's Encrypt-by-DNS job is installed with the command the table names",
           '"%u %u * * * /sbin/reaper_ledns run"' in read("rc/reaper_ledns.c") and 'eval("cru", "a", "reaper_ledns", line);' in read("rc/reaper_ledns.c"))
+if os.path.isfile(os.path.join(SRC, "rc", "rnotify.c")):   # 2026-12-09 (REAPER-ALERTS): the Alerts sender's minute job
+    want["rnotify"] = ("/usr/sbin/rnotify.sh run",)
+    check("the Alerts job is installed with the command the table names",
+          'eval("cru", "a", "rnotify", "* * * * * " RNOTIFY_SH " run");' in read("rc/rnotify.c") and '#define RNOTIFY_SH\t"/usr/sbin/rnotify.sh"' in read("rc/rnotify.c"))
 check("S-A-8 the review's cron table names exactly the commands rc installs (%d ids)" % len(want), table == want, (table, want))
 check("S-A-8 the skip compares the line's command with the table (an exact whole-line match with one of them), never the id alone",
       "_ex=$(_rv_cron_cmd \\\"$id\\\"); if [ -n \\\"$_ex\\\" ]; then _cm=${l#* * * * * }; _cm=${_cm% #*}; printf '%s\\\\n' \\\"$_ex\\\" | grep -qxF -e \\\"$_cm\\\" && continue; fi" in rw
@@ -111,7 +116,9 @@ check("S-B-4 every Wallguard save checker reads the whole line (%n lands on its 
       # 2026-10-26: a custom list line may carry options after its URL; the rest of that line goes to
       # sh_chk_opts(), which refuses any token it does not know - still "the whole line is read"
       web.count("sh_whole(l, n)") == 6 and 'sscanf(l, "%23s %lx %39[^\\n]%n", id, &m, name, &n)' in web
-      and 'sscanf(l, "custom %d %419s%n", &slot, url, &n) == 2 && slot >= 1 && slot <= 8 && sh_url(url) && sh_chk_opts(l + n)' in web
+      # 2026-12-09 (REAPER-SRC-LISTTYPE): "custom" or "allow" - either way the rest of the line goes to sh_chk_opts()
+      and 'sscanf(l, "custom %d %419s%n", &slot, url, &n) != 2' in web and 'sscanf(l, "allow %d %419s%n", &slot, url, &n) != 2' in web
+      and "return slot >= 1 && slot <= 8 && sh_url(url) && sh_chk_opts(l + n);" in web
       and 'sscanf(l, "%23s %1099s%n", id, ids, &n)' in web
       and 'sscanf(l, "%23s %x %7s %7s%n", id, &d, a, z, &n)' in web and 'sscanf(l, "%23s %u%n", id, &f, &n)' in web
       and 'sscanf(l, "mac %39s %23s%n", a, id, &n)' in web and 'sscanf(l, "net %39s %23s%n", a, id, &n)' in web
@@ -122,7 +129,7 @@ check("S-B-5 the Network Tools argv store takes a 253-byte host name whole", "ch
 
 # ---- the correctness items
 check("Q-B-1 reaper_diag reads the /jffs copy's time with date -r (no stat applet), v1.3.47",
-      "_tdu=$(date -r /jffs/rwarden/dns.k.gz +%s 2>/dev/null)" in diag and "stat -c" not in diag and 'VER="REAPER-DIAG v1.3.62"' in diag)
+      "_tdu=$(date -r /jffs/rwarden/dns.k.gz +%s 2>/dev/null)" in diag and "stat -c" not in diag and diag_ver.ver_line(diag) in diag)
 shp = read("www/Reaper_Wallguard.asp")
 # 2026-11-15 (Wallguard tabs, concept B): the Assign target menu is gone - each Devices row has its own profile menu,
 # drawn from cfg.asg (the saved model, not a pick that a rebuild could drop), and the poll never rebuilds it while open
@@ -241,7 +248,8 @@ check("Q-A-5 rstore ring: streaming line count, a tenth of slack before the trim
       "lines <= maxlines + maxlines / 10" in sio and "chunk[16384]" in sio and "lseek(fd, 0, SEEK_SET)" in sio)
 check("Q-A-6 rwatch review: the single-line settings come from ONE guarded nvram show (_nvs, 0600 temp); a hung read skips the tick; the hashed ones stay on _nv",
       '"_nvs() {\\n"' in nvh and "(umask 077; set -C; : > \\\"$_f\\\")" in nvh and "REAPER_NVS_HELPER" in rw
-      and "if _nvs $RV_NV_S > $RV_TMP/review.nvs; then" in rw and ": > $RV_TMP/review.nvfail" in rw
+      # 2026-12-08 REAPER-REVIEW-WGS: the WireGuard peer keys ride in the SAME guarded read (still one nvram show)
+      and "if _nvs $RV_NV_S $RV_WGP > $RV_TMP/review.nvs; then" in rw and ": > $RV_TMP/review.nvfail" in rw
       and "if [ -f $RV_TMP/review.nvfail ]; then rm -f $RV_TMP/review.nvfail $RV_TMP/review.walk; return 1; fi" in rw
       and "for k in $RV_NV_S; do" not in rw and "for k in $RV_NV_H; do v=\\\"$(_nv $k)\\\"" in rw)
 check("Q-A-7 rwatch: an existing since-stamp is not re-offered", '[ -f \\"$BASE/$_ds.since\\" ] || /usr/sbin/rstore stamp' in rw)

@@ -82,8 +82,11 @@ check("login page: only a name of httpd's shape replaces the stock one (labels, 
       "h.length <= 57" in blk and "/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/" in blk and "!/^[0-9]+$/.test(h.split('.').pop())" in blk
       and "(pr !== 'http' && pr !== 'https')" in blk and "if (!/^[1-9][0-9]{0,4}$/.test(pt) || +pt > 65535)" in blk
       and "ROUTERHOSTNAME = h;" in blk)
-check("login page: the chdom.json probe still decides (an address that does not answer never moves the browser)",
-      "loadScript(domainNameUrl + '/chdom.json?hostname=' + header_info.host);" in lp and lp.find("REAPER-DUT-REDIR") < lp.find("loadScript(domainNameUrl + '/chdom.json"))
+# 2026-12-11 (REAPER-REDIR-PROBE): the probe is an image asked for over https, never a script
+check("login page: the probe still decides (an address that does not answer never moves the browser), and loads nothing that can run",
+      "probeRedirect(domainNameUrl);" in lp and lp.find("REAPER-DUT-REDIR") < lp.find("probeRedirect(domainNameUrl);")
+      and "createElement('script')" not in lp and "/chdom.json?" not in lp
+      and "if (String(base).toLowerCase().indexOf('https://') !== 0) return;" in lp and "im.onload = function(){ chdom(); };" in lp)
 # review 2026-11-24 (REAPER-DUT-REDIR-SELF): and only while the redirect is on
 check("httpd: the typed name counts as this router in the cross-site check (exact, any case, checked again) while the redirect is on",
       re.search(r'const char \*dh = nvram_safe_get\("reaper_dut_redir_host"\);\n\n(\t\t/\*[^\n]*\*/\n)?\t\tif \(!strcmp\(nvram_safe_get\("http_dut_redir"\), "1"\) && dh\[0\] && rdr_host_ok\(dh\) && !strcasecmp\(h, dh\)\)\n\t\t\treturn 1;', src) is not None)

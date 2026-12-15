@@ -1,0 +1,386 @@
+From 5658985c3fca5cdf22813d15ff9e71a8ad2d80f6 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Thu, 10 Dec 2026 16:06:28 -0500
+Subject: [PATCH] policy routing: a device sent through a VPN client uses that
+ client's Exclusive DNS
+
+A source or MAC rule that routes a device through an OpenVPN or WireGuard client whose DNS
+mode is Exclusive now also sends that device's DNS to the client's servers through the tunnel
+(amvpn_routing.c builds the per-client chains; reaper_pbr.c rebuilds them when the rule list
+changes or the timed revert runs). Before, such a device used the tunnel for traffic and the
+router's own resolver for names. The rc.h declaration and the services.c hook of
+reaper_pbr_dns_refresh ride the Alerts commit, which carries both files.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/libovpn/amvpn_routing.c | 179 +++++++++++++++++++++
+ release/src/router/rc/reaper_pbr.c         |  76 ++++++++-
+ 2 files changed, 248 insertions(+), 7 deletions(-)
+
+diff --git a/release/src/router/libovpn/amvpn_routing.c b/release/src/router/libovpn/amvpn_routing.c
+index b8bd8ce312e..dba3084a1e3 100644
+--- a/release/src/router/libovpn/amvpn_routing.c
++++ b/release/src/router/libovpn/amvpn_routing.c
+@@ -29,6 +29,8 @@
+ #include <string.h>
+ #include <unistd.h>
+ #include <ctype.h>
++#include <stdlib.h>
++#include <arpa/inet.h>
+ 
+ #include <shutils.h>
+ #include <shared.h>
+@@ -598,6 +600,149 @@ void amvpn_update_exclusive_dns_rules()
+ }
+ 
+ 
++/* REAPER-PBR-DNS (field report 2026-12-07): Exclusive DNS for Reaper Policy Routing.
++ * The DNSVPN<n> chain built below redirects port 53 for the devices VPN Director sends through a client.
++ * A device sent through the same client by a Policy Routing rule (rc/reaper_pbr.c) was routed into the
++ * tunnel but kept the router's resolver, because only the VPN Director list was read here.
++ *
++ * Policy Routing marks a packet in mangle PREROUTING, which runs before nat PREROUTING, so the lines
++ * written here match on that mark:
++ *   - a source or MAC rule that targets this client: each of its entries, while the packet carries this
++ *     client's mark, is redirected to this client's DNS server;
++ *   - a mark for any other target (another tunnel, the WAN, a block) leaves the chain, so a VPN Director
++ *     line further down cannot redirect the lookups of a flow Policy Routing sends somewhere else.
++ * They go in above the VPN Director lines: Policy Routing takes precedence, as it does for the route.
++ * Matching the mark, not the rule list alone, keeps the redirect and the route together - no mark (the
++ * marking chain is not loaded, an earlier rule won, the sender is an AiMesh node, which is never marked)
++ * means no redirect. IPv4 only, like the chain. A destination rule (domain list, object) names no device
++ * and writes no line.
++ * The mask, the codes and the rule cap are those of rc/reaper_pbr.c (PPBR_MASK, ppbr_target,
++ * PPBR_MAX_RULES); test_pbr_exclusive_dns.py fails when the two files drift apart. */
++#define RPD_MASK	"0x000F0000"
++#define RPD_MAX_RULES	50
++
++/* Policy Routing target name -> its mark code; 0 = not a target */
++static int rpd_code(const char *t)
++{
++	if (!strncmp(t, "OVPN", 4) && t[4] >= '1' && t[4] <= '5' && t[5] == '\0')
++		return t[4] - '0';
++	if (!strncmp(t, "WGC", 3) && t[3] >= '1' && t[3] <= '5' && t[4] == '\0')
++		return 5 + (t[3] - '0');
++	if (!strcmp(t, "WAN"))
++		return 11;
++	if (!strcmp(t, "BLOCK"))
++		return 15;
++	return 0;
++}
++
++/* one IPv4 address or CIDR, as the Policy Routing generator accepts it (the value goes into a root shell line) */
++static int rpd_src_ok(const char *s)
++{
++	char ip[20];
++	struct in_addr a;
++	const char *sl = strchr(s, '/');
++	size_t n = sl ? (size_t)(sl - s) : strlen(s);
++
++	if (n == 0 || n >= sizeof(ip) || strspn(s, "0123456789./") != strlen(s))
++		return 0;
++	memcpy(ip, s, n);
++	ip[n] = '\0';
++	if (inet_pton(AF_INET, ip, &a) != 1)
++		return 0;
++	if (sl) {
++		char *e;
++		unsigned long pl = strtoul(sl + 1, &e, 10);
++
++		if (sl[1] == '\0' || *e || pl < 1 || pl > 32)
++			return 0;
++	}
++	return 1;
++}
++
++/* a hardware address in the one form the rule list holds: six pairs, colons */
++static int rpd_mac_ok(const char *s)
++{
++	int i;
++
++	if (strlen(s) != 17)
++		return 0;
++	for (i = 0; i < 17; i++) {
++		if (i % 3 == 2) {
++			if (s[i] != ':')
++				return 0;
++		} else if (!isxdigit((unsigned char)s[i]))
++			return 0;
++	}
++	return 1;
++}
++
++/* Write the Policy Routing lines of one DNSVPN chain into its dns.sh. self = this client's target name
++ * ("OVPN2", "WGC1"); server = its DNS server, or "" when it has none (then only the leave-the-chain
++ * lines are written). Call it after the VPN Director lines and before the PREROUTING jumps. */
++static void reaper_pbr_dns_lines(FILE *fp, int chain, const char *self, const char *server)
++{
++	char *list, *lp, *rec;
++	struct in_addr a;
++	int mine = rpd_code(self), used[16], pos = 1, nrules = 0, nsent = 0, i;
++
++	if (!mine || !nvram_match("reaper_pbr_enable", "1"))
++		return;
++	if ((list = strdup(reaper_pbr_rl_get())) == NULL)
++		return;
++	if (inet_pton(AF_INET, server, &a) != 1)
++		server = "";
++	memset(used, 0, sizeof(used));
++
++	lp = list;
++	while ((rec = strsep(&lp, "<")) != NULL) {
++		char *en, *desc, *seltype, *selval, *proto, *port, *target, *ep, *ent;
++		int code;
++
++		if (!*rec)
++			continue;
++		if (nrules >= RPD_MAX_RULES)
++			break;
++		if (vstrsep(rec, ">", &en, &desc, &seltype, &selval, &proto, &port, &target) != 7)
++			continue;
++		if (strcmp(en, "1") != 0 || (code = rpd_code(target)) == 0)
++			continue;
++		nrules++;
++		used[code] = 1;
++		if (code != mine || !*server)
++			continue;
++
++		if (!strcmp(seltype, "mac")) {
++			if (!rpd_mac_ok(selval))
++				continue;
++			fprintf(fp, "/usr/sbin/iptables -t nat -I DNSVPN%d %d -m mac --mac-source %s -m mark --mark 0x%X0000/" RPD_MASK " -j DNAT --to-destination %s\n",
++			        chain, pos++, selval, mine, server);
++			nsent++;
++		} else if (!strcmp(seltype, "src")) {
++			ep = selval;
++			while ((ent = strsep(&ep, ",")) != NULL) {
++				while (*ent == ' ')
++					ent++;
++				if (!rpd_src_ok(ent))	/* an IPv6 entry, or one the generator drops as well */
++					continue;
++				fprintf(fp, "/usr/sbin/iptables -t nat -I DNSVPN%d %d -s %s -m mark --mark 0x%X0000/" RPD_MASK " -j DNAT --to-destination %s\n",
++				        chain, pos++, ent, mine, server);
++				nsent++;
++			}
++		}
++	}
++	free(list);
++
++	for (i = 1; i < 16; i++) {
++		if (used[i] && i != mine)
++			fprintf(fp, "/usr/sbin/iptables -t nat -I DNSVPN%d %d -m mark --mark 0x%X0000/" RPD_MASK " -j RETURN\n",
++			        chain, pos++, i);
++	}
++	if (nsent)
++		logmessage("reaper_pbr", "%s: lookups from %d Policy Routing source entr%s go to its DNS server %s",
++		           self, nsent, nsent == 1 ? "y" : "ies", server);
++}
++
++
+ void ovpn_set_exclusive_dns(int unit) {
+ 	char rules[8000], wanrules[8000], buffer[64], buffer2[64], server[20], iface_match[8];
+ 	char *nvp, *entry;
+@@ -695,6 +840,23 @@ void ovpn_set_exclusive_dns(int unit) {
+ 		}
+ 	}
+ 
++	/* REAPER-PBR-DNS: the devices Policy Routing sends through this client (reaper_pbr_dns_lines above).
++	 * Exclusive mode only - this function is also reached for a client in another DNS mode. */
++	if (nvram_pf_get_int(prefix, "adns") == OVPN_DNSMODE_EXCLUSIVE &&
++	    (nvram_pf_get_int(prefix, "rgw") == OVPN_RGW_ALL || nvram_pf_get_int(prefix, "rgw") == OVPN_RGW_POLICY)) {
++		char first[20] = "";
++
++		rewind(fp_resolv);
++		while (fgets(buffer2, sizeof(buffer2), fp_resolv) != NULL) {
++			if (sscanf(buffer2, "server=%16s", server) == 1 && inet_aton(server, &addr)) {
++				strlcpy(first, server, sizeof(first));
++				break;
++			}
++		}
++		snprintf(iface_match, sizeof (iface_match), "OVPN%d", unit);
++		reaper_pbr_dns_lines(fp_dns, unit + WG_CLIENT_MAX, iface_match, first);
++	}
++
+ 	fprintf(fp_dns, "/usr/sbin/iptables -t nat -I PREROUTING -p udp -m udp --dport 53 -j DNSVPN%d\n"
+ 	                "/usr/sbin/iptables -t nat -I PREROUTING -p tcp -m tcp --dport 53 -j DNSVPN%d\n",
+ 	                 unit + WG_CLIENT_MAX, unit + WG_CLIENT_MAX);
+@@ -789,6 +951,23 @@ void wgc_set_exclusive_dns(int unit) {
+ 		}
+ 	}
+ 
++	/* REAPER-PBR-DNS: the devices Policy Routing sends through this client (reaper_pbr_dns_lines above) */
++	{
++		char first[32] = "", *nx = NULL, *sl;
++
++		if (dns[0] != '\0') {
++			foreach_44 (server, dns, nx) {
++				if ((sl = strchr(server, '/')) != NULL)
++					*sl = '\0';
++				if (inet_aton(server, &addr)) {
++					strlcpy(first, server, sizeof(first));
++					break;
++				}
++			}
++		}
++		reaper_pbr_dns_lines(fp_dns, unit, iface_match, first);
++	}
++
+ 	fprintf(fp_dns, "/usr/sbin/iptables -t nat -I PREROUTING -p udp -m udp --dport 53 -j DNSVPN%d\n"
+ 	                "/usr/sbin/iptables -t nat -I PREROUTING -p tcp -m tcp --dport 53 -j DNSVPN%d\n",
+ 	                 unit, unit);
+diff --git a/release/src/router/rc/reaper_pbr.c b/release/src/router/rc/reaper_pbr.c
+index 5e7af2e2a80..b98572ea15b 100644
+--- a/release/src/router/rc/reaper_pbr.c
++++ b/release/src/router/rc/reaper_pbr.c
+@@ -109,6 +109,14 @@
+  *     the bytes; reaper_pbr_rl_get() is the one resolver (draft > confirmed >
+  *     legacy nvram) both rc and httpd use.
+  *
++ * P9. DNS FOLLOWS A SOURCE RULE (v4.0.1, REAPER-PBR-DNS; field report 2026-12-07). A device sent to a VPN
++ *     client by a source or MAC rule uses that client's DNS whenever the client redirects DNS at all
++ *     (OpenVPN: Accept DNS = Exclusive; WireGuard: a DNS server is set) - what VPN Director does for its
++ *     own rules. The lines live in the client's DNSVPN<n> nat chain and are written by libovpn
++ *     (amvpn_routing.c reaper_pbr_dns_lines), which matches the mark this file sets. That chain stays
++ *     libovpn's - built at tunnel up, gone at tunnel down, re-run after a firewall restart. This file only
++ *     asks for the chains that exist to be rebuilt when the rule list changes (reaper_pbr_dns_refresh).
++ *
+  * nvram: reaper_pbr_enable  (runtime: reaper_pbr_active reaper_pbr_armed
+  *        reaper_pbr_err; timer shared: reaper_fw_confirm)
+  * files: REAPER_PBR_RL (confirmed), REAPER_PBR_DRAFT (staged), lastgood/enable
+@@ -1077,7 +1085,11 @@ static int ppbr_gen_rollback(void)
+ 	  "  logger -t reaper_pbr \"commit-confirm: REVERT FAILED (rc=$_rc, $_nf rule(s) failed) - policy routing state is UNKNOWN; apply and keep again, or reboot\"\n"
+ 	  "else\n"
+ 	  "  logger -t reaper_pbr 'commit-confirm: reverted to the last confirmed routing rules'\n"
+-	  "fi\n");
++	  "fi\n"
++	  /* REAPER-PBR-DNS (P9): the DNS lines follow the list just restored. Cron runs this script at the deadline
++	   * with no rc behind it, so it asks rc for the rebuild; rc sets PBR_RC when it runs the script itself
++	   * and rebuilds afterwards (ppbr_rollback_run). */
++	  "[ -n \"$PBR_RC\" ] || service start_reaper_pbr_dns >/dev/null 2>&1\n");
+ 	fclose(f);
+ 	chmod(PPBR_ROLLBACK, 0700);
+ 	chmod(PPBR_ROLLBACK ".rules", 0700);
+@@ -1088,7 +1100,7 @@ static int ppbr_gen_rollback(void)
+ static void ppbr_gen_cc(void)
+ {
+ 	/* reaper 2026-11-18 (review C-D2): the watcher script has one generator, rc/reaper_cc.h */
+-	reaper_cc_gen(PPBR_CC, PPBR_ARMED, PPBR_DEADLINE, PPBR_ROLLBACK);
++	reaper_cc_gen(PPBR_CC, PPBR_ARMED, PPBR_DEADLINE, PPBR_ROLLBACK, NULL);
+ }
+ 
+ static void ppbr_disarm_files(void)
+@@ -1119,6 +1131,52 @@ static int ppbr_run(const char *path, int sets_done)
+  * Entry points.
+  * ------------------------------------------------------------------------- */
+ 
++/* REAPER-PBR-DNS (P9): the DNS half of a source rule. The redirect lines are libovpn's to write, each time a
++ * client's exclusive-DNS chain is built. What is left for this file is to have the chains that exist rebuilt
++ * when the RULE LIST changes - an apply, a revert. Same clear-then-set a VPN Director apply does; a client
++ * that is down, or that redirects no DNS, has no chain and is not touched. */
++static void ppbr_dns_rebuild(void)	/* the caller holds VPNROUTING_LOCK */
++{
++	char p[48];
++	int i, n = 0;
++
++#ifdef RTCONFIG_WIREGUARD
++	for (i = WG_CLIENT_MAX; i > 0; i--) {
++		snprintf(p, sizeof(p), "/etc/wg/dns%d.sh", i);
++		if (!f_exists(p)) continue;
++		amvpn_clear_exclusive_dns(i, VPNDIR_PROTO_WIREGUARD);
++		wgc_set_exclusive_dns(i);
++		n++;
++	}
++#endif
++	for (i = OVPN_CLIENT_MAX; i > 0; i--) {
++		snprintf(p, sizeof(p), "/etc/openvpn/client%d/dns.sh", i);
++		if (!f_exists(p)) continue;
++		amvpn_clear_exclusive_dns(i, VPNDIR_PROTO_OPENVPN);
++		ovpn_set_exclusive_dns(i);
++		n++;
++	}
++	if (n) amvpn_update_exclusive_dns_rules();	/* the port-53 jumps back in their fixed order */
++}
++
++void reaper_pbr_dns_refresh(void)
++{
++	int lock = file_lock(VPNROUTING_LOCK);
++
++	ppbr_dns_rebuild();
++	file_unlock(lock);
++}
++
++/* Run the recovery script from rc, then put the DNS lines back in step with the list it restored. PBR_RC
++ * keeps the script from asking rc for that rebuild itself (it does when cron runs it at the deadline): rc is
++ * the caller here and would be waiting on its own answer. locked = the caller already holds VPNROUTING_LOCK. */
++static void ppbr_rollback_run(int locked)
++{
++	(void)(reaper_script_ok(PPBR_ROLLBACK) && system("PBR_RC=1 sh " PPBR_ROLLBACK " 2>/dev/null"));
++	if (locked) ppbr_dns_rebuild();
++	else reaper_pbr_dns_refresh();
++}
++
+ void stop_reaper_pbr(void)
+ {
+ 	ppbr_cfg_t empty;
+@@ -1173,6 +1231,7 @@ void reaper_pbr_reassert(void)
+  * arm state or nvram. While a commit-confirm candidate is armed it steps
+  * aside and says so: the candidate is about to be kept or reverted, and the
+  * next apply reads the switch. */
++/* Called with VPNROUTING_LOCK held (the vpnrouting restart in services.c): ppbr_rollback_run(1) relies on it. */
+ void reaper_pbr_regen(void)
+ {
+ 	ppbr_cfg_t c;
+@@ -1203,7 +1262,7 @@ void reaper_pbr_regen(void)
+ 					logmessage("reaper_pbr", "VPN settings changed while a routing change awaits confirmation - the pending rules follow it (some rules failed to load)");
+ 				} else if (rc != 0) {
+ 					logmessage("reaper_pbr", "the pending candidate FAILED to re-run after a VPN settings change - rolling back now");
+-					(void)(reaper_script_ok(PPBR_ROLLBACK) && system("sh " PPBR_ROLLBACK " 2>/dev/null"));   /* takes the arm token */
++					ppbr_rollback_run(1);   /* takes the arm token */
+ 					nvram_set("reaper_pbr_err", "E_RUN");
+ 				} else
+ 					logmessage("reaper_pbr", "VPN settings changed while a routing change awaits confirmation - the pending rules follow it");
+@@ -1365,7 +1424,7 @@ void reaper_pbr_apply(void)
+ 	if (!ppbr_gen(PPBR_CAND, !c.enable, &c)) {
+ 		file_unlock(plock);
+ 		logmessage("reaper_pbr", "candidate FAILED to build - rolling back now");
+-		(void)(reaper_script_ok(PPBR_ROLLBACK) && system("sh " PPBR_ROLLBACK " 2>/dev/null"));   /* takes the arm token, clears _err */
++		ppbr_rollback_run(0);   /* takes the arm token, clears _err */
+ 		nvram_set("reaper_pbr_err", "E_BUILD");
+ 		ppbr_cfg_free(&c);
+ 		return;
+@@ -1378,11 +1437,14 @@ void reaper_pbr_apply(void)
+ 		 * candidate - roll back now rather than arm a timer on nothing
+ 		 * (reaper_fw_apply does the same). */
+ 		logmessage("reaper_pbr", "candidate FAILED to run - rolling back now");
+-		(void)(reaper_script_ok(PPBR_ROLLBACK) && system("sh " PPBR_ROLLBACK " 2>/dev/null"));
++		ppbr_rollback_run(0);
+ 		nvram_set("reaper_pbr_err", "E_RUN");
+ 		ppbr_cfg_free(&c);
+ 		return;
+ 	}
++	/* REAPER-PBR-DNS (P9): the rules are live - the exclusive-DNS chains follow the list they came from.
++	 * Ahead of the deadline stamp: this is work, not operator time. */
++	reaper_pbr_dns_refresh();
+ 	/* v3.0.5 (F8): stamp the deadline AFTER the work. It was written before
+ 	 * the sets rebuild and the candidate run, so a 60 s window was ~54 s of
+ 	 * operator time; the announced figure and the real one now agree. A
+@@ -1390,7 +1452,7 @@ void reaper_pbr_apply(void)
+ 	 * armed-forever state - so it is treated like a candidate that failed. */
+ 	if ((f = fopen(PPBR_DEADLINE, "w")) == NULL) {
+ 		logmessage("reaper_pbr", "could not write the deadline - rolling back now");
+-		(void)(reaper_script_ok(PPBR_ROLLBACK) && system("sh " PPBR_ROLLBACK " 2>/dev/null"));
++		ppbr_rollback_run(0);
+ 		nvram_set("reaper_pbr_err", "E_NORECOVERY");
+ 		ppbr_cfg_free(&c);
+ 		return;
+@@ -1464,6 +1526,6 @@ void reaper_pbr_rollback(void)
+ 		logmessage("reaper_pbr", "rollback requested but no recovery script exists");
+ 		return;
+ 	}
+-	(void)(reaper_script_ok(PPBR_ROLLBACK) && system("sh " PPBR_ROLLBACK " 2>/dev/null"));
++	ppbr_rollback_run(0);
+ 	reaper_fw_lists_sync();	/* REAPER-FW-LISTS-CONFIRM: a list only the reverted rules named goes now */
+ }
+-- 
+2.25.1
+

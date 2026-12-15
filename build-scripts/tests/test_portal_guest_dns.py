@@ -41,7 +41,8 @@ gen = m.group(0) if m else ""
 check("guest resolver config found", bool(gen))
 check("a network without intranet access gets no-hosts; ahs_sw's hosts file only otherwise",
       "\t\tif (reaper_sdn_hide_lan_names(pmtl))\t/* 2026-11-13 (owner): REAPER-GUESTDNS */\n\t\t\tfprintf(fp, \"no-hosts\\n\");\n"
-      "\t\telse if(pmtl->sdn_t.ahs_sw)\n\t\t\tfprintf(fp, \"addn-hosts=/etc/hosts\\n\");\n" in gen)
+      "\t\telse if(pmtl->sdn_t.ahs_sw)\t/* REAPER-DNSMASQ-HOSTS-ONCE: named once, the default read of the same file off */\n"
+      "\t\t\tfprintf(fp, \"no-hosts\\n\"\n\t\t\t\t    \"addn-hosts=/etc/hosts\\n\");\n" in gen)
 check("a portal without VPN: its own forwarder (default / known DoT provider) or the admin's own server(s) as plain DNS; "
       "every other network keeps its servers file",
       "int gn, gi, gm = reaper_guest_dns_mode(pmtl, gu, &gn);" in gen

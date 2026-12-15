@@ -206,7 +206,7 @@ else:
     check("the next started ping clears err and refills", has("ok set=1 n=1 ok=1 rtt=8000 loss=0 err=0 logs=1"))
     check("a new streak inside 10 min is not logged", has("fail_soon set=1 n=0 ok=0 rtt=0 loss=0 err=1 logs=1"))
     check("a new streak after 10 min is logged", has("fail_later set=1 n=0 ok=0 rtt=0 loss=0 err=1 logs=2"))
-    check("the log line names the cause", has("last [rtrafd: latency probe could not start ping ("))
+    check("the log line names the cause", has("last [latency probe could not start ping ("))
     check("clearing the target empties the window", has("cleared set=0 n=0 ok=0 rtt=0 loss=0 err=0"))
     # 2026-10-20 (reviewer: no latency on the live chart): every pushed result advances seq and sets last;
     # a ping that could not start is not a result (seq unchanged); seq survives the window and bucket resets

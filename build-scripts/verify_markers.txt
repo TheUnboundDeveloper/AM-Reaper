@@ -134,7 +134,8 @@ bin/rtrafd|ring cursors aligned to db stamp|1
 usr/sbin/httpd|REAPER-BACKUP 1|1
 usr/sbin/httpd|reaper_restore.cgi|1
 www/Reaper_Backup.asp|rbk_dl|1
-usr/sbin/reaper_diag|REAPER-DIAG v1.3.62|1
+# 2026-12-08 (tooling item 14): version-agnostic - the version has one source, reaper_diag's own VER line
+usr/sbin/reaper_diag|VER="REAPER-DIAG v|1
 usr/sbin/reaper_diag|3c. HARDENING|1
 usr/sbin/reaper_diag|4d. GUEST NETWORKS|1
 usr/sbin/reaper_diag|14h. BASTION|1
@@ -197,7 +198,7 @@ bin/gkd|AiMesh onboarding active|1
 # lines. Missing = a mesh upgrade reboots units mid-sequence, nodes report
 # "3.0.0.6.Reaper_v...", or a Reaper main router cannot manage its nodes' firmware.
 usr/sbin/webs_upgrade.sh|waiting for the AiMesh flash step|1
-usr/sbin/webs_update.sh|3006_102_8_Reaper_v|1
+usr/sbin/webs_update.sh|webs_state_info="${base_info}_Reaper_v${rem_ver}"|1
 usr/sbin/httpd|(normal; the parent is still scored)|1
 # v2.7.3 -- signed update manifest (fail-closed verify in the check script)
 # + rwatch heals under the firewall fcntl lock via the rc applet.
@@ -868,7 +869,7 @@ www/Reaper_WANPorts.asp|!'<% nvram_get(
 # the announced name, the Warden page marks IPv4-only feeds
 sbin/rc|ip6tables -t nat -N REAPER_GKN|1
 sbin/rc|REDIRECT --to-ports 80|1
-sbin/rc|ip6tables -t nat -N REAPER_FWN|1
+sbin/rc|RFWC ip6tables -t nat REAPER_FWN|1
 sbin/rc|-j DNAT --to-destination [%s]:%s|1
 sbin/rc|wan6-internet|1
 sbin/rc|udp6:[%s]:161|1
@@ -1721,7 +1722,8 @@ www/Reaper_EncryptedDNS.asp|REAPER-GUIDE.md#434-encrypted-dns|1
 # 2026-11-02 (guide 4.3 rewrite findings): the Encrypted DNS block exempts AiMesh nodes; Wallguard's Save downloads a
 # list that has no copy yet (wallguard.sh sync); Dreadwatch's device tile counts every device kept; Warden exempts the
 # IPv6 prefix of every LAN-side bridge; Wallguard's bypass banner follows a port-53 jump (VPN Director Exclusive DNS)
-sbin/rc|-A REAPER_EDNS -m set --match-set reaper_aimesh src -j RETURN|1
+sbin/rc|-A REAPER_EDNS -i %s -m set --match-set reaper_aimesh src -j RETURN|1
+sbin/rc|!-A REAPER_EDNS -m set --match-set reaper_aimesh src -j RETURN
 sbin/rc|/sbin/reaper_aimesh_sync|1
 usr/sbin/wallguard.sh|sync() {|1
 usr/sbin/wallguard.sh|(f[2] in J)|1
@@ -1906,7 +1908,7 @@ sbin/rc|vpn_client%c_rgw|1
 usr/bin/reaper_fwsim|vpn_client%d_rgw|1
 usr/sbin/httpd|"omode":[|1
 www/Reaper_VPNDirector.asp|function ovKs(n)|1
-www/Reaper_VPNClient.asp|'vpn_client_enforce', 'vpn_client_if')) S.push('start_vpnrouting' + OU);|1
+www/Reaper_VPNClient.asp|'vpn_client_enforce', 'vpn_client_if', 'vpn_client_adns')) S.push('start_vpnrouting' + OU);|1
 # 2026-11-16 (docs review, image 1) SNMPv3: the user keeps SET for sysContact / sysName / sysLocation only
 # (group / view / access lines in place of rwuser); the module loader left the net-snmp build.
 # test_reaper_snmp_tweaks.py. rc holds the lines only on a build with snmpd.
@@ -2558,6 +2560,9 @@ usr/sbin/httpd|!No connect action in wan_action_hook
 usr/sbin/httpd|"%u","%u","%u","%u","%u"|1
 www/Reaper_WLog.asp|rtx: txPct(r[15], r[16]), rrx: rxPct(r[17], r[18])|1
 www/EN.dict|Rx / Tx retries: of the frames the router received|1
+# 2026-12-08: Rx reads '-' when more frames carry the retry bit than unicast frames arrived (owner's node backhaul read 100%)
+www/Reaper_WLog.asp|retr > got ? NaN : 100 * retr / got|1
+www/EN.dict|Rx shows - when the router counts more frames with the retry bit|1
 # REAPER-ADDON-SKIN (2026-11-27, owner): third-party add-on pages (user<N>.asp, an add-on over a stock address) get the add-on sheet + shell bounce
 usr/sbin/httpd|<link rel="stylesheet" href="/reaper/reaper_addon.css">|1
 www/reaper/reaper_addon.css|#TopBanner,#mainMenu,#subMenu,#footer,.banner1{display:none!important}|1
@@ -2711,3 +2716,367 @@ usr/sbin/webs_update.sh|!no update is looked for or offered
 www/Reaper_Firmware.asp|!IS_ALPHA
 www/Reaper_About.asp|AM-Reaper/blob/Uni-Main/docs/REAPER-GUIDE.md|1
 www/Reaper_Firmware.asp|!AM-Reaper/blob/main/docs
+# v4.1.0 -- post-quantum key exchange (2026-12-06): the web interface's TLS layer names its key exchange list, the
+# hybrid first (it used to pin one classic curve); rc can add ML-KEM to the IKEv2 proposals (ipsec_pqc, off by
+# default) with its switch on the VPN server page; the diagnostics report has section 14i. Missing = browsers get
+# a classic key exchange again, or the switch saves a setting nothing reads.
+usr/lib/libmssl.so|X25519MLKEM768:X25519:secp256r1:secp384r1|1
+sbin/rc|ke1_mlkem768-ke1_mlkem1024|1
+www/Reaper_VPNServer.asp|t_ippq|1
+usr/sbin/reaper_diag|14i. POST-QUANTUM READINESS|1
+# v4.1.0 -- Policy Routing: Exclusive DNS (field report 2026-12-07): a device a source or MAC rule sends through a
+# VPN client uses that client's DNS. libovpn writes the redirect lines (matched on the Policy Routing mark) into the
+# client's own DNS chain; rc rebuilds the chains after an apply or a revert, and the timed revert asks rc for it.
+# Missing = such a device leaves through the tunnel but resolves through the router again.
+usr/lib/libovpn.so|-m mark --mark 0x%X0000/0x000F0000 -j DNAT --to-destination %s|1
+usr/lib/libovpn.so|-m mark --mark 0x%X0000/0x000F0000 -j RETURN|1
+sbin/rc|service start_reaper_pbr_dns|1
+sbin/rc|PBR_RC=1 sh /tmp/reaper_pbr/rollback.sh|1
+# v4.1.0 -- Broadcom's radio power-cycle helper wifi_dsps.sh is NOT installed any more (2026-12-11, owner; it was
+# in early v4.1.0 test images only): it ran files from fixed names in /tmp as root, and the radio crash recovery it
+# was installed for never used it. This manifest cannot assert that a FILE is absent: reaper_verify 8e and the lean
+# test test_dsps_not_shipped.py do.
+# v4.1.0 -- Security Review watches the WireGuard server and Tor (2026-12-08, REAPER-REVIEW-WGS; field suggestion
+# 2026-12-06): the unit keys (switch, Access Intranet, PSK switch) and Tor in RV_NV_S, the peer table as one hashed row
+# wgs_peers read in the same guarded nvram read. Missing = a new WireGuard peer or Access Intranet goes unseen.
+sbin/rc|wgs1_enable wgs1_lanaccess wgs1_psk wgs2_enable|1
+sbin/rc|RV_WGP=$(for _u in 1 2; do _c=1|1
+# v4.1.0 -- the firewall rules engine writes reaper-audit lines (2026-12-08, REAPER-FW-AUDIT): Apply / Keep name the
+# lists the draft changes, Revert / the engine switch / the timer each write one. Missing = a firewall change leaves no
+# audit line.
+usr/sbin/httpd|no-list-changed|1
+usr/sbin/httpd|confirm-timer|1
+# v4.1.0 -- dashboard Wi-Fi posture row reads the networks on the air (2026-12-08, REAPER-DASH-WIFINETS; field
+# suggestion 2026-12-06): each radio's VIFs (mode, PMF, name) instead of the hidden radio-level BSS. Missing = the row
+# reports the internal network and an open or WPA2-only network on the air does not show.
+www/Main_ReaperDash.asp|function wifiNets(wl, vifd, obvif){|1
+www/Main_ReaperDash.asp|hook.push('nvram_char_to_ascii(WLANConfig11b,'+v+'_ssid)');|1
+# v4.1.0 -- AiMesh node clients (2026-12-08, owner: two iPhones on the node read Wired on Gatekeeper and Devices):
+# gkd learns their band from cfg_mnt's live list and their presence from the stock Wi-Fi client tracker
+# (REAPER-GK-MESHBAND). Missing = node devices read Wired again.
+# 2026-12-09 (owner, REAPER-WLOG-NODECOLS): the Wireless Log node cards are name / address / MAC / signal - no Rx / Tx
+# column (the node sends no link rate) and no Connected column. Test images _r5.._r7 filled Connected from the
+# tracker's start, which is the new-device notifier's first-seen time, not an association time (207 h to 1258 h for
+# devices that had just joined). Present = the wrong figure is back on the page.
+bin/gkd|/tmp/allwclientlist.json|1
+bin/gkd|/jffs/wlcnt.json|1
+usr/sbin/httpd|!"wlcnt":{"now":
+www/Reaper_WLog.asp|!DATA.w.c[c.mac]
+www/Reaper_WLog.asp|r.rssi + ' dBm') + '</td></tr>';|1
+www/EN.dict|not its link rate or connected time.|1
+www/EN.dict|!the connected time from the router's Wi-Fi client tracker
+# v4.1.0 -- diag v1.3.63 (2026-12-08, REAPER-DIAG-DSTATE; field report RT-BE88U): 12b counts a D-state process only
+# when it is D in every one of 10 re-samples over 2 s (a kworker's msleep in the PHY link poll read as stuck for 14 h).
+usr/sbin/reaper_diag|in D 10/10 samples over 2 s|1
+# v4.1.0 -- Aura RGB tab (2026-12-08, REAPER-AURA-TAB; owner): Administration > System > Aura RGB on the three models the
+# stock firmware gives a lighting page (GT-BE98, GT-BE98 Pro, GT-BE19000); the stock page address goes to the tab.
+www/Reaper_System.asp|<div class="tab rframe" id="tab_aura">|1
+www/Reaper_System.asp|var AURA = sup('ledg');|1
+www/Reaper_System.asp|x.open('GET', '/set_ledg.cgi?' + LG, true);|1
+www/EN.dict|The Aura RGB lights on this router.|1
+usr/sbin/httpd|Reaper_System.asp?tab=aura|1||RTCONFIG_AURALED
+www/light_effect/light_effect.html|ledg_scheme|1||RTCONFIG_AURALED
+# v4.1.0 -- your own sources: a list type, Deny or Allow (2026-12-09, REAPER-SRC-LISTTYPE; owner): on Wallguard and
+# Dreadwatch a source saved as "allow <slot> ..." is an Allow list - downloaded like the others, its names never
+# blocked. The form opens on Deny. A keyword of its own, so firmware before this skips the line instead of blocking it.
+www/Reaper_Wallguard.asp|<select id="sf_type">|1
+www/Reaper_Wallguard.asp|$('sf_type').addEventListener('change', shSrcShow);|1
+www/Reaper_Dreadwatch.asp|<select id="sf_type" onchange="dwSrcShow()">|1
+www/EN.dict|Deny - block the names on this list|1
+usr/sbin/wallguard.sh|--allow-list $id:$p|1
+usr/sbin/wallguardc|--allow-list ID:F|1
+usr/sbin/httpd|allow %d %419s%n|1
+sbin/rc|allow %d %511s%n|1
+sbin/rc|RW_DALW_CAP=100000|1
+# v4.1.0 -- Alerts (2026-12-09, REAPER-ALERTS; owner): security and change events sent off the network through ntfy, a
+# Telegram bot, a mailbox or a webhook. A second tab on the Firewall page; the Security Review card moved to it.
+# Missing = the tab saves nothing or nothing is ever sent, with no error anywhere.
+www/Reaper_Firewall.asp|<div class="win" data-t="alerts">|1
+www/Reaper_Firewall.asp|<div class="tab" id="tab_alerts">|1
+www/Reaper_Firewall.asp|if(t==='alerts'){alLoad();rvLoad();rvLoadRules();rvLoadLog();alStart();}else{alStop();}|1
+www/Reaper_Firewall.asp|x.open('POST','/reaper_alerts.cgi?http_id='+encodeURIComponent(REAPER_HTTPID)|1
+www/Reaper_Firewall.asp|parts.push(f.k+'=*')|1
+www/Main_ReaperDash.asp|Reaper_Firewall.asp?t=alerts|2
+www/Main_ReaperDash.asp|!Reaper_Firewall.asp?t=status
+www/EN.dict|Alerts are on, but no destination is switched on.|1
+usr/sbin/rnotify.sh|data-urlencode = "text@%s"|1
+usr/sbin/rnotify.sh|EV_DEF=review-change,review-seal,login-lock,login-fail,login-new,fw-apply,fw-revert,watch-critical|1
+usr/sbin/httpd|reaper_alerts.cgi*|1
+usr/sbin/httpd|/jffs/reaper/notify/dest|1
+usr/sbin/httpd|alerts-changed|1
+usr/sbin/httpd|Reaper_Firewall.asp?t=alerts|1
+sbin/rc|* * * * * /usr/sbin/rnotify.sh run|1
+sbin/rc|rnotify) echo '/usr/sbin/rnotify.sh run';;|1
+sbin/rc|_ntf review-change|1
+sbin/rc|alert_dest|1
+sbin/rc|rnotify.sh emit "$RCC_EV" 'the confirm time ran out'|1
+sbin/rc|wan-down|1
+bin/gkd|new-device|1
+usr/sbin/reaper_diag|alerts            : rnotify_enable=|1
+
+# v4.1.0 -- the MLO radio power cycle (REAPER-RCYC, _r11/_r12) is REMOVED (owner 2026-12-10, after MLO off by a radio
+# power cycle left 2.4 and 5 GHz taking no devices on the RT-BE96U, and with no way to prove it on the other models):
+# the MLO switch restarts the router both ways, as stock does, and no boot heal powers radios off. Present = it is back.
+sbin/rc|!reaper-rcyc: begin
+sbin/rc|!/of_node/brcm,supply-names
+www/Reaper_MLO.asp|!reaper_mlo_apply
+# v4.1.0 -- the MLO page returns after the restart (2026-12-10, metal _r12): the shell changes only the #hash, so setting
+# the address the browser is already on left the wait screen up; back() reloads in that case. Missing = stuck screen.
+www/Reaper_MLO.asp|if (top.location.pathname + top.location.hash === u) top.location.reload(); else top.location.href = u;|1
+
+
+# ============================== v4.1.0 -- fixes of the review of 2026-12-10 ==============================
+# -- text a device sends is shown as text (REAPER-OBLIST-ESC, -CFGCL-ESC2, -DUMP-PLAIN2): the Add Node list cleans
+# and escapes a found device's model name; the setup wizard writes it as text and no longer starts a search by its
+# address; the two VPN log answers are plain text. Missing = a name a device sends is read as page markup again.
+usr/sbin/httpd|_()+.-|1
+www/mobile/js/plugins.js|replace(/[&<>\x22\x27]/g, function(c)|1
+www/QIS_wizard.htm|!case "amas_addNode":
+usr/sbin/httpd|!"alias":"%s",
+usr/sbin/httpd|!"ap2g_ssid":"%s",
+usr/sbin/httpd|ajax_ipsec_log.xml|1
+usr/sbin/httpd|ajax_vpnserver_client_status.xml|1
+www/Reaper_AiMesh.asp|if (/[<>]/.test(v)) return|1
+# -- a stock page the image keeps is not opened from another site (REAPER-XSITE-PAGE), and a browser asking for the
+# stock Network / speed-test document gets the Reaper page (REAPER-STOCKDOOR). Missing = those pages open by a link.
+usr/sbin/httpd|top.location.replace('/reaper_shell.asp');|1
+usr/sbin/httpd|sdn.html|1||RTCONFIG_MULTILAN_CFG
+usr/sbin/httpd|internet_speed.html|1||RTCONFIG_OOKLA
+www/SDN/sdn.js|result.loc_text = htmlEnDeCode.htmlEncode(loc_text);|1||RTCONFIG_MULTILAN_CFG
+# -- the login page's move to the router's name fetches nothing that can run, and moves to https only
+# (REAPER-REDIR-PROBE). Present script loader = the old probe is back.
+www/Main_Login.asp|probeRedirect(domainNameUrl);|1
+www/Main_Login.asp|!createElement('script')
+# -- stock addresses that exported or restored settings, or acted, on a session alone are gone (REAPER-STOCKDOORS,
+# -STOCKDOORS2); the wizard's settings restore answers only on a router that is not set up (REAPER-STOCKRESTORE-GATE).
+# A name present in httpd = its row is back.
+usr/sbin/httpd|stock settings restore (upload.cgi) REFUSED|1
+usr/sbin/httpd|!save_all_profile.cgi
+usr/sbin/httpd|!start_config_sync.cgi
+usr/sbin/httpd|!upload_config_sync.cgi
+usr/sbin/httpd|!upload_blacklist_config.cgi
+usr/sbin/httpd|!upload_cfg_cntrl.cgi
+usr/sbin/httpd|!save_rp_2g
+usr/sbin/httpd|!get_ipsec_profile.cgi
+usr/sbin/httpd|!change_lang.cgi
+usr/sbin/httpd|!clean_offline_clientlist.cgi
+usr/sbin/httpd|!uploadIconFile.tar
+usr/sbin/httpd|!modemlog.txt
+# -- dnsmasq: the helper process no longer writes into its result pipe from the alarm handler (CVE-2026-149676) and
+# the later upstream fixes are in; dropbear's ECDSA signing fix with the one-time host key replacement
+# (CVE-2026-146431). Missing = the package is the unfixed one.
+usr/sbin/dnsmasq|sigprocmask|1
+usr/sbin/dnsmasq|Blockdata init: no memory|1
+sbin/rc|ECDSA host key replaced once (signing fix)|1
+# -- small fixes of the same review: WireGuard keys are made without a shell command line (REAPER-WG-KEYGEN), the
+# Security Review adopts only the firmware's own seed entries, a Reaper daemon that died is started again, the update
+# download refuses an address that is not a release download.
+sbin/rc|!nvram set %spsk=
+sbin/rc|!nvram set %spriv=
+sbin/rc|a key pair could not be made|1
+sbin/rc|RV_SEED_ALLOW='%s'|1
+sbin/rc|was not running with its feature on - started again|1
+sbin/rc|_dk gkd start_gkd|1
+usr/sbin/webs_upgrade.sh|url is not a release download|2
+usr/sbin/webs_update.sh|REAPER-FWUPD-URLSHAPE|1
+# -- Alerts: one revision of the sender (same review). curl does not expand brackets in an address, the service's
+# answer is not stored, the most serious events have room and allowance of their own, a refusal for good is given up,
+# the lock has an age, the sender keeps its own record of the settings (a change made anywhere else is told to the
+# previous destinations), Telegram pairing is by a one-time code. Missing = that weakness is back with no error.
+usr/sbin/rnotify.sh|printf 'globoff\nproto = |5
+usr/sbin/rnotify.sh|-q -sS --max-time 20 -K|2
+usr/sbin/rnotify.sh|-o /dev/null -w|1
+usr/sbin/rnotify.sh|!-o "$_o" -w
+usr/sbin/rnotify.sh|QINF=100|1
+usr/sbin/rnotify.sh|CAPC=10|1
+usr/sbin/rnotify.sh|LOCKMAX=900|1
+usr/sbin/rnotify.sh|the service refused one alert for good|1
+usr/sbin/rnotify.sh|seen_check() {|1
+usr/sbin/rnotify.sh|echo 'err code'; exit 1|2
+usr/sbin/rnotify.sh|!of the newest chat that wrote to the bot
+usr/sbin/httpd|device-burst|1
+usr/sbin/httpd|alert settings are saved on the Firewall page, Alerts tab|1
+usr/sbin/httpd|job %llu tgpair %s >/dev/null 2>&1 &|1
+usr/sbin/httpd|/jffs/reaper/notify/seen|1
+sbin/rc|/jffs/reaper/notify/seen.dest|1
+bin/gkd|more new devices in one sweep|1
+www/Reaper_Firewall.asp|action=tgpair&code=|1
+www/Reaper_Firewall.asp|j.ek==='kept'|1
+www/EN.dict|RALR_88=|1
+# -- enforcement (same review). The front chains of the firewall are loaded in one step, so no layer is absent while
+# another is re-applied, and a guest connection to the router is judged on every packet (established packets pass in
+# the reply direction only). The AiMesh exemption of the main-network layers holds on the main LAN bridge only.
+# Gatekeeper's redirects come back after a nat restore. A confirm deadline that cannot be written refuses the apply.
+# Warden: a number with a leading zero is refused, a threat feed's IPv6 ranges and a country list's sum are limited,
+# each feed is judged on its own. OpenVPN's exclusive-DNS redirect names the LAN bridges. Missing = that hole is back.
+sbin/rc|_hook_payload|1
+sbin/rc|front chains were not loaded in one step|1
+sbin/rc|ctstate RELATED,ESTABLISHED --ctdir REPLY|1||RTCONFIG_MULTILAN_CFG
+sbin/rc|the held devices' DNS and waiting-room redirects are put back|1
+sbin/rc|/nat$_s.rst|1
+sbin/rc|-i $LANIF -m mac --mac-source|1
+sbin/rc|REAPER_GK --logical-in $LANIF -s|1
+sbin/rc|the confirm deadline could not be written|1
+sbin/rc|RCC_EV=|1
+sbin/rc|REAPER-WARDEN-OCTAL|1
+sbin/rc|rw_geo_ok|1
+sbin/rc|rw_take|1
+sbin/rc|rw_f6 29|1
+usr/lib/libovpn.so|-i br+ -j DNAT --to-destination|1
+# -- the web server waits for a whole request before a handler may block on it, and an address whose requests held
+# the server without a sign-in is refused for a while (REAPER-HTTPD-HEADGATE, -STALL). Missing = one slow sender
+# stops the web interface for everyone again.
+usr/sbin/httpd|are closed on arrival for %ld s: its requests held the web server|1
+# -- Policy Routing: a device a rule sends through a VPN client that uses its own DNS has its lookups to the router
+# refused where no redirect catches them - over IPv6 always, over IPv4 while that client's Kill switch is on (tunnel
+# down, DNS rules rebuilding) - REAPER-PBR-DNSGUARD, chain REAPER_PBRD in the INPUT front chain. Missing = those
+# lookups leave by the WAN again.
+sbin/rc|REAPER-PBR-DNSGUARD|1
+sbin/rc|the lookup guard of the tunnels could not be loaded|1
+sbin/rc|-j REAPER_PBRD|3
+# -- own sources: a download is used only by the slot that fetched it in that form (a Deny copy is never compiled as
+# an Allow list), and a public suffix in a fetched allow entry allows itself only (REAPER-SRC-ORIGIN, -SUFFIX).
+# Missing = one failed fetch after a type change turns a block list into an allow list again.
+usr/sbin/wallguard.sh|REAPER-SRC-ORIGIN|1
+usr/sbin/wallguard.sh|src_ok "$id" "$kind" "$url"|4
+usr/sbin/wallguardc|github.io|1
+usr/sbin/wallguardc|"narrowed"|1
+# -- a layer's own re-apply rebuilds its chains inside one restore commit instead of tearing them down first: Warden's
+# six chains, the rules engine's filter and nat chains (with the nat jumps moved inside the commit) and the guests' DNS
+# redirect (REAPER-WARDEN-NOTEAR, REAPER-FW-NOTEAR, REAPER-GUEST-NAT-NOTEAR). A chain a smaller set no longer has goes
+# after the commit, unhooked first. Missing = the layer is gone for a moment on every Apply and firewall restart again.
+sbin/rc|# chains this build no longer has: unhooked first, then emptied and removed (REAPER-WARDEN-NOTEAR)|1
+sbin/rc|RFWC() { _cb=$1; shift; _ct=filter;|1
+sbin/rc|RFWD iptables nat PREROUTING -j REAPER_FWN|1
+sbin/rc|the nat chains of an earlier one go, unhooked first (REAPER-FW-NOTEAR)|1
+sbin/rc|!%s -N %s 2>/dev/null; RFWH %s -F %s
+sbin/rc|the nat load (REAPER_GUN) was refused - loading rule by rule|1||RTCONFIG_MULTILAN_CFG
+sbin/rc|grep -c -x -F -e '-A PREROUTING -j REAPER_GUN'|1||RTCONFIG_MULTILAN_CFG
+# -- Dreadwatch: the same two rules for its own sources (REAPER-SRC-ORIGIN, -SUFFIX in rc/rwarden.c's updater).
+sbin/rc|rw_dorigin "$1" "$2"; _why=$(rw_dsrc|1
+sbin/rc|print "=" d; else print d|1
+# -- Alerts (same review, D-6b; owner 2026-12-11, REAPER-ALERT-TOPIC16): on ntfy.sh without an access token an ntfy
+# topic needs 16 or more characters, typed or kept; the save answers 'short' and the page explains the rule.
+usr/sbin/httpd|{"ok":0,"ek":"short","ch":"ntfy"}|1
+www/Reaper_Firewall.asp|j.ek==='short'|1
+www/EN.dict|A topic you type yourself must have at least 16 characters when the server is ntfy.sh|1
+www/EN.dict|the topic needs at least 16 characters: press Generate|1
+www/DE.dict|braucht das Thema mindestens 16 Zeichen|1
+# -- review 2026-11-30 section 5 (latent, built 2026-12-11): the Wi-Fi setup page compares the factory password
+# by its MD5 and loads md5.js (httpApi.chpass needs hexMD5 when the current password is sent) - REAPER-WFS-MD5;
+# the USB page's disk buttons carry the port as a data attribute - REAPER-USB-DATAPORT; the lease escaper writes
+# U+2028 / U+2029 as escapes - REAPER-LEASE-LSEP.
+www/Reaper_WiFiSetup.asp|!nvram_default_get("http_passwd")
+www/Reaper_WiFiSetup.asp|src="/md5.js"|1
+www/Reaper_WiFiSetup.asp|reaper_default_pw_md5()|1
+www/Reaper_USB.asp|!onclick="dkScan(
+www/Reaper_USB.asp|data-dk="scan" data-port=|1
+usr/sbin/httpd|\u2028|1
+# -- package updates (2026-12-12, owner: into the next test image): OpenSSL 3.5.10 (upstream Merlin cfaa7a8882e)
+# and SQLite 3.55.0 (amalgamation, source id below). A warm tree that kept the old library fails here: the
+# OpenSSL version comes from Configure's read of VERSION.dat, SQLite from the configure + libtool rebuild.
+usr/lib/libcrypto.so.3|OpenSSL 3.5.10 1 Dec 2026|1
+usr/lib/libcrypto.so.3|!OpenSSL 3.5.9 29 Sep 2026
+usr/lib/libsqlite3.so.0.8.6|2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985|1||RTCONFIG_NOTIFICATION_CENTER
+# -- 2026-12-12 (owner: finish the two open review items + System Info capabilities): REAPER-RFW-RATECAP - a rules
+# engine rate is held to what hashlimit revision 1 accepts (10000/sec, 600000/min, 1000000/hour), in rc and on the
+# page; REAPER-NETWORK-PLAIN - the Network page's plain() parses in an inert document; REAPER-SYSINFO-CAPS - System
+# Info names Hardware QoS and Reaper's later features (Aura only with ui_support ledg).
+sbin/rc|above the firewall's limit of %d/sec, %d/min, %d/hour|1
+www/Reaper_Firewall.asp|&&!rfwRateOk(r[9]))return|1
+www/Reaper_Firewall.asp|cap={sec:10000,min:600000,hour:1000000}|1
+www/Reaper_Network.asp|new DOMParser().parseFromString('<body>'|1
+www/Reaper_Network.asp|!d.innerHTML
+www/Reaper_Sysinfo.asp|hwqos_classful:|1
+www/Reaper_Sysinfo.asp|if(ui.ledg)|1
+www/Reaper_Sysinfo.asp|BUILTIN.forEach(|1
+# -- 2026-12-12 (field report on v4.0.0): REAPER-PIN-MAINLAN - Pin IP / Pin IPv6 offered only for main-subnet devices.
+www/Reaper_Devices.asp|function pinMainLan(ip)|1
+www/Reaper_Devices.asp|d.ip && pinMainLan(d.ip)|1
+www/Reaper_Devices.asp|(d.ip6 && (!d.ip|1
+# -- 2026-12-12 (owner: backlog easy win): REAPER-SYSLOG-WIFISW / REAPER-SYSLOG-UNPUBLIC - two events only ASUS's
+# Notification Center heard get a system-log line (rc: radio_switch() in lan.c, check_unpublic_event() in wanduck.c).
+sbin/rc|Wi-Fi switched %s on all radios (Wi-Fi button or radio switch command)|1
+sbin/rc|the internet does not see this router's WAN address (double NAT, carrier-grade NAT or a mobile connection)|1
+# -- 2026-12-12 (field report): REAPER-V6ALLBR - the IPv6 client list (Wireless Log, IPv6 log) from every LAN bridge
+# through the netlink neighbour cache, no `ip neigh` fork; REAPER-LEASE-V6 - DHCP leases list a device's IPv6
+# addresses under its IPv4 one; REAPER-NETRES-NAME - a network's reservation list names each device.
+usr/sbin/httpd|!ip -f inet6 neigh show dev %s > %s
+www/Reaper_Leases.asp|<% get_ipv6net_array("clients"); %>|1
+# -- 2026-12-14 (review 2026-12-13, C5): REAPER-V6CL - that list is built in one pass in memory (httpd/reaper_v6cl.c):
+# no file in /tmp, no `cp` / `cat` fork for the Wireless Log's lease text; a name comes from the device's own network.
+usr/sbin/httpd|!/tmp/ipv6_client_list
+usr/sbin/httpd|!/tmp/ipv6_client_info
+usr/sbin/httpd|!/tmp/dnsmasq-merged.leases
+usr/sbin/httpd|dnsmasq-%d.lease%7s|1||RTCONFIG_MULTILAN_CFG
+www/Reaper_Leases.asp|(c.k === 'ip' ? v6lines(r.ip6) : '')|1
+www/Reaper_Network.asp|if (nm !== r.mac) add(row, el('strong', '', nm)|1
+# -- 2026-12-13 (field report on v4.0.0): REAPER-FWUPD-BETASTABLE - a router on the beta of a number is offered the
+# stable release of that number, and the Firmware page labels an installed beta; walker v1.17 - the IPv6 WAN-bound
+# witness destination is picked against the destination sets (REAPER-FWSIM-V6DST) and IPv6 is WAN unit 0
+# (REAPER-FWSIM-V6UNIT); REAPER-NTP-ALLNETS / REAPER-NTP-V6 - the NTP intercept covers every LAN network with its
+# own subnet and refuses NTP over IPv6 on the way out.
+usr/sbin/webs_update.sh|the stable release of that number is offered|1
+www/Reaper_Firmware.asp|rvB.id = 'rvBeta'|1
+usr/bin/reaper_fwsim|every candidate IPv6 destination is in a destination set|1
+usr/share/reaper/witness.static|walker v1.17, 2026-12-13|1
+sbin/rc|the time server restarts to listen on %s|1
+sbin/rc|-I %s -i %s -p udp --dport 123 -j REJECT|1
+sbin/rc|-A FORWARD -i %s -p udp --dport 123 -j REJECT|1
+sbin/rc|--dport 123 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN|1
+# -- 2026-12-13 (surface review of everything since v4.0.0): Policy Routing's lookup guard follows a VPN client's
+# DNS setting (the settings it was built from are recorded for the watcher, REAPER-PBR-DNSX) and leaves an OpenVPN
+# client alone whose server sent no DNS server (REAPER-PBR-NODNS); the Security Review takes the firmware's own
+# one-time SSH host key replacement into its baseline (REAPER-SSH-REKEY-ADOPT); Gatekeeper's admin rule is in each
+# chain once; a refused country list is not a failed download; the web server keeps its remembered good logins
+# across a restart (REAPER-LL-GOODKEEP); the update check takes a version in the shape N.N.N only.
+sbin/rc|cat > /tmp/reaper_pbr/dnsx <<'REAPERDNSXEOF'|1
+sbin/rc|asking for the tunnels' lookup rules to be rebuilt|1
+sbin/rc|but the server sent no DNS server: devices routed to it use the router's resolver|1
+sbin/rc|/jffs/.ssh/.reaper_ecdsa_adopt|1
+sbin/rc|the firmware replaced the SSH ECDSA host key once (signing fix)|1
+sbin/rc|the ECDSA host key could not be replaced (the storage is not writable)|1
+# REAPER-SSH-OLDKEY-GONE (2026-12-13): the old host key is deleted, not kept beside the new one, and a copy a test
+# image set aside is removed. Missing = the image still leaves the old ECDSA key in /jffs/.ssh.
+sbin/rc|ECDSA host key replaced once (signing fix), the old key deleted|1
+sbin/rc|the old ECDSA host key that an earlier build had set aside was deleted|1
+sbin/rc|!ip6tables -A REAPER_GKI -p tcp --dport $GKADMIN -j RETURN
+sbin/rc|_gwide=1; return 1; fi|1
+usr/sbin/httpd|/tmp/reaper/httpd_good|1
+usr/sbin/webs_update.sh|_v1=${rem_ver%%.*}; _vr=${rem_ver#*.}|1
+www/Reaper_VPNClient.asp|has('wgc_enable', 'wgc_enforce', 'wgc_dns')|1
+# -- 2026-12-14 (review 2026-12-13): REAPER-PBR-ONCE - Policy Routing's script runs once per firewall build (right
+# after the mangle step; at the tail only when no whole run of the build is still in place), and a WAN route
+# rebuild puts the routing rules back alone (the script's PBR_RULES_ONLY mode, which does the whole job itself
+# when the mark chain is not hooked). The firewall no longer runs the two scripts by name.
+sbin/rc|doing the whole job, not the routing rules alone|1
+sbin/rc|routing rule(s) could not be put back after the routing table was rebuilt|1
+sbin/rc|PBR_RULES_ONLY=1 |1
+sbin/rc|-C REAPER_HOOK -j REAPER_PBRD 2>/dev/null|1
+sbin/rc|!sh /tmp/reaper_pbr/apply.sh
+sbin/rc|!sh /tmp/reaper_pbr/candidate.sh
+# -- 2026-12-14 (review 2026-12-13; notes alerts-beta-readiness-plan-2026-12-14.md): Alerts before the public beta.
+# REAPER-ALERT-JOB: Test and Find chat ID run as a background job of the sender, httpd waits 2 s and the page asks;
+# REAPER-ALERT-SMTP / -EHLO: a mail server's refusal is judged by its stage, the greeting name is the From domain;
+# REAPER-ALERT-LOGINDEV: a login is remembered by device; REAPER-ALERT-ONETIMER, -READS, -FIRST (RALR_91).
+usr/sbin/httpd|job %llu test %s >/dev/null 2>&1 &|1
+usr/sbin/httpd|/tmp/reaper/notify/job.%llu|1
+usr/sbin/rnotify.sh|[ "$_r" = 8 ] && ERRK=msg|1
+usr/sbin/rnotify.sh|_eh=router.invalid|1
+usr/sbin/rnotify.sh|echo 'err busy'|1
+usr/sbin/rnotify.sh|EN=$(nv rnotify_enable); _en=$EN|1
+www/Reaper_Firewall.asp|function alTick(){alLoad();rvLoad();}|1
+www/Reaper_Firewall.asp|aljob('action=test&ch='+ch|1
+www/Reaper_Firewall.asp|id="al_first"|1
+www/Reaper_Firewall.asp|!rvTimer
+www/EN.dict|Accept the change on the Security Review card below once your alerts are set up|1
+# v4.1.0 -- Alerts tab (2026-12-14, REAPER-ALERT-UI): a Save refusal about one destination is shown in that
+# destination's section, Clear all for each destination, messages clear after 15 seconds.
+www/Reaper_Firewall.asp|function alClrAll(c){|1
+www/Reaper_Firewall.asp|AL_MSG_MS=15000|1
+www/Reaper_Firewall.asp|function alSaveErr(ch,msg){|1
+# v4.1.0 follow-up -- System Log: one line for one thing (2026-12-14, REAPER-LOG-NAMEONCE): these three daemons give
+# their name to the system log once; a message that starts with the name as well would show it twice in every line.
+bin/rpunctd|!rpunctd:
+bin/rtrafd|!rtrafd:
+usr/sbin/rednsd|!rednsd:

@@ -1,0 +1,260 @@
+From 3656f204aa71072d17ee7d3cdeaa7dde7ed6fdbc Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Mon, 14 Dec 2026 16:23:52 -0500
+Subject: [PATCH] NTP intercept: every network with a subnet of its own; NTP
+ over IPv6 refused while it is on
+
+"Intercept NTP client requests" answers Guest Network Pro, IoT and VLAN networks from the
+router's time server too, not only the main network. A Guest Portal network is left as it is.
+NTP over IPv6 is refused on the way out while the switch is on, so a device falls back to IPv4
+and gets the router's answer.
+
+firewall.c also carries the firewall's side of the Policy Routing change: the rules are built
+once per start, and the firewall no longer asks for its own lock a second time (the two "Error
+locking" lines in the system log are gone).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/firewall.c     | 55 ++++++++++++++++++++------
+ release/src/router/rc/firewall_sdn.c | 15 +++++++
+ release/src/router/rc/ntpd.c         | 59 +++++++++++++++++++++++++++-
+ 3 files changed, 114 insertions(+), 15 deletions(-)
+
+diff --git a/release/src/router/rc/firewall.c b/release/src/router/rc/firewall.c
+index 074690316ce..6d73b36ded9 100644
+--- a/release/src/router/rc/firewall.c
++++ b/release/src/router/rc/firewall.c
+@@ -5269,6 +5269,9 @@ int reaper_fw_carry_restore(const char *bin, const char *path)
+ 	if (nvram_match("reaper_fw_enable", "1") &&
+ 	    (f_exists("/tmp/reaper_fw/apply.sh") || f_exists("/tmp/reaper_fw/candidate.sh")))
+ 		strlcat(pat, "|REAPER_FW[A-Z0-9_]*", sizeof(pat));
++	/* REAPER-PBR-DNSGUARD: Policy Routing's lookup guard, while Policy Routing is on */
++	if (nvram_match("reaper_pbr_enable", "1") && f_exists("/tmp/reaper_pbr/apply.sh"))
++		strlcat(pat, "|REAPER_PBRD", sizeof(pat));
+ 	reaper_secure_dir(REAPER_TMPDIR, 0700);
+ 	if ((fp = fopen(REAPER_TMPDIR "/fwcarry.sh", "w")) == NULL)
+ 		return 1;
+@@ -7303,6 +7306,14 @@ TRACE_PT("write wl filter\n");
+ 	if (ipv6_enabled())
+ 		edns_block_rules(fp_ipv6, 1);
+ #endif
++#if defined(RTCONFIG_IPV6) && defined(RTCONFIG_NTPD)
++	/* REAPER-NTP-V6 (field report 2026-12-13): "Intercept NTP client requests" redirects IPv4 only, so a device
++	 * with IPv6 reached its outside time servers directly. With the intercept on, NTP over IPv6 does not leave
++	 * the LAN: the device is told at once (REJECT) and falls back to IPv4, which the router answers. The networks
++	 * with their own subnet get the same rule in rc/firewall_sdn.c. */
++	if (ipv6_enabled() && nvram_get_int("ntpd_enable") && nvram_get_int("ntpd_server_redir"))
++		fprintf(fp_ipv6, "-A FORWARD -i %s -p udp --dport 123 -j REJECT\n", lan_if);
++#endif
+ 
+ 	// Allow LAN -> X after all (URL/Keyword/Network...) filter.
+ #ifdef RTCONFIG_IPV6
+@@ -9225,6 +9236,14 @@ TRACE_PT("write wl filter\n");
+ 	if (ipv6_enabled())
+ 		edns_block_rules(fp_ipv6, 1);
+ #endif
++#if defined(RTCONFIG_IPV6) && defined(RTCONFIG_NTPD)
++	/* REAPER-NTP-V6 (field report 2026-12-13): "Intercept NTP client requests" redirects IPv4 only, so a device
++	 * with IPv6 reached its outside time servers directly. With the intercept on, NTP over IPv6 does not leave
++	 * the LAN: the device is told at once (REJECT) and falls back to IPv4, which the router answers. The networks
++	 * with their own subnet get the same rule in rc/firewall_sdn.c. */
++	if (ipv6_enabled() && nvram_get_int("ntpd_enable") && nvram_get_int("ntpd_server_redir"))
++		fprintf(fp_ipv6, "-A FORWARD -i %s -p udp --dport 123 -j REJECT\n", lan_if);
++#endif
+ 
+ 	// Allow LAN -> X after all (URL/Keyword/Network...) filter.
+ 	for (unit = WAN_UNIT_FIRST; unit < wan_max_unit; ++unit) {
+@@ -9409,7 +9428,9 @@ mangle_setting(char *wan_if, char *wan_ip, char *lan_if, char *lan_ip, char *log
+ #endif
+ 
+ 	if((IS_NON_AQOS() && !IS_BCMTM_QOS()) || IS_ROG_QOS()){
++			reaper_fw_building = 1;	/* REAPER-PBR-NORELOCK: start_firewall() holds the firewall lock here */
+ 			add_iQosRules(wan_if);
++			reaper_fw_building = 0;
+ 	}
+ 	else {
+ 		eval("iptables", "-t", "mangle", "-F");
+@@ -9750,7 +9771,9 @@ mangle_setting2(char *lan_if, char *lan_ip, char *logaccept, char *logdrop)
+ 			    strstr(nvram_safe_get("iptv_wan_ifnames"), wan_if) != NULL)
+ 				continue;
+ //#endif
++			reaper_fw_building = 1;	/* REAPER-PBR-NORELOCK */
+ 			add_iQosRules(wan_if);
++			reaper_fw_building = 0;
+ 		}
+ 	}
+ 	else {
+@@ -10247,6 +10270,7 @@ int start_firewall(int wanunit, int lanunit)
+ 	}
+ 
+ 	lock = file_lock("firewall");
++	reaper_pbr_fw_begin();	/* REAPER-PBR-ONCE: Policy Routing's script has not run in this build yet */
+ 
+ 	snprintf(prefix, sizeof(prefix), "wan%d_", wanunit);
+ 
+@@ -10448,6 +10472,13 @@ int start_firewall(int wanunit, int lanunit)
+ 	}
+ #endif
+ 
++	/* REAPER-PBR-ONCE (2026-12-14): the mangle table has just been rebuilt (and, with IPv6 off, its IPv6 half
++	 * flushed above). Policy Routing's mark chain goes back in HERE, under the lock this build holds - not at
++	 * the tail, seconds later: with QoS off nothing had put it back until then, and for that time a device sent
++	 * to a tunnel left by the WAN. With QoS on the QoS step has already run the script; this call then only
++	 * checks that the run was whole and is still in place (rc/reaper_pbr.c). */
++	reaper_pbr_fw_ensure(1);
++
+ 	enable_ip_forward();
+ 
+ #ifdef RTCONFIG_MULTIWAN_IF
+@@ -10733,6 +10764,9 @@ leave:
+ 		else if (f_exists("/tmp/reaper_fw/apply.sh"))
+ 			(void)(reaper_script_ok("/tmp/reaper_fw/apply.sh") && system("sh /tmp/reaper_fw/apply.sh"));
+ 	}
++#ifdef RTCONFIG_NTPD
++	reaper_ntp_follow();	/* REAPER-NTP-ALLNETS: the time server's listen scope follows the firewall switches (rc/ntpd.c) */
++#endif
+ #ifdef RTCONFIG_MULTILAN_CFG
+ 	/* 2026-11-12: guest isolation (rc/reaper_guest.c) - this rebuild unhooked it, and a WAN coming up may have
+ 	 * changed the WAN interface it lets guests out by; regenerated and re-run under the lock held here */
+@@ -10745,19 +10779,14 @@ leave:
+ 	 * unhooked by this rebuild - re-run the idempotent generated script. v2.6.7:
+ 	 * inside a commit-confirm window the ARMED candidate is the live one, so
+ 	 * re-apply that (same reasoning as the rules engine above). */
+-	if (nvram_match("reaper_pbr_enable", "1")) {
+-		/* v2.7.6: this block runs AFTER the firewall lock was released above, so
+-		 * it could interleave with ppbr_run() / rwatch's reaper_lockrun on an
+-		 * iptables that never uses -w - losing individual rules to the xtables
+-		 * lock (a second way to the "short mangle chain" field signature). Take
+-		 * the lock for this run; the generated script never calls back into rc. */
+-		int plock = file_lock("firewall");
+-		if (nvram_match("reaper_pbr_armed", "1") && f_exists("/tmp/reaper_pbr/candidate.sh"))
+-			(void)(reaper_script_ok("/tmp/reaper_pbr/candidate.sh") && system("sh /tmp/reaper_pbr/candidate.sh"));
+-		else if (f_exists("/tmp/reaper_pbr/apply.sh"))
+-			(void)(reaper_script_ok("/tmp/reaper_pbr/apply.sh") && system("sh /tmp/reaper_pbr/apply.sh"));
+-		file_unlock(plock);
+-	}
++	/* v2.7.6: this runs AFTER the firewall lock was released above, so it could interleave with ppbr_run() /
++	 * rwatch's reaper_lockrun on an iptables that never uses -w - losing individual rules to the xtables lock
++	 * (a second way to the "short mangle chain" field signature). The call takes the lock; the generated script
++	 * never calls back into rc.
++	 * REAPER-PBR-ONCE (2026-12-14): it used to run the script every time, a few seconds after the build's own
++	 * run. It now runs it only when no whole run of this build is still in place - a build that left before the
++	 * mangle step, a partial load, a chain or a guard hook taken away since (rc/reaper_pbr.c). */
++	reaper_pbr_fw_ensure(0);
+ 
+ 	/* reaper (#4): run addon firewall-start LAST, after Reaper's front chains
+ 	 * and layer re-applies are in place, so an addon (Skynet/Diversion) lays its
+diff --git a/release/src/router/rc/firewall_sdn.c b/release/src/router/rc/firewall_sdn.c
+index 92dbd0214b5..a8f8c0fa669 100644
+--- a/release/src/router/rc/firewall_sdn.c
++++ b/release/src/router/rc/firewall_sdn.c
+@@ -509,6 +509,14 @@ int update_SDN_iptables(const MTLAN_T *pmtl, const char *logdrop, const char *lo
+ 					fprintf(fp, "-A PREROUTING --src %s/%d -p udp -m udp --dport 53 -j DNAT --to %s:53%02d\n", pmtl->nw_t.subnet, pmtl->nw_t.prefixlen, pmtl->nw_t.addr, pmtl->nw_t.idx);
+ 				}
+ 			}
++#endif
++#ifdef RTCONFIG_NTPD
++			/* REAPER-NTP-ALLNETS (field report 2026-12-13): "Intercept NTP client requests" covers a network with
++			 * its own subnet too - the stock rule names the main bridge only. Not a network with a sign-in page
++			 * (its guests reach the router for DHCP, DNS and the portal ports alone). reaper_ntp_wide() is the
++			 * one test the time server's listen scope uses (rc/ntpd.c). */
++			if (pmtl->nw_t.idx && pmtl->sdn_t.cp_idx <= 0 && reaper_ntp_wide())
++				fprintf(fp, "-A PREROUTING -i %s -p udp -m udp --dport 123 -j REDIRECT --to-port 123\n", pmtl->nw_t.ifname);
+ #endif
+ 			ip2class((char *)(pmtl->nw_t.addr), (char *)(pmtl->nw_t.netmask), sdn_subnet_class);
+ 			// NAT lookback
+@@ -573,6 +581,13 @@ int update_SDN_iptables(const MTLAN_T *pmtl, const char *logdrop, const char *lo
+ 				{
+ 					fprintf(fp, "-I %s -i %s -o %s -j %s\n", SDN_FILTER_FORWARD_CHAIN, pmtl->nw_t.ifname, wan6face, logaccept);
+ 				}
++#ifdef RTCONFIG_NTPD
++				/* REAPER-NTP-ALLNETS: with the NTP intercept on, NTP over IPv6 does not leave this network (there is
++				 * no IPv6 redirect): the device is told at once and falls back to IPv4, which the router answers.
++				 * Written after the accept above and inserted, so it stands before it in the chain. */
++				if (pmtl->nw_t.idx && pmtl->sdn_t.cp_idx <= 0 && reaper_ntp_wide())
++					fprintf(fp, "-I %s -i %s -p udp --dport 123 -j REJECT\n", SDN_FILTER_FORWARD_CHAIN, pmtl->nw_t.ifname);
++#endif
+ 			}
+ 			fprintf(fp, commit_str);
+ 			fclose(fp);
+diff --git a/release/src/router/rc/ntpd.c b/release/src/router/rc/ntpd.c
+index df6f70d6c84..93e01cf29fe 100644
+--- a/release/src/router/rc/ntpd.c
++++ b/release/src/router/rc/ntpd.c
+@@ -29,6 +29,56 @@
+ 
+ static time_t bf_time = 0;
+ 
++/* REAPER-NTP-ALLNETS (field report 2026-12-13). "Intercept NTP client requests" redirected udp/123 on the main
++ * bridge only, and the time server below listened on that bridge only: a device on a network with its own subnet
++ * (IoT, guest, VLAN) kept its outside time servers, and so did every device that reached one over IPv6. With the
++ * intercept on, the time server now answers on every LAN network (rc/firewall_sdn.c redirects each one; a Guest
++ * Portal network is left alone) and NTP over IPv6 is refused on the way out, so a device falls back to IPv4 and is
++ * answered here.
++ * The server listens without an interface binding then, so the firewall is what keeps the WAN away from it: wide
++ * only in router mode with the IPv4 firewall on and, while IPv6 is on, its firewall too. Otherwise everything stays
++ * as stock (main bridge only). One test (reaper_ntp_wide) for the writers that depend on the listen scope - this
++ * file, the per-network redirects of rc/firewall_sdn.c, the guest rule of rc/reaper_guest.c - so they cannot
++ * disagree: a redirect on a network the server does not listen on would leave its devices without time. The main
++ * network's IPv6 refusal in rc/firewall.c follows the two switches alone (ntpd_enable, ntpd_server_redir): the
++ * server always answers on the main bridge, so that rule needs no wide scope (review 2026-12-13). */
++#define REAPER_NTP_STATE	"/tmp/reaper/ntp_wide"
++
++int reaper_ntp_wide(void)
++{
++	if (!nvram_get_int("ntpd_enable") || !nvram_get_int("ntpd_server_redir"))
++		return 0;
++	if (!is_router_mode() || !nvram_get_int("fw_enable_x"))
++		return 0;
++#ifdef RTCONFIG_IPV6
++	if (ipv6_enabled() && !nvram_match("ipv6_fw_enable", "1"))
++		return 0;
++#endif
++	return 1;
++}
++
++/* the firewall was rebuilt: when the answer above changed since the time server started (the firewall or the IPv6
++ * firewall was switched), start it again with the matching listen scope */
++void reaper_ntp_follow(void)
++{
++	char was[4] = "";
++
++	if (!nvram_get_int("ntpd_enable") || !pids("ntp"))
++		return;
++	if (f_read_string(REAPER_NTP_STATE, was, sizeof(was)) <= 0)
++		return;
++	if ((was[0] == '1') == reaper_ntp_wide())
++		return;
++	logmessage("ntpd", "the firewall setting changed: the time server restarts to listen on %s",
++		   reaper_ntp_wide() ? "every LAN network" : "the main network only");
++	if (getpid() != 1) {
++		notify_rc("restart_ntpd");
++		return;
++	}
++	stop_ntpd();
++	start_ntpd();
++}
++
+ int start_ntpd(void)
+ {
+ 	char *ntpd_argv[] = { "/usr/sbin/ntp",
+@@ -55,9 +105,14 @@ int start_ntpd(void)
+ 	}
+ 
+ 	if (nvram_get_int("ntpd_enable")) {
++		int wide = reaper_ntp_wide();	/* REAPER-NTP-ALLNETS: every LAN network, see above */
++
+ 		ntpd_argv[index++] = "-l";
+-		ntpd_argv[index++] = "-I";
+-		ntpd_argv[index++] = nvram_safe_get("lan_ifname");
++		if (!wide) {
++			ntpd_argv[index++] = "-I";
++			ntpd_argv[index++] = nvram_safe_get("lan_ifname");
++		}
++		f_write_string(REAPER_NTP_STATE, wide ? "1" : "0", 0, 0);
+ 	}
+ 
+ 	if(nvram_get_int("ntp_ready") == 0){
+-- 
+2.25.1
+

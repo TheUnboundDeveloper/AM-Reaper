@@ -1,0 +1,838 @@
+From 3a58965129dbd0fbca11f290915a896ff8c4f068 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Mon, 14 Dec 2026 16:23:53 -0500
+Subject: [PATCH] web server: slow clients, stock pages opened from the
+ router's own pages, text shown as text
+
+One slow client can no longer hold the web interface. An address whose requests hold it without
+signing in is refused for 30 seconds, up to 10 minutes, with one system-log line; an address
+that signed in during the last week is never refused, and that memory is kept when the web
+server restarts. On the LAN each IPv6 device is counted on its own.
+
+Stock pages the image keeps for the ASUS app and the AiMesh flows open only from the router's
+own pages; a browser that asks for the stock Network, MLO or speed-test page gets the Reaper
+page. The login page's redirect to the router's domain name goes to an https address only. The
+Wi-Fi setup page no longer carries the factory login password. What a device says about itself
+(a node's location, a found device's model name, a network name in the setup wizard) is shown
+as text. The USB page's disk buttons take their values as data.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/httpd/httpd.c              | 341 +++++++++++++++++-
+ release/src/router/httpd/reaper_inject.c      |  67 ++++
+ release/src/router/httpd/reaper_inject.h      |   2 +
+ release/src/router/www/Main_Login.asp         |  20 +-
+ release/src/router/www/Reaper_AiMesh.asp      |   4 +
+ release/src/router/www/Reaper_Tweaks.asp      |   4 +-
+ release/src/router/www/Reaper_USB.asp         |  24 +-
+ release/src/router/www/Reaper_WiFiSetup.asp   |   7 +-
+ .../www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm |   6 +-
+ .../FUNCTION/QIS_V3/mobile/js/plugins.js      |   6 +-
+ .../router/www/sysdep/FUNCTION/SDN/SDN/sdn.js |   7 +-
+ 11 files changed, 459 insertions(+), 29 deletions(-)
+
+diff --git a/release/src/router/httpd/httpd.c b/release/src/router/httpd/httpd.c
+index 0f24e22ef07..62b8d771229 100644
+--- a/release/src/router/httpd/httpd.c
++++ b/release/src/router/httpd/httpd.c
+@@ -124,6 +124,7 @@ typedef struct conn_item {
+ 	usockaddr usa;
+ 	time_t deadline;
+ 	FILE *fp;	/* REAPER-MERLIN-B1-TLSIDLE: TLS session that has done its handshake and waits for its first request */
++	unsigned char looks;	/* REAPER-HTTPD-HEADGATE: times its request was looked at and found incomplete */
+ } conn_item_t;
+ 
+ typedef struct conn_list {
+@@ -421,6 +422,205 @@ static void reaper_pool_drop(conn_list_t *pool, fd_set *active, conn_item_t *ite
+ 	close(item->fd);
+ 	free(item);
+ }
++/* REAPER-HTTPD-HEADGATE (review 2026-12-10 A-7)
++ * A connection used to leave the pool on its first readable byte and was then read with blocking calls. This server
++ * handles one connection at a time, so one byte and nothing more held it for MAX_CONN_TIMEOUT seconds, and two such
++ * connections a second from one address held it for good. On the plain-HTTP listener a connection now stays in the
++ * pool - under the pool's limits - until everything the request handler reads before the login check is in the
++ * socket buffer: the whole request head and, when a body is announced, the body up to REAPER_GATE_BODY bytes. The
++ * bytes are looked at with MSG_PEEK and stay in the socket for the handler. SO_RCVLOWAT makes the socket report
++ * readable again only when more has arrived, so a connection that waits costs nothing. A connection that has begun
++ * to send gets REAPER_GATE_WAIT seconds in all, the time the pre-login deadline (REAPER_CONN_PREAUTH) gave it
++ * before. The HTTPS listener sees ciphertext here and is not gated: REAPER-HTTPD-STALL below bounds it. */
++#define REAPER_GATE_HEAD	10000	/* = sizeof(line) in handle_request(): a longer head is cut there */
++#define REAPER_GATE_BODY	65536	/* the most body a request is read for before the login check has passed */
++#define REAPER_GATE_LOOKS	32	/* incomplete looks at one connection; a real request arrives in far fewer */
++#define REAPER_GATE_WAIT	15	/* = REAPER_CONN_PREAUTH */
++
++/* 1 = handle_request() can read this request without waiting for the peer; 0 = it stays in the pool;
++ * -1 = close it (it keeps sending and never completes a request) */
++static int reaper_head_ready(conn_item_t *item)
++{
++	static char buf[REAPER_GATE_HEAD + REAPER_GATE_BODY + 1];
++	const int one = 1;
++	int cur = 1, low;
++	socklen_t sl = sizeof(cur);
++	unsigned long cl = 0, v;
++	size_t i, got, head = 0, need = 0;
++	ssize_t n;
++
++	getsockopt(item->fd, SOL_SOCKET, SO_RCVLOWAT, &cur, &sl);
++	n = recv(item->fd, buf, sizeof(buf) - 1, MSG_PEEK | MSG_DONTWAIT);
++	/* closed or reset by the peer, or woken without the bytes that were waited for (the peer has closed its
++	 * sending side): the handler reads what is there and meets the end of the stream at once */
++	if (n <= 0 || (cur > 1 && n < cur))
++		goto ready;
++	got = (size_t)n;
++	buf[got] = '\0';
++	for (i = 0; i < got && i < REAPER_GATE_HEAD - 1; i++) {
++		if (buf[i] != '\n')
++			continue;
++		if (buf[i + 1] == '\n') {
++			head = i + 2;
++			break;
++		}
++		if (buf[i + 1] == '\r' && buf[i + 2] == '\n') {
++			head = i + 3;
++			break;
++		}
++		if (!strncasecmp(buf + i + 1, "Content-Length:", 15)) {
++			v = strtoul(buf + i + 16, NULL, 0);
++			if ((int)v > 0 && v > cl)	/* handle_request() keeps it in an int */
++				cl = v;
++		}
++	}
++	if (!head) {
++		if (got < REAPER_GATE_HEAD - 1)
++			need = got + 1;		/* no empty line yet */
++		else
++			head = REAPER_GATE_HEAD - 1;	/* the handler stops reading the head here */
++	}
++	if (head)
++		need = head + (cl > REAPER_GATE_BODY ? REAPER_GATE_BODY : cl);
++	if (got >= need)
++		goto ready;
++	if (item->looks++ >= REAPER_GATE_LOOKS)
++		return -1;
++	if (item->looks == 1)
++		item->deadline += REAPER_GATE_WAIT - MAX_CONN_TIMEOUT;
++	low = (int)need;
++	setsockopt(item->fd, SOL_SOCKET, SO_RCVLOWAT, &low, sizeof(low));
++	return 0;
++ready:
++	if (cur != 1)
++		setsockopt(item->fd, SOL_SOCKET, SO_RCVLOWAT, &one, sizeof(one));
++	return 1;
++}
++
++/* REAPER-HTTPD-STALL (review 2026-12-10 A-7)
++ * What the gate above cannot see still holds the server while it lasts: a TLS handshake that stops half way, a
++ * body that stops after the gated part, an answer the peer does not read. Each such request ends by a timeout
++ * (MAX_CONN_TIMEOUT per read or write, REAPER_CONN_PREAUTH in all), so one address could still take the server
++ * for as long as it kept opening them. A request that held the server for REAPER_STALL_SECS or more WITHOUT
++ * passing the login check now has that time counted against its address (the pool's notion of an address: IPv4,
++ * or an IPv6 /64). REAPER_STALL_BUDGET seconds of it within REAPER_STALL_WIN seconds and the address's
++ * connections are closed on arrival for REAPER_STALL_HOLD seconds, twice as long for each repeat, up to
++ * REAPER_STALL_HOLD_MAX. Never counted, never refused: a request that passed the login check, an address with a
++ * remembered good login (reaper_ll_known_good), a router that is not set up yet. Memory only, per httpd process. */
++#define REAPER_STALL_SECS	4	/* shorter than this is not a stall */
++#define REAPER_STALL_BUDGET	12	/* three read timeouts, or one request cut by the pre-login deadline */
++#define REAPER_STALL_WIN	60
++#define REAPER_STALL_HOLD	30
++#define REAPER_STALL_HOLD_MAX	600
++#define REAPER_STALL_MEM	900	/* seconds of quiet after which an address is forgotten */
++#define REAPER_STALL_SLOTS	32
++
++struct reaper_stall {
++	unsigned char key[17];		/* reaper_stall_key(); key[0] == 0: free */
++	unsigned char held;		/* seconds of stall counted since `first` */
++	unsigned char level;		/* refusals so far: the next one lasts REAPER_STALL_HOLD << level */
++	long first, last, until;	/* uptimes: first counted stall, last stall, refused while uptime < until */
++};
++static struct reaper_stall reaper_stall_tab[REAPER_STALL_SLOTS];
++static int reaper_ll_known_good(const usockaddr *u);	/* defined after the login-lock block */
++static int reaper_wan_listener(void);			/* defined after the connection deadline block */
++
++/* REAPER-STALL-LANKEY (review 2026-12-13): whose stall it is. The pool's key is an IPv6 /64, and every device of the
++ * LAN shares the LAN's /64: one slow device had the whole LAN's IPv6 connections closed on arrival, while the
++ * remembered good login that exempts an address is kept per address on the LAN (reaper_ll_key) - so the others
++ * could not even reach the login page to earn it. On the LAN side an IPv6 peer is now its own address, as the login
++ * lock counts it; on the remote-access listener it stays its /64, the block one line can hold. IPv4: the address. */
++static void reaper_stall_key(const usockaddr *u, unsigned char key[17])
++{
++	memset(key, 0, 17);
++	reaper_pool_key(u, key);
++#ifdef RTCONFIG_IPV6
++	if (key[0] == 6 && !reaper_wan_listener())
++		memcpy(key + 1, u->sa_in6.sin6_addr.s6_addr, 16);
++#endif
++}
++
++static struct reaper_stall *reaper_stall_get(const usockaddr *u, long now, int create)
++{
++	struct reaper_stall *e, *pick = NULL;
++	unsigned char k[17];
++	int i;
++
++	reaper_stall_key(u, k);
++	if (!k[0])
++		return NULL;
++	for (i = 0; i < REAPER_STALL_SLOTS; i++) {
++		e = &reaper_stall_tab[i];
++		if (e->key[0] && now >= e->until && now - e->last > REAPER_STALL_MEM)
++			memset(e, 0, sizeof(*e));
++		if (e->key[0] && !memcmp(e->key, k, 17))
++			return e;
++	}
++	if (!create)
++		return NULL;
++	for (i = 0; i < REAPER_STALL_SLOTS; i++) {
++		e = &reaper_stall_tab[i];
++		if (!e->key[0]) {
++			pick = e;
++			break;
++		}
++		/* full: an address that is not refused makes room before one that is; then the one quiet longest */
++		if (!pick || (now < e->until) < (now < pick->until) ||
++		    ((now < e->until) == (now < pick->until) && e->last < pick->last))
++			pick = e;
++	}
++	memset(pick, 0, sizeof(*pick));
++	memcpy(pick->key, k, 17);
++	return pick;
++}
++
++/* seconds for which new connections of this address are still closed on arrival; 0 = they are taken */
++static long reaper_stall_held(const usockaddr *u, long now)
++{
++	struct reaper_stall *e;
++
++	if (reaper_ll_known_good(u))
++		return 0;
++	e = reaper_stall_get(u, now, 0);
++	return (e && now < e->until) ? e->until - now : 0;
++}
++
++/* a connection was served, or its TLS handshake ended: count it when it held the server from uptime t0 for
++ * REAPER_STALL_SECS or more and did not pass the login check */
++static void reaper_stall_after(const usockaddr *u, long t0, int signed_in)
++{
++	long now = uptime(), hold;
++	struct reaper_stall *e;
++	char ip[64] = "?";
++
++	if (signed_in || now - t0 < REAPER_STALL_SECS || reaper_ll_known_good(u))
++		return;
++	if (!(e = reaper_stall_get(u, now, 1)) || now < e->until)
++		return;
++	if (!e->held || now - e->first > REAPER_STALL_WIN) {
++		e->held = 0;
++		e->first = now;
++	}
++	e->last = now;
++	e->held += now - t0 > 100 ? 100 : (unsigned char)(now - t0);
++	if (e->held < REAPER_STALL_BUDGET)
++		return;
++	hold = (long)REAPER_STALL_HOLD << e->level;
++	if (hold >= REAPER_STALL_HOLD_MAX)
++		hold = REAPER_STALL_HOLD_MAX;
++	else
++		e->level++;
++	e->held = 0;
++	e->until = now + hold;
++	if (u->sa.sa_family == AF_INET)
++		inet_ntop(AF_INET, &u->sa_in.sin_addr, ip, sizeof(ip));
++#ifdef RTCONFIG_IPV6
++	else if (u->sa.sa_family == AF_INET6)
++		inet_ntop(AF_INET6, &u->sa_in6.sin6_addr, ip, sizeof(ip));
++#endif
++	logmessage("httpd", "connections from %s are closed on arrival for %ld s: its requests held the web server for %d s or more within %d s without signing in",
++		   ip, hold, REAPER_STALL_BUDGET, REAPER_STALL_WIN);
++}
+ /* REAPER-HTTPD-POOL-END */
+ 
+ void http_login(uaddr *uip, char *url);
+@@ -937,6 +1137,76 @@ long reaper_login_side_locked(const uaddr *u, int side)
+ 	return reaper_ll_side_until[side] - now;
+ }
+ /* reaper-ll: end */
++/* REAPER-HTTPD-STALL: 1 = this peer has a remembered good login on either side (the stall count leaves it alone) */
++static int reaper_ll_known_good(const usockaddr *u)
++{
++	uaddr a;
++	long now = uptime();
++
++	if (!uaddr_ston(u, &a))
++		return 0;
++	return reaper_ll_good_get(&a, 0, now, 0) || reaper_ll_good_get(&a, 1, now, 0);
++}
++
++/* REAPER-LL-GOODKEEP (review 2026-12-13): the remembered good logins outlive a restart of the web server. They were
++ * memory only, so every restart_httpd (an Apply on several pages, a certificate renewal) forgot who had signed in:
++ * "an address that signed in during the last week is never refused" held until the next restart only. The table is
++ * written after each login try that changes it (web.c, after reaper_login_src_ok / _fail) and read once at start.
++ * One file per listener (its port), root-only in /tmp/reaper, replaced by rename; stamps are uptimes and /tmp is
++ * gone at a reboot, so a file is always from this boot. Read back only when it is a plain root-owned file of the
++ * exact size; an entry that could not have been written by this code is dropped. */
++#define REAPER_LL_GOODFILE	"/tmp/reaper/httpd_good"
++#define REAPER_LL_GOODMAGIC	0x52474c31u	/* "RGL1" */
++struct reaper_ll_goodhdr { unsigned int magic, size; };
++
++void reaper_ll_good_save(void)
++{
++	char path[64], tmp[72];
++	struct reaper_ll_goodhdr h = { REAPER_LL_GOODMAGIC, sizeof(reaper_ll_goodtab) };
++	int fd;
++
++	snprintf(path, sizeof(path), REAPER_LL_GOODFILE ".%d", http_port);
++	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++	if (reaper_secure_dir("/tmp/reaper", 0700) != 0)	/* tmp hardening: root's own folder, or nothing is written */
++		return;
++	unlink(tmp);
++	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) < 0)
++		return;
++	if (write(fd, &h, sizeof(h)) != (ssize_t)sizeof(h)
++	    || write(fd, reaper_ll_goodtab, sizeof(reaper_ll_goodtab)) != (ssize_t)sizeof(reaper_ll_goodtab)) {
++		close(fd);
++		unlink(tmp);
++		return;
++	}
++	close(fd);
++	if (rename(tmp, path) != 0)
++		unlink(tmp);
++}
++
++static void reaper_ll_good_load(void)
++{
++	char path[64];
++	struct reaper_ll_goodhdr h;
++	struct reaper_ll_good t[REAPER_LL_GOOD];
++	struct stat st;
++	long now = uptime();
++	int fd, i;
++
++	snprintf(path, sizeof(path), REAPER_LL_GOODFILE ".%d", http_port);
++	if ((fd = open(path, O_RDONLY | O_NOFOLLOW)) < 0)
++		return;
++	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 && !(st.st_mode & 022)
++	    && st.st_size == (off_t)(sizeof(h) + sizeof(t))
++	    && read(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) && h.magic == REAPER_LL_GOODMAGIC && h.size == sizeof(t)
++	    && read(fd, t, sizeof(t)) == (ssize_t)sizeof(t)) {
++		for (i = 0; i < REAPER_LL_GOOD; i++)
++			if ((t[i].fam != AF_INET && t[i].fam != AF_INET6) || (t[i].side != 0 && t[i].side != 1)
++			    || t[i].when <= 0 || t[i].when > now || now - t[i].when > REAPER_LL_GOOD_TTL)
++				memset(&t[i], 0, sizeof(t[i]));
++		memcpy(reaper_ll_goodtab, t, sizeof(t));
++	}
++	close(fd);
++}
+ 
+ /* login_error_status and login_dt are one pair for every client. Main_Login.asp shows them, so before it renders
+  * give it this source's own lock (and its time left), and do not show another source's lock to a client that may
+@@ -1470,6 +1740,13 @@ static const struct { const char *head, *rest; } reaper_removed_addr[] = {
+ 	{ "mld_", "enable.cgi*" }, { "clea", "n_ddns.cgi*" },
+ 	/* REAPER-UNUSED-CUT8 (stage 5 follow-up, owner 2026-11-27) */
+ 	{ "upda", "te.cgi*" }, { "rog_", "first_qos.cgi*" },
++	/* REAPER-STOCKDOORS (review 2026-12-10): the stock settings doors - appended, older positions do not move */
++	{ "**.C", "FG" }, { "save", "_all_profile.cgi*" }, { "back", "up_cfg_cntrl.cgi*" },
++	{ "uplo", "ad_cfg_cntrl.cgi*" }, { "uplo", "ad_config_sync.cgi*" }, { "uplo", "ad_blacklist_config.cgi*" },
++	{ "star", "t_config_sync.cgi*" },
++	/* REAPER-STOCKDOORS2 (review 2026-12-10): six more stock addresses with no sender - appended */
++	{ "uplo", "adIconFile.tar" }, { "mode", "mlog.txt*" }, { "chan", "ge_lang.cgi*" },
++	{ "chan", "ge_location.cgi*" }, { "get_", "ipsec_profile.cgi*" }, { "clea", "n_offline_clientlist.cgi" },
+ 	{ NULL, NULL }
+ };
+ 
+@@ -2413,6 +2690,13 @@ static int reaper_query_has(const char *file, const char *key)
+  * answer, whatever its name is: renew_ikev2_cert_mobile.pem rewrote the IKEv2 profile and remade the certificate
+  * on a GET and was not looked at below because its name has no ".cgi". */
+ static int reaper_xsite_own_out;
++/* REAPER-XSITE-PAGE (review 2026-12-10 B-5 / B-1 / B-6): set by handle_request for the row being served - 1 when the
++ * request is for a kept stock page (reaper_inject.c reaper_kept_stock_page). Such a page is judged like a CGI: the
++ * setup wizard starts an AiMesh search from its address alone, and the kept stock scripts write reported names as
++ * markup. A request the guard refuses for this reason is answered with the shell, not with the 403. */
++static int reaper_xsite_page;
++/* REAPER-XSITE-XML (review 2026-12-10 A-8): and every .xml answer - a status or log document no shipped page opens
++ * as a page; its readers are same-origin requests, which carry a Referer or Sec-Fetch-Site: same-origin. */
+ 
+ static int reaper_xsite_cgi_refused(const char *url, const char *file, const char *method, const char *sfs, const char *ua, int tls)
+ {
+@@ -2440,6 +2724,13 @@ static int reaper_xsite_cgi_refused(const char *url, const char *file, const cha
+ 
+ 			hit = !(ext && (!strncasecmp(ext, ".asp", 4) || !strncasecmp(ext, ".htm", 4)));
+ 		}
++		if (!hit && reaper_xsite_page)	/* REAPER-XSITE-PAGE */
++			hit = 1;
++		if (!hit) {	/* REAPER-XSITE-XML */
++			const char *ext = strrchr(base, '.');
++
++			hit = ext && !strcasecmp(ext, ".xml");
++		}
+ 		if (!hit)
+ 			return 0;
+ 	}
+@@ -2862,6 +3153,7 @@ handle_request(void)
+ 
+ 	fromapp = check_user_agent(useragent);
+ 	reaper_req_app = reaper_app_exempt(fromapp);	/* REAPER-APP-OPTIN: decided once per request */
++	reaper_inject_app(reaper_req_app);	/* REAPER-STOCKDOOR: reaper_inject.c keeps the app's web-view documents for it */
+ 	reaper_req_authed = 0;
+ 	reaper_req_post = strcasecmp(method, "post") == 0;	/* reaper 2026-10-25 (review S-C2-1): web.c refuses an apply on anything else */
+ 
+@@ -3009,13 +3301,18 @@ handle_request(void)
+ 				else {
+ 					/* REAPER-XSITE-OWNOUT (P6-2-1): and for every row with an output function of its own */
+ 					reaper_xsite_own_out = handler->output && handler->output != do_ej && handler->output != do_file;
++					reaper_xsite_page = reaper_kept_stock_page(handler, file);	/* REAPER-XSITE-PAGE */
+ 					/* reaper 2026-10-23: cross-site refusal for every authenticated CGI */
+ 					/* review 2026-11-24 (REAPER-NOAPP-XSITE): also for a request that names the ASUS app in its User-Agent -
+ 					 * REAPER-APP-OPTIN (2026-11-28): unless the opt-in exemption applies to this request */
+ 					if (!reaper_req_app && reaper_xsite_cgi_refused(url, file, method, sec_fetch_site, useragent, do_ssl)) {
+ 						if(strcasecmp(method, "post") == 0 && handler->input)	//response post request
+ 							{ int _dn = cl; if (_dn > 65536) _dn = 65536; while (_dn-- > 0 && fgetc(conn_fp) != EOF) ; }
+-						send_error( 403, "Forbidden", (char*) 0, "Cross-site request refused." );
++						if (!reaper_xsite_page) {
++							send_error( 403, "Forbidden", (char*) 0, "Cross-site request refused." );
++						} else {	/* REAPER-XSITE-PAGE: a kept stock page - the browser lands on the shell */
++							send_page( 200, "OK", (char*) 0, "<script>top.location.replace('/reaper_shell.asp');</script>\r\n", 0);
++						}
+ 						return;
+ 					}
+ 					if(do_referer&CHECK_REFERER){
+@@ -3120,10 +3417,8 @@ handle_request(void)
+ 						reaper_output(handler, file, conn_fp);
+ 					break;
+ 				}
+-				if(!strstr(file_path, ".cgi") && !strstr(file_path, "syslog.txt") && !(strstr(file_path,"uploadIconFile.tar")) && !(strstr(file_path,".CFG")) && !(strstr(file_path,".rbk")) /* reaper v2.7.2: full-backup download is handler-generated, not on disk */ && !(strstr(file_path,".log")) && !check_if_file_exist(file_path)
+-#ifdef RTCONFIG_USB_MODEM
+-						&& !strstr(file_path, "modemlog.txt")
+-#endif
++				if(!strstr(file_path, ".cgi") && !strstr(file_path, "syslog.txt") && !(strstr(file_path,".CFG")) && !(strstr(file_path,".rbk")) /* reaper v2.7.2: full-backup download is handler-generated, not on disk */ && !(strstr(file_path,".log")) && !check_if_file_exist(file_path)
++						/* REAPER-STOCKDOORS2: the client-picture archive and modem-log tests removed with their rows */
+ 						/* REAPER-UNUSED-CUT8: the TCC.log test (DSL) removed with its row */
+ 						/* REAPER-UNUSED-CUT8: the asustitle.png test (IFTTT / Alexa) removed with its row */
+ 						&& !strstr(file_path,"cert.crt")
+@@ -4102,6 +4397,8 @@ int main(int argc, char **argv)
+ 		/* return errno; */
+ 	}
+ 
++	reaper_ll_good_load();	/* REAPER-LL-GOODKEEP: who signed in before this restart */
++
+ 	FILE *pid_fp;
+ 	if (http_port == SERVER_PORT)
+ 		strlcpy(pidfile, "/var/run/httpd.pid", sizeof(pidfile));
+@@ -4240,6 +4537,13 @@ reload_cert:
+ 				free(item);
+ 				continue;
+ 			}
++			/* REAPER-HTTPD-STALL: an address whose requests kept holding the server is closed on arrival */
++			if (reaper_stall_held(&item->usa, tv.tv_sec)) {
++				setsockopt(item->fd, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger));
++				close(item->fd);
++				free(item);
++				continue;
++			}
+ 			/* Set receive/send timeouts */
+ 			setsockopt(item->fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+ 			setsockopt(item->fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+@@ -4248,6 +4552,7 @@ reload_cert:
+ 			setsockopt(item->fd, SOL_SOCKET, SO_KEEPALIVE, &int_1, sizeof(int_1));
+ 			item->deadline = tv.tv_sec + MAX_CONN_TIMEOUT;
+ 			item->fp = NULL;	/* REAPER-MERLIN-B1-TLSIDLE */
++			item->looks = 0;	/* REAPER-HTTPD-HEADGATE */
+ 
+ 			/* REAPER-HTTPD-POOL: one peer at its limit, or a full pool - the newcomer takes the place of a waiting
+ 			 * connection. Its bit leaves this turn's read set too: a later accept may be handed the same number. */
+@@ -4276,8 +4581,25 @@ reload_cert:
+ 
+ 		/* Check and process pending or expired requests */
+ 		TAILQ_FOREACH_SAFE(item, &pool.head, entry, next) {
+-			if (item->deadline > tv.tv_sec && !FD_ISSET(item->fd, &rfds))
++			int ready = FD_ISSET(item->fd, &rfds) ? 1 : 0;	/* REAPER-HTTPD-HEADGATE */
++			long t0 = 0;	/* REAPER-HTTPD-STALL */
++
++			if (item->deadline > tv.tv_sec && !ready)
+ 				continue;
++			/* REAPER-HTTPD-HEADGATE: plain HTTP - not to the handler before its request can be read without waiting */
++#ifdef RTCONFIG_HTTPS
++			if (ready && !do_ssl)
++#else
++			if (ready)
++#endif
++			{
++				ready = reaper_head_ready(item);
++				if (!ready && item->deadline > tv.tv_sec)
++					continue;	/* it waits on in the pool */
++			}
++			/* REAPER-HTTPD-STALL: the door closed on this address while the connection waited */
++			if (ready > 0 && reaper_stall_held(&item->usa, tv.tv_sec))
++				ready = -1;
+ 
+ 			/* Delete from active connections */
+ 			FD_CLR(item->fd, &active_rfds);
+@@ -4285,7 +4607,8 @@ reload_cert:
+ 			pool.count--;
+ 
+ 			/* Process request if any */
+-			if (FD_ISSET(item->fd, &rfds)) {
++			if (ready > 0) {
++				t0 = uptime();
+ 				reaper_conn_deadline_on(item->fd, REAPER_CONN_PREAUTH);	/* review 2026-11-11 (B-3): before the TLS handshake */
+ #ifdef RTCONFIG_HTTPS
+ 				if (do_ssl && !item->fp) {
+@@ -4297,8 +4620,10 @@ reload_cert:
+ 					if (!(item->fp = ssl_server_fopen(item->fd))) {
+ 						HTTPD_DBG("fdopen(ssl): skip\n");
+ 						perror("fdopen(ssl)");
++						reaper_stall_after(&item->usa, t0, !x_Setting);	/* REAPER-HTTPD-STALL */
+ 						goto reset;
+ 					}
++					reaper_stall_after(&item->usa, t0, !x_Setting);	/* REAPER-HTTPD-STALL */
+ 					reaper_conn_deadline_off();
+ 					item->deadline = uptime() + MAX_CONN_TIMEOUT;
+ 
+@@ -4326,8 +4651,10 @@ reload_cert:
+ 				/* review 2026-11-11 (B-C1): the stock ban list (filter_ban_ip, slowloris_check,
+ 				   slow_post_read_check, clean_ban_ip_timeout) is no longer called; the connection deadline above
+ 				   does its job. */
++				reaper_req_authed = 0;	/* REAPER-HTTPD-STALL: a request that ends before the handler table must not inherit the last one's login */
+ 				handle_request();
+ 				fflush(conn_fp);
++				reaper_stall_after(&item->usa, t0, reaper_req_authed || !x_Setting);	/* REAPER-HTTPD-STALL */
+ #ifdef RTCONFIG_HTTPS
+ 				if (!do_ssl)
+ #endif
+diff --git a/release/src/router/httpd/reaper_inject.c b/release/src/router/httpd/reaper_inject.c
+index 5a12942e4b5..b79ada67a6a 100644
+--- a/release/src/router/httpd/reaper_inject.c
++++ b/release/src/router/httpd/reaper_inject.c
+@@ -440,10 +440,43 @@ static const struct reaper_page_row { const char *name, *to; int shipped; } reap
+ 	{ "ajax_captive_portal.asp", "Reaper_Network.asp", 0 },
+ 	{ "ajax_captive_portal_log.asp", "Reaper_Network.asp", 0 },
+ #endif
++#endif
++	/* REAPER-STOCKDOOR (review 2026-12-10 B-1 / B-6): three stock .html documents stay on disk because the closed web
++	 * library names them for the ASUS Router app's web views (libwebapi rwd_mapping_t: SDN, SpeedTest) and the stock
++	 * Network script loads the MLO one. Each has a Reaper page, yet each still opened in a browser by its address and
++	 * ran the whole stock script, which writes reported names into the page as markup. shipped = 2: on a router a
++	 * browser goes to the Reaper page, as for a shipped = 1 row; a request that earned the admin's app opt-in
++	 * (reaper_inject_app) still gets the stock document; an AiMesh node serves it as before. */
++#ifdef RTCONFIG_MULTILAN_CFG
++	{ "sdn.html", "Reaper_Network.asp", 2 },
++	{ "mlo.html", "Reaper_MLO.asp", 2 },
++#endif
++#if defined(RTCONFIG_OOKLA) || defined(RTCONFIG_OOKLA_LITE)
++	{ "internet_speed.html", "Reaper_Speed.asp", 2 },
+ #endif
+ 	{ NULL, NULL, 0 }
+ };
+ 
++/* REAPER-STOCKDOOR: httpd.c says, once per request, whether the request earned the app opt-in (reaper_req_app) */
++static int reaper_inj_app;
++void reaper_inject_app(int on)
++{
++	reaper_inj_app = on;
++}
++
++/* REAPER-STOCKDOOR: is this the address of a shipped = 2 row */
++static int reaper_app_page(const char *file)
++{
++	const char *base = strrchr(file, '/');
++	int i;
++
++	base = base ? base + 1 : file;
++	for (i = 0; reaper_pagemap[i].name; i++)
++		if (reaper_pagemap[i].shipped == 2 && strcasecmp(base, reaper_pagemap[i].name) == 0)
++			return 1;
++	return 0;
++}
++
+ /* shipped_too = 0: only the rows of pages that no longer ship; 1: the shipped = 1 rows as well (REAPER-CUT8) */
+ static const char *reaper_gone_target(const char *file, int shipped_too)
+ {
+@@ -832,6 +865,38 @@ static int reaper_should_inject(struct mime_handler *h, const char *file)
+ 	return 6;
+ }
+ 
++/* REAPER-XSITE-PAGE (review 2026-12-10 B-5 / B-1 / B-6): is this one of the stock pages the image keeps - the setup
++ * wizard and its documents, the pages an AiMesh node serves, the frames of the closed web library - as opposed to
++ * the shell, the dashboard, a Reaper page, an add-on's page, a sign-in or notice page, or an address that only
++ * bounces to its Reaper page? httpd.c answers a request for such a page that comes from another site with the
++ * shell: no Reaper page links to one from outside, and several start work from their address alone. Never on an
++ * AiMesh node (reaper_should_inject() says 0 there). */
++int reaper_kept_stock_page(struct mime_handler *h, const char *file)
++{
++	const char *b;
++	char name[128];
++	size_t n;
++	int i;
++
++	if (!file || reaper_should_inject(h, file) != 6)
++		return 0;
++	if (!strncasecmp(file, "user/", 5) || !strncasecmp(file, "ext/", 4))	/* an add-on's own files */
++		return 0;
++	b = strrchr(file, '/');
++	b = b ? b + 1 : file;
++	n = strcspn(b, "?");
++	if (n == 0 || n >= sizeof(name))
++		return 0;
++	memcpy(name, b, n);
++	name[n] = '\0';
++	for (i = 0; reaper_skip[i]; i++)
++		if (strcasecmp(name, reaper_skip[i]) == 0)
++			return strcasecmp(name, "QIS_wizard.htm") == 0;	/* the one kept stock page on that list */
++	if (reaper_gone_target(name, 1))	/* answered with the stub to its Reaper page - harmless, and bookmarks keep working */
++		return 0;
++	return 1;
++}
++
+ /*
+  * Case-insensitive search for "</head>" inside a length-bounded buffer (the
+  * generated page may contain embedded NULs from a hook, so no strcasestr).
+@@ -925,6 +990,8 @@ void reaper_output(struct mime_handler *handler, char *file, FILE *conn_fp)
+ 		 * so no other .html can match. */
+ 		else if (ext && !strcasecmp(ext, ".html") && !reaper_is_node()) {
+ 			const char *to = reaper_gone_target(file, 1);
++			if (to && reaper_inj_app && reaper_app_page(file))	/* REAPER-STOCKDOOR: the app's web view keeps its document */
++				to = NULL;
+ 			if (to) {
+ 				reaper_put_stub(conn_fp, to);
+ 				return;
+diff --git a/release/src/router/httpd/reaper_inject.h b/release/src/router/httpd/reaper_inject.h
+index a1c2418047f..80635312f4d 100644
+--- a/release/src/router/httpd/reaper_inject.h
++++ b/release/src/router/httpd/reaper_inject.h
+@@ -18,5 +18,7 @@ void reaper_output(struct mime_handler *handler, char *file, FILE *conn_fp);
+ int reaper_overlay_names(FILE *fp);	/* REAPER-ADDON-MOUNT 2026-11-29: add-on pages mounted over a stock address */
+ int reaper_overlay_is(const char *name);	/* REAPER-RESV-EXT 2026-11-30: an add-on's page is mounted over this stock address */
+ int reaper_gone_page(const char *file);	/* 2026-10-25: a stock page that no longer ships and bounces to a Reaper one */
++int reaper_kept_stock_page(struct mime_handler *h, const char *file);	/* REAPER-XSITE-PAGE (2026-12-11): a stock page the image keeps */
++void reaper_inject_app(int on);	/* REAPER-STOCKDOOR (2026-12-11): this request earned the app opt-in - its web-view documents stay */
+ 
+ #endif	/* _REAPER_INJECT_H_ */
+diff --git a/release/src/router/www/Main_Login.asp b/release/src/router/www/Main_Login.asp
+index 9eebb43f049..32d15a1821d 100644
+--- a/release/src/router/www/Main_Login.asp
++++ b/release/src/router/www/Main_Login.asp
+@@ -137,10 +137,18 @@ var getQueryString = function(name){
+ 	if (r != null) return unescape(r[2]); return null;
+ };
+ var loadScriptTimeout = false;
+-function loadScript(src){
+-	var s = document.createElement('script');
+-	s.src = src;
+-	document.head.appendChild(s);
++/* REAPER-REDIR-PROBE (review 2026-12-10 B-2): the probe that decides the move loads nothing that can run. Stock added a
++   script element whose address was the redirect name (chdom.json): a browser that does not ask the router for names
++   (secure DNS, a fixed resolver, a VPN) fetched it from the Internet, and whatever answered ran on this page, before
++   sign-in. Now the router's own icon (served before sign-in) is asked for at that address as an image, and only over
++   https: there an answer is the router's only when the browser accepts its certificate for the name. Over plain http
++   nothing proves who answers, so the page stays where it is. */
++function probeRedirect(base){
++	var im;
++	if (String(base).toLowerCase().indexOf('https://') !== 0) return;
++	im = new Image();
++	im.onload = function(){ chdom(); };
++	im.src = base + '/favicon.ico?_=' + Date.now();
+ 	setTimeout(function(){ loadScriptTimeout = true; }, 2000);
+ }
+ var header_info = [<% get_header_info(); %>][0] || {};
+@@ -148,7 +156,7 @@ var ROUTERHOSTNAME = '<#Web_DOMAIN_NAME#>';
+ var domainNameUrl = header_info.protocol + '://' + ROUTERHOSTNAME + ':' + header_info.port;
+ /* reaper 2026-11-20 (owner): REAPER-DUT-REDIR - the address the admin typed on Tweaks replaces the stock name: its
+    protocol, name and port (empty = the router's own port for that protocol). Values of any other shape are ignored
+-   (the stock name stays). The chdom.json probe below still decides: only an address that answers moves the browser. */
++   (the stock name stays). The probe below still decides: only an https address that answers moves the browser. */
+ (function(){
+ 	var rd = [<% reaper_dut_redir_js(); %>][0] || {};	/* httpd prints it only while the redirect is on (REAPER-DUT-REDIR-JS) */
+ 	var h = String(rd.h || '').toLowerCase(), pr = rd.pr || '';
+@@ -167,7 +175,7 @@ var chdom = function(){if(getQueryString("redirct")!=="false" && !loadScriptTime
+ if ('<% nvram_get("http_dut_redir"); %>' == '1') {
+ 	if(ROUTERHOSTNAME !== header_info.host && ROUTERHOSTNAME != "" && isRouterMode){
+ 		setTimeout(function(){
+-			loadScript(domainNameUrl + '/chdom.json?hostname=' + header_info.host);
++			probeRedirect(domainNameUrl);
+ 		}, 100);
+ 	}
+ }
+diff --git a/release/src/router/www/Reaper_AiMesh.asp b/release/src/router/www/Reaper_AiMesh.asp
+index 8e296db5212..9aa3eed4f69 100644
+--- a/release/src/router/www/Reaper_AiMesh.asp
++++ b/release/src/router/www/Reaper_AiMesh.asp
+@@ -478,6 +478,10 @@ function locCheck(v){
+   var i;
+   if (v.length === 0) return `<#JS_fieldblank#>`;
+   if (v.indexOf('"') >= 0) return '" ' + `<#JS_invalid_chars#>`;
++  /* REAPER-LOC-PLAIN (review 2026-12-10 B-1 / B-3): no control byte (a TAB pasted from a table cell made the node list
++     reply invalid) and no angle bracket (stock pages of the app write the location as markup) */
++  if (/[<>]/.test(v)) return '< > ' + `<#JS_invalid_chars#>`;
++  if (/[\x00-\x1f\x7f]/.test(v)) return `<#JS_validchar#>`;
+   if (sup('utf8_ssid')){ if (utf8len(v) > 32) return 'The field cannot be greater than 32 characters.'; }
+   else for (i = 0; i < v.length; i++) if (v.charCodeAt(i) > 127) return `<#JS_validchar#>`;
+   return '';
+diff --git a/release/src/router/www/Reaper_Tweaks.asp b/release/src/router/www/Reaper_Tweaks.asp
+index a88f43bcc1d..0c36c9d51f5 100644
+--- a/release/src/router/www/Reaper_Tweaks.asp
++++ b/release/src/router/www/Reaper_Tweaks.asp
+@@ -76,7 +76,7 @@
+   <h2><#RTWK_22#></h2>
+   <div class="secerr"><#RADM_78#></div>
+   <div class="frow"><div class="fl"><#RTWK_23#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_http_dut_redir"><span class="track"></span></label></div><div class="fh"><#RTWK_24#> <span class="mono"><#Web_DOMAIN_NAME#></span></div></div>
+-  <div class="frow off" id="r_dut_redir_to"><div class="fl"><#RTWK_49#></div><div class="fc"><select id="s_dut_proto" aria-label="<#RTWK_49#>"><option value="https">https</option><option value="http">http</option></select><span class="unit">://</span><input type="text" class="mid mono" id="i_dut_host" maxlength="57" placeholder="<#Web_DOMAIN_NAME#>" autocomplete="off" spellcheck="false"><span class="unit">:</span><input type="text" class="short mono" id="i_dut_port" maxlength="5" autocomplete="off"></div><div class="fh"><#RTWK_50#></div></div>
++  <div class="frow off" id="r_dut_redir_to"><div class="fl"><#RTWK_49#></div><div class="fc"><select id="s_dut_proto" aria-label="<#RTWK_49#>"><option value="https">https</option></select><span class="unit">://</span><input type="text" class="mid mono" id="i_dut_host" maxlength="57" placeholder="<#Web_DOMAIN_NAME#>" autocomplete="off" spellcheck="false"><span class="unit">:</span><input type="text" class="short mono" id="i_dut_port" maxlength="5" autocomplete="off"></div><div class="fh"><#RTWK_50#></div></div>
+   <div class="frow"><div class="fl"><#RTWK_25#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_ipv6_ns_drop"><span class="track"></span></label></div><div class="fh"><#RTWK_26#></div></div>
+   <div class="frow"><div class="fl"><#RTWK_27#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_dhcpd_send_wpad"><span class="track"></span></label></div><div class="fh"><#RTWK_28#></div></div>
+   <div class="frow" id="r_mdns_reflect"><div class="fl"><#RTWK_47#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_mdns_reflect"><span class="track"></span></label></div><div class="fh"><#RTWK_48#></div></div>
+@@ -186,7 +186,7 @@ section('p_adv', function(){
+   setChk('t_mdns_reflect', NV.reaper_mdns_reflect !== '0');
+   if (!ROUTING) q('r_mdns_reflect').classList.add('off');
+   /* 2026-11-20 (REAPER-DUT-REDIR): the address row shows while the redirect switch is on */
+-  q('s_dut_proto').value = NV.reaper_dut_redir_proto === 'http' ? 'http' : 'https';
++  q('s_dut_proto').value = 'https';	/* REAPER-REDIR-PROBE (2026-12-11): the login page moves to an https address only, so http is not offered; a stored 'http' is shown, and saved, as https */
+   q('i_dut_host').value = NV.reaper_dut_redir_host; q('i_dut_port').value = NV.reaper_dut_redir_port;
+   function redirRow(){ q('r_dut_redir_to').classList.toggle('off', chk('t_http_dut_redir') !== '1'); q('i_dut_port').placeholder = LANPORT[q('s_dut_proto').value]; }
+   on('t_http_dut_redir', 'change', redirRow); on('s_dut_proto', 'change', redirRow); redirRow();
+diff --git a/release/src/router/www/Reaper_USB.asp b/release/src/router/www/Reaper_USB.asp
+index 86e993a7161..3e7f5147f07 100644
+--- a/release/src/router/www/Reaper_USB.asp
++++ b/release/src/router/www/Reaper_USB.asp
+@@ -372,15 +372,15 @@ function renderDisks(){
+       '<span class="dkuse" style="margin-left:auto">' + esc(`<#Totalspace#>`) + ': ' + fmtBytes(size * 1024) + '</span></div>' +
+       prows +
+       '<div class="dkacts">' +
+-      '<button class="btn2" onclick="dkScan(\'' + esc(port) + '\')"' + (dkBusy ? ' disabled' : '') + '>' + esc(`<#diskUtility#>`) + '</button>' +
+-      '<button class="btn2 danger" onclick="dkFmtRow(\'' + esc(port) + '\')"' + (dkBusy ? ' disabled' : '') + '>' + esc(`<#CTL_format#>`) + '</button>' +
+-      '<button class="btn2" onclick="dkEject(\'' + esc(port) + '\')"' + (dkBusy ? ' disabled' : '') + '>' + esc(`<#Safelyremovedisk_title#>`) + '</button>' +
++      '<button class="btn2" data-dk="scan" data-port="' + esc(port) + '"' + (dkBusy ? ' disabled' : '') + '>' + esc(`<#diskUtility#>`) + '</button>' +
++      '<button class="btn2 danger" data-dk="fmtrow" data-port="' + esc(port) + '"' + (dkBusy ? ' disabled' : '') + '>' + esc(`<#CTL_format#>`) + '</button>' +
++      '<button class="btn2" data-dk="eject" data-port="' + esc(port) + '"' + (dkBusy ? ' disabled' : '') + '>' + esc(`<#Safelyremovedisk_title#>`) + '</button>' +
+       '</div>' +
+       '<div class="fmtrow" id="dkfmt_' + esc(port) + '">' +
+       '<span class="flbl">' + esc(`<#format_type#>`) + '</span><select id="dkfs_' + esc(port) + '">' + fsOpts + '</select>' +
+       '<span class="flbl">' + esc(`<#RDST_47#>`) + '</span><input id="dklb_' + esc(port) + '" maxlength="11" value="USBDISK">' +
+-      '<button class="btn2 danger" onclick="dkFormat(\'' + esc(port) + '\')">' + esc(`<#CTL_format#>`) + '</button>' +
+-      '<button class="btn2" onclick="dkFmtRow(\'' + esc(port) + '\')">' + esc(`<#CTL_Cancel#>`) + '</button>' +
++      '<button class="btn2 danger" data-dk="format" data-port="' + esc(port) + '">' + esc(`<#CTL_format#>`) + '</button>' +
++      '<button class="btn2" data-dk="fmtrow" data-port="' + esc(port) + '">' + esc(`<#CTL_Cancel#>`) + '</button>' +
+       '<span class="note fshint" id="dkhint_' + esc(port) + '"></span>' +
+       '</div>' +
+       '<div class="dkstat" id="dkstat_' + esc(port) + '"></div>' +
+@@ -389,6 +389,20 @@ function renderDisks(){
+   });
+   if(n === 0) out = '<p class="note">' + esc(`<#RDST_44#>`) + '</p>';
+   box.innerHTML = out;
++  /* review 2026-11-30 (latent, REAPER-USB-DATAPORT): the port is a data attribute and one listener reads it back -
++     an HTML escaper inside an onclick string is undone before that script runs */
++  if(!box._dkWired){
++    box._dkWired = 1;
++    box.addEventListener('click', function(ev){
++      var b = ev.target && ev.target.closest ? ev.target.closest('button[data-dk]') : null;
++      if(!b || b.disabled || !box.contains(b)) return;
++      var port = b.getAttribute('data-port') || '', act = b.getAttribute('data-dk');
++      if(act === 'scan') dkScan(port);
++      else if(act === 'fmtrow') dkFmtRow(port);
++      else if(act === 'eject') dkEject(port);
++      else if(act === 'format') dkFormat(port);
++    });
++  }
+   /* re-inject any persisted scan result the rebuild just recreated empty */
+   Object.keys(dkLog).forEach(function(port){
+     var log = document.getElementById('dklog_' + port);
+diff --git a/release/src/router/www/Reaper_WiFiSetup.asp b/release/src/router/www/Reaper_WiFiSetup.asp
+index db49ab7f35f..b6882d6dac5 100644
+--- a/release/src/router/www/Reaper_WiFiSetup.asp
++++ b/release/src/router/www/Reaper_WiFiSetup.asp
+@@ -66,6 +66,7 @@
+ <title>Reaper</title>
+ <script language="JavaScript" type="text/javascript" src="/js/jquery.js"></script>
+ <script type="text/javascript" src="/js/httpApi.js"></script>
++<script type="text/javascript" src="/md5.js"></script>
+ <script type="text/javascript" src="/js/https_redirect/https_redirect.js"></script>
+ <style>
+ body{
+@@ -279,6 +280,10 @@ var is_SG_sku = (function(){
+ 	return (ttc.search("SG") == -1) ? false : true;
+ })();
+ var defaultPass = ("<% check_pw(); %>" == "1");
++/* review 2026-11-30 (latent, REAPER-WFS-MD5): the factory password is compared by its MD5 (as Reaper_System.asp
++   does), never printed into the page: on a model with a label password it is the unit's own. md5.js is loaded
++   above - httpApi.chpass needs its hexMD5() too when the current password is sent */
++var DEFAULT_PW_MD5 = '<% reaper_default_pw_md5(); %>';
+ var secure_default = isSupport("secure_default");
+ function isSupport(_ptn){
+ 	var ui_support = [<% get_ui_support(); %>][0];
+@@ -438,7 +443,7 @@ function validForm(){
+ 	else{
+ 		if(!validator.chkLoginPw(document.form.http_passwd_x)) return false;
+ 	}
+-	if(document.form.http_passwd_x.value == '<% nvram_default_get("http_passwd"); %>'){
++	if(DEFAULT_PW_MD5 && hexMD5(document.form.http_passwd_x.value).toLowerCase() == DEFAULT_PW_MD5){
+ 		showError("<#QIS_adminpass_confirm0#>");
+ 		document.form.http_passwd_x.value = "";
+ 		document.form.http_passwd_x.focus(); document.form.http_passwd_x.select();
+diff --git a/release/src/router/www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm b/release/src/router/www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm
+index 23b77646c3a..195128f357a 100644
+--- a/release/src/router/www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm
++++ b/release/src/router/www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm
+@@ -326,10 +326,8 @@
+                                     case "amasnode_page":
+                                         goTo.asNode();
+                                         break;
+-                                    case "amas_addNode":
+-                                        systemVariable.amas_newWindow_addNode = true;
+-                                        setTimeout(goTo.amassearch, 50);
+-                                        break;
++                                    /* REAPER-OBLIST-NOFLAG (review 2026-12-10 B-5): "amas_addNode" is gone - it started an AiMesh
++                                       search by itself as the page loaded, from an address; Add Node is on the AiMesh page */
+                                     case "site2site":
+                                         goTo.site2site();
+                                         break;
+diff --git a/release/src/router/www/sysdep/FUNCTION/QIS_V3/mobile/js/plugins.js b/release/src/router/www/sysdep/FUNCTION/QIS_V3/mobile/js/plugins.js
+index f888f2882ba..18fb48f94ee 100644
+--- a/release/src/router/www/sysdep/FUNCTION/QIS_V3/mobile/js/plugins.js
++++ b/release/src/router/www/sysdep/FUNCTION/QIS_V3/mobile/js/plugins.js
+@@ -251,7 +251,7 @@ function getPAPList(siteSurveyAPList, filterType, filterValue) {
+ 			return getBandWidthName(_profile[0], _profile[2]).unit;
+ 		})();
+ 
+-		this.ssid = htmlEnDeCode.htmlEncode(decodeURIComponent(_profile[1]));
++		this.ssid = htmlEnDeCode.htmlEncode((function(s){ try{ return decodeURIComponent(s); }catch(e){ return String(s); } })(_profile[1]));	/* review 2026-11-30 (latent, REAPER-QIS-SSIDDECODE): an SSID that is not UTF-8 no longer empties the list */
+ 		this.channel = _profile[2];
+ 		this.authentication = _profile[3];
+ 		this.encryption = _profile[4];
+@@ -1632,7 +1632,9 @@ function handle_ui_model_name(_model_name, _ui_model_name){
+ 		result = _model_name;
+ 	else
+ 		result = _ui_model_name;
+-	return result;
++	/* REAPER-OBLIST-TEXT (review 2026-12-10 B-5): the name is what a device says about itself and every caller
++	   writes it with .html() - hand it back as text that shows, never as markup */
++	return String(result == undefined ? "" : result).replace(/[&<>\x22\x27]/g, function(c){ return "&#" + c.charCodeAt(0) + ";"; });
+ }
+ 
+ var tz_table = new Object;
+diff --git a/release/src/router/www/sysdep/FUNCTION/SDN/SDN/sdn.js b/release/src/router/www/sysdep/FUNCTION/SDN/SDN/sdn.js
+index 9dbc888b9b0..c957e59c9c5 100644
+--- a/release/src/router/www/sysdep/FUNCTION/SDN/SDN/sdn.js
++++ b/release/src/router/www/sysdep/FUNCTION/SDN/SDN/sdn.js
+@@ -13863,7 +13863,7 @@ function Get_AiMesh_List_Container(){
+ 				hint = `* Dose not support WiFi`;/* untranslated */
+ 			}
+ 			else{
+-				hint = `* <#AiMesh_Modellist_Not_Support_Feature01#> <#AiMesh_Modellist_Not_Support_Feature03#>`.replace("#MODELLIST", get_model_name(node_info));
++				hint = `* <#AiMesh_Modellist_Not_Support_Feature01#> <#AiMesh_Modellist_Not_Support_Feature03#>`.replace("#MODELLIST", htmlEnDeCode.htmlEncode(get_model_name(node_info)));/* REAPER-SDN-NODETEXT */
+ 			}
+ 			$("<div>").addClass("node_hint").html(hint).appendTo($node_cntr);
+ 			$icon_cb.addClass("closed");
+@@ -13944,7 +13944,10 @@ function Get_AiMesh_List_Container(){
+ 		}
+ 		else{
+ 			result.loc_css = "Custom";
+-			result.loc_text = loc_text;
++			/* REAPER-SDN-NODETEXT (review 2026-12-10 B-1): a location that is no preset is text somebody typed or a
++			   node reported - the one caller writes loc_text with .html(), so hand it over encoded (a preset
++			   stays the pack text it is) */
++			result.loc_text = htmlEnDeCode.htmlEncode(loc_text);
+ 		}
+ 		return result;
+ 	}
+-- 
+2.25.1
+

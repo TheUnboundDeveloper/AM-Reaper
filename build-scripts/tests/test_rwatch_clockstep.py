@@ -61,6 +61,7 @@ date() { if [ "$1" = "+%s" ]; then echo "$FAKE_NOW"; else echo "Sun Dec 31 19:10
 uptime() { echo " up"; }
 dmesg() { :; }; iptables() { :; }; ip6tables() { :; }; ipset() { :; }; ip() { :; }
 fcctl() { :; }; bpmctl() { :; }; tmctl() { :; }; _nv() { :; }; reaper_lockrun() { :; }
+_ntf() { :; }	# 2026-12-09 (REAPER-ALERTS): the Alerts event hook, defined earlier in the real script
 GDX=0; HEALGRACE=0; CRIT=""
 '''
 

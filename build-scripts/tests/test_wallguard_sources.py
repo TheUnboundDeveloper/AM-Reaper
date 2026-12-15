@@ -235,7 +235,8 @@ int main(int argc, char **argv) { char b[4096]; int i;
 check("httpd: keys are write-only (config lists slots, never values) and follow the lists on save",
       '",\\"keys\\":["' in web and "sh_keys_save(get_cgi(\"keys\"))" in web and "live = src_custom_slots(listf);" in web)  # 2026-10-27: shared with Dreadwatch
 check("rc: a custom line's options reach the feeds file; a bad one is skipped and logged",
-      '"%d custom%d %s c%s%s\\n"' in rc and "its options are not valid - skipped" in rc)
+      # 2026-12-09 (REAPER-SRC-LISTTYPE): the kind is c for a Deny source, a for one saved as an Allow list
+      '"%d custom%d %s %c%s%s\\n", SH_CUSTOM_BIT0 + slot - 1, slot, url, alw ? \'a\' : \'c\'' in rc and "its options are not valid - skipped" in rc)
 page = rd("www/Reaper_Wallguard.asp")
 check("page: $APIkey - the hint line, a URL with it is valid (never in the host), it needs a key and keeps one, the row says API",
       all(s in page for s in ("<#RSHD_163#>", "function shUrlKey(u){", ".test(s.url.replace(/\\$APIkey/g, ''))",

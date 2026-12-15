@@ -174,11 +174,11 @@ check("a one-off 2 s read keeps the floor and logs nothing", "spike 2000 logs 0"
 field = val("field")
 check("a 460 ms pass settles at ~15 s (3% of one core)", 14000 <= field <= 16000, field)
 check("entering the slow state logs once, with the entry count and the interval",
-      "field 15333 logs 1 last [rtrafd: connection table holds 10672 entries and one read takes 460 ms - sampling every 15 s to stay near 3% of one core]" in out)
+      "field 15333 logs 1 last [connection table holds 10672 entries and one read takes 460 ms - sampling every 15 s to stay near 3% of one core]" in out)
 check("a huge pass is held at the 30 s ceiling", "huge 30000 logs 1" in out)
 check("back to the floor at once, but no second log inside 10 min", "back 2000 logs 1" in out)
 check("the recovery is logged once the 10 min have passed",
-      "later 2000 logs 2 last [rtrafd: connection table down to 10672 entries - sampling every 2 s again]" in out)
+      "later 2000 logs 2 last [connection table down to 10672 entries - sampling every 2 s again]" in out)
 check("staleness at 2 s = 8 passes (unchanged from v3.3.4), grace 30 passes", "iv 2000 stale_after 8 grace 30" in out)
 check("staleness at 5 s = 3 passes, grace 12", "iv 5000 stale_after 3 grace 12" in out)
 check("staleness never below 2 passes (15 s and 30 s), grace at least 1",

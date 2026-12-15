@@ -150,11 +150,15 @@ check("kept: the guest portal's upload splash_page_SDN.cgi, its handler with the
 check("kept: the generic save path of the Network page (apply_cgi, validate_apply, response_nvram_config, reaper_sdn_tok)",
       all(re.search(r"(?<![A-Za-z0-9_])" + f + r"\s*\(", wcode) for f in ("apply_cgi", "validate_apply", "response_nvram_config", "reaper_sdn_tok"))
       and "apply.cgi*" in rown and "applyapp.cgi*" in rown)
-check("kept by decision: set_TM_EULA.cgi, cert.tar, bwm/*.gz, the closed config-sync rows, the icon rows, the IPsec read-only rows",
-      all(x in rown for x in ("set_TM_EULA.cgi*", "cert.tar", "bwm/*.gz", "save_all_profile.cgi*", "start_config_sync.cgi*",
-                              "upload_config_sync.cgi*", "upload_blacklist_config.cgi*", "uploadIconFile.tar",
-                              "get_ipsec_profile.cgi*", "ipsec_s2s.conf", "server_ipsec.cert")),
-      [x for x in ("set_TM_EULA.cgi*", "cert.tar", "bwm/*.gz", "save_all_profile.cgi*", "uploadIconFile.tar") if x not in rown])
+check("kept by decision: set_TM_EULA.cgi, cert.tar, bwm/*.gz, the IPsec certificate / site-to-site downloads",
+      all(x in rown for x in ("set_TM_EULA.cgi*", "cert.tar", "bwm/*.gz", "ipsec_s2s.conf", "server_ipsec.cert")),
+      [x for x in ("set_TM_EULA.cgi*", "cert.tar", "bwm/*.gz", "ipsec_s2s.conf", "server_ipsec.cert") if x not in rown])
+# 2026-12-11 (REAPER-STOCKDOORS / -STOCKDOORS2): six rows this list kept in November are gone - the closed config-sync
+# rows restored or exported settings on a session alone, the icon archive ran tar on a GET, and get_ipsec_profile.cgi
+# printed the IPsec server profile with its pre-shared key; no page asked for any of them
+check("gone since 2026-12-11: the closed config-sync rows, the icon archive row, get_ipsec_profile.cgi",
+      not [x for x in ("save_all_profile.cgi*", "start_config_sync.cgi*", "upload_config_sync.cgi*",
+                       "upload_blacklist_config.cgi*", "uploadIconFile.tar", "get_ipsec_profile.cgi*") if x in rown])
 check("kept: the hooks the Network page and the MLO page read (get_sdn_all_list is not one of the removed; nvram_get, nvram_char_to_ascii, reaper_sdn_defer)",
       all(h in hookn for h in ("nvram_get", "nvram_char_to_ascii")) and ("reaper_sdn_defer" in hookn or "reaper_sdn_defer" not in web))
 

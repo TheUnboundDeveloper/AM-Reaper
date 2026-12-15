@@ -1,0 +1,747 @@
+From e83e2b4ba13e574424500782fa09eb9dd99fd592 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Mon, 14 Dec 2026 16:23:56 -0500
+Subject: [PATCH] fixes: a beta is offered its stable release, WireGuard keys,
+ log lines, own Allow sources
+
+- Firmware update: a router on the beta of a version is offered the stable release of the same
+  version; the Firmware page labels an installed beta; a published version is taken only in the
+  form N.N.N.
+- WireGuard: server and peer keys are made without passing over a command line.
+- System Log: says when Wi-Fi is switched off or on for all radios, and once per connection when
+  the internet does not see the router's WAN address.
+- Wallguard, Dreadwatch: an Allow entry that is a public suffix allows that name only; a source
+  that changes type or address uses no earlier download until its next good one.
+- System Info, Capabilities: lists the Reaper features.
+- Input checks: Time Machine, the firewall log daemon, the DNS name map, the iperf3 server.
+- Image: Broadcom's radio power-cycle helper wifi_dsps.sh, added earlier in this version, is not
+  installed after all.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src-rt-5.04behnd.4916/targets/buildFS |  20 +--
+ release/src/router/iperf3/src/iperf_api.c     |   8 +-
+ release/src/router/rc/lan.c                   |   5 +
+ release/src/router/rc/timemachine.c           |  11 +-
+ release/src/router/rc/wanduck.c               |   6 +-
+ release/src/router/rc/wireguard.c             | 164 +++++++++++-------
+ release/src/router/rdnsmapd/rdnsmapd.c        |   9 +-
+ release/src/router/rflogd/rflogd.c            |   9 +-
+ .../rom/webs_scripts/reaper_webs_update.sh    |  26 ++-
+ .../rom/webs_scripts/reaper_webs_upgrade.sh   |  11 ++
+ release/src/router/wallguard/wallguard.sh     |  33 +++-
+ release/src/router/wallguard/wallguard_psl.h  |  57 ++++++
+ release/src/router/wallguard/wallguardc.c     |  17 +-
+ release/src/router/www/Reaper_Firmware.asp    |   7 +
+ release/src/router/www/Reaper_Sysinfo.asp     |  13 +-
+ 15 files changed, 300 insertions(+), 96 deletions(-)
+ create mode 100644 release/src/router/wallguard/wallguard_psl.h
+
+diff --git a/release/src-rt-5.04behnd.4916/targets/buildFS b/release/src-rt-5.04behnd.4916/targets/buildFS
+index 65b017c0e79..cd076d9e083 100755
+--- a/release/src-rt-5.04behnd.4916/targets/buildFS
++++ b/release/src-rt-5.04behnd.4916/targets/buildFS
+@@ -912,13 +912,13 @@ rm -f $R_FS/sbin/test_disk1 $R_FS/usr/sbin/hub-ctrl $R_FS/usr/bin/uniconv $R_FS/
+ # when an administrative RADIUS user is set; rc writes the portal's configuration itself, and neither chilli,
+ # rc nor httpd names the program.
+ rm -f $R_FS/usr/sbin/chilli_radconfig
+-# ---- Reaper (2026-12-07, driver check of the published images) REAPER-WIFI-DSPS: Broadcom's radio power-cycle
+-# helper. wlconf's power_down / power_up run it, for debug_monitor (recovery after a radio firmware crash) and for
+-# rc's eco standby on EU models; every stock image of the eight models ships it. This tree's Wi-Fi Makefile
+-# installs only WlGetDriverStats.sh from the same folder, so without the file a crashed radio was recovered by
+-# unloading the whole Wi-Fi driver. The file is Broadcom's own, unchanged. reaper_verify's marker fails the build
+-# when it is not staged.
+-R_DSPS=$BRCMDRIVERS_DIR/broadcom/net/wl/impl${BCM_WLIMPL}/main/components/apps/utils/wifi_dsps.sh
+-if [ -f "$R_DSPS" ]; then
+-	install -m 755 "$R_DSPS" $R_FS/usr/sbin/wifi_dsps.sh
+-fi
++# ---- Reaper (2026-12-11, review 2026-12-10 E-1 / E-2) REAPER-WIFI-DSPS-OUT: Broadcom's radio power-cycle helper
++# wifi_dsps.sh is NOT installed (it was for v4.0.1 only). What the review and its planning found:
++#  - it runs, as root, files under fixed names in the shared /tmp, and waits without limit on a plain lock file;
++#  - once two flag files exist in /tmp it is started before every radio operation;
++#  - after a radio firmware crash it is started with a name that is no interface, so the
++#    crash recovery it was installed for never power-cycled a radio: the driver reload ran 11 seconds later;
++#  - its one working caller is the eco standby of EU / UK units (rc/erp_monitor.c), which unbinds the radios.
++# Without the file wlconf power_down / power_up do nothing and a crashed radio is recovered by the driver
++# reload, as in every version before v4.0.1. reaper_verify's marker fails the build when the file is staged.
++rm -f $R_FS/usr/sbin/wifi_dsps.sh
+diff --git a/release/src/router/iperf3/src/iperf_api.c b/release/src/router/iperf3/src/iperf_api.c
+index 900dd0f8896..932853d9727 100755
+--- a/release/src/router/iperf3/src/iperf_api.c
++++ b/release/src/router/iperf3/src/iperf_api.c
+@@ -1412,9 +1412,11 @@ get_parameters(struct iperf_test *test)
+ 	    test->settings->tos = j_p->valueint;
+ 	if ((j_p = cJSON_GetObjectItem(j, "flowlabel")) != NULL)
+ 	    test->settings->flowlabel = j_p->valueint;
+-	if ((j_p = cJSON_GetObjectItem(j, "title")) != NULL)
++	/* reaper 2026-12-11 (review 2026-11-30 F-9, P6-5-P3, REAPER-IPERF-JSONSTR): a title or congestion that is not a
++	 * string has no valuestring - strdup(NULL) ended the server */
++	if ((j_p = cJSON_GetObjectItem(j, "title")) != NULL && j_p->valuestring != NULL)
+ 	    test->title = strdup(j_p->valuestring);
+-	if ((j_p = cJSON_GetObjectItem(j, "congestion")) != NULL)
++	if ((j_p = cJSON_GetObjectItem(j, "congestion")) != NULL && j_p->valuestring != NULL)
+ 	    test->congestion = strdup(j_p->valuestring);
+ 	if ((j_p = cJSON_GetObjectItem(j, "get_server_output")) != NULL)
+ 	    iperf_set_test_get_server_output(test, 1);
+@@ -1644,7 +1646,7 @@ get_results(struct iperf_test *test)
+ 		    else {
+ 			/* No JSON, look for textual output.  Make a copy of the text for later. */
+ 			j_server_output = cJSON_GetObjectItem(j, "server_output_text");
+-			if (j_server_output != NULL) {
++			if (j_server_output != NULL && j_server_output->valuestring != NULL) {	/* reaper 2026-12-13 REAPER-IPERF-JSONSTR2 (surface review): as REAPER-IPERF-JSONSTR - a value that is not a string has no valuestring, and strdup(NULL) ended the program */
+ 			    test->server_output_text = strdup(j_server_output->valuestring);
+ 			}
+ 		    }
+diff --git a/release/src/router/rc/lan.c b/release/src/router/rc/lan.c
+index c10ee99f059..0da4aff228a 100644
+--- a/release/src/router/rc/lan.c
++++ b/release/src/router/rc/lan.c
+@@ -4933,6 +4933,11 @@ int radio_switch(int subunit)
+ 	if (sw) led_bh_prep(1); // restore ledbh if needed
+ #endif
+ 
++	/* REAPER-SYSLOG-WIFISW (owner 2026-12-12): the system log says why every radio went off (or came back). Only
++	 * ASUS's Notification Center heard SYS_ALL_WIFI_TURN_OFF_EVENT below, and nothing in Reaper reads its store.
++	 * Callers: the Wi-Fi button (watchdog), the WPS button as a radio toggle, the "radio switch" command. */
++	logmessage("wireless", "Wi-Fi switched %s on all radios (Wi-Fi button or radio switch command)", sw ? "on" : "off");
++
+ #ifdef RTCONFIG_NOTIFICATION_CENTER
+ 	json_object *root = NULL;
+ 	char buf[256] = {0};
+diff --git a/release/src/router/rc/timemachine.c b/release/src/router/rc/timemachine.c
+index 12231f7693a..632235f3932 100644
+--- a/release/src/router/rc/timemachine.c
++++ b/release/src/router/rc/timemachine.c
+@@ -397,6 +397,11 @@ char *find_exchange_mountpoint(char *device_name)
+ 	return found ? mount_point_name : NULL;
+ }
+ 
++/* REAPER-TM-DEAD (review 2026-12-10, E-3 latent): find_tokenfile_partition() and find_backup_mac_date() are
++ * compiled out. Nothing calls them (the one call in start_timemachine() is a comment, no closed object imports
++ * either name) and the second copied USB folder names into small stack buffers with sprintf() and used one as a
++ * log format. Do not bring them back as they are. */
++#if 0
+ void find_tokenfile_partition()
+ {
+ 	char token_path[PATH_MAX];
+@@ -485,6 +490,8 @@ void find_backup_mac_date(char *mpname)
+ 	write_timemachine_tokeninfo(change);
+ }
+ 
++#endif	/* REAPER-TM-DEAD */
++
+ void write_timemachine_tokeninfo(char *mpname)
+ {
+ 	FILE *fp;
+@@ -586,7 +593,7 @@ int start_timemachine()
+ 	{
+ 		snprintf(test_log, sizeof(test_log), "Time Machine interface1 change %s -> %s", nvram_safe_get("tm_device_name"),nvram_safe_get("tm_partition_num"));
+ 		mount_point_name = find_mountpoint(nvram_safe_get("tm_device_name"));
+-		logmessage("Timemachine", test_log);
++		logmessage("Timemachine", "%s", test_log);	/* REAPER-TM-FMT (review 2026-12-10, E-3): the disk name is data, never the format */
+ 	}
+ 	else if(!nvram_match("tm_usb_path_vid", "")
+ 		&& (nvram_match("tm_usb_path_vid",usb2_vid)) 
+@@ -595,7 +602,7 @@ int start_timemachine()
+ 	{
+ 		snprintf(test_log, sizeof(test_log), "tm_device_name interface2 change %s -> %s", nvram_safe_get("tm_device_name"),nvram_safe_get("tm_partition_num"));
+ 		mount_point_name = find_mountpoint(nvram_safe_get("tm_device_name"));
+-		logmessage("Timemachine", test_log);
++		logmessage("Timemachine", "%s", test_log);	/* REAPER-TM-FMT (review 2026-12-10, E-3): the disk name is data, never the format */
+ 	}else{
+ 		logmessage("Timemachine", "No disk to auto start TimeMachine");
+ 		mount_point_name = find_mountpoint(nvram_safe_get("tm_device_name"));
+diff --git a/release/src/router/rc/wanduck.c b/release/src/router/rc/wanduck.c
+index 09fa19f2726..8db7655ac17 100644
+--- a/release/src/router/rc/wanduck.c
++++ b/release/src/router/rc/wanduck.c
+@@ -2315,7 +2315,7 @@ _dprintf("# wanduck(%d): if_wan_phyconnected: x_Setting=%d, link_modem=%d, sim_s
+ 
+ 				if(nvram_get_int(strcat_r(prefix, "dhcpenable_x", tmp)) == 0 && !found_default_route(wan_unit)) {
+ 					add_multi_routes(0, -1);
+-					reaper_pbr_reassert();	/* same ip-rule flush as wan_up() - see the note there */
++					reaper_pbr_reassert_rules();	/* same ip-rule flush as wan_up() - see the note there */
+ #ifdef RTCONFIG_MULTILAN_CFG
+ 					reaper_sdn_vpn_rules();	/* REAPER-SDNVPN-WANDUCK: guest networks bound to a VPN client lose their rule to the same flush */
+ #endif
+@@ -2595,6 +2595,10 @@ void check_unpublic_event(const int wan_unit, const int link_internet){
+ #endif
+ 
+ 		if(needed && !sent_unpublic){
++			/* REAPER-SYSLOG-UNPUBLIC (owner 2026-12-12): double NAT / carrier-grade NAT is the usual hidden reason port
++			 * forwards and the VPN servers cannot be reached; only ASUS's Notification Center heard it. Same latch as the
++			 * send: once per connection of the primary WAN (sent_unpublic is cleared when it goes down). */
++			logmessage("WAN Connection", "WAN(%d): the internet does not see this router's WAN address (double NAT, carrier-grade NAT or a mobile connection) - port forwards, the VPN servers and remote access cannot be reached from the internet", wan_unit);
+ 			_dprintf("wanduck(%d): NC send SYS_WAN_UNPUBLIC_IP_EVENT.\n", wan_unit);
+ 			snprintf(tmp, sizeof(tmp), "0x%x", SYS_WAN_UNPUBLIC_IP_EVENT);
+ 			eval("Notify_Event2NC", tmp, "");
+diff --git a/release/src/router/rc/wireguard.c b/release/src/router/rc/wireguard.c
+index 554d00419fa..2a6eab52404 100644
+--- a/release/src/router/rc/wireguard.c
++++ b/release/src/router/rc/wireguard.c
+@@ -8,6 +8,8 @@
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <netdb.h>
++#include <sys/wait.h>	/* REAPER-WG-KEYGEN: waitpid() for the key tool run without a shell */
++#include <signal.h>
+ #include "rc.h"
+ 
+ #define WG_DIR_CONF    "/etc/wg"
+@@ -1019,83 +1021,115 @@ static void _wg_client_gen_conf(char* prefix, char* path)
+ 	}
+ }
+ 
+-static void _wg_server_gen_client_keys(char* s_prefix, char* c_prefix)
++/* REAPER-WG-KEYGEN (review 2026-12-10, F-4): one run of a wg key command with no shell and no file. The stock code
++ * wrote a script that ran "nvram set <name>=`cat priv.key`": the private key (and the pre-shared key) was an
++ * argument of the nvram program, readable in /proc/<pid>/cmdline by every user of the box while it ran.
++ * sub is "genkey", "genpsk" or "pubkey"; for "pubkey" the private key goes in on stdin. out receives one
++ * 44-character key. 0 = ok. The result is judged by its shape, not by the exit status (rc may reap the child). */
++static int reaper_wg_key(const char *sub, const char *in, char *out, size_t outsz)
+ {
+-	char path[128] = {0};
+-	FILE* fp;
++	int pi[2] = { -1, -1 }, po[2], i;
++	pid_t pid;
++	size_t n = 0;
++	ssize_t r;
+ 
+-	if (nvram_pf_safe_get(c_prefix, "priv")[0] == '\0' || nvram_pf_safe_get(c_prefix, "pub")[0] == '\0')
+-	{
+-		snprintf(path, sizeof(path), "%s/ckey.sh", WG_DIR_CONF);
+-		fp = fopen(path, "w");
+-		if (fp)
+-		{
+-			fprintf(fp, "#!/bin/sh\n\n"
+-				"cd %s\n"
+-				"wg genkey > priv.key\n"
+-				"wg pubkey < priv.key > pub.key\n"
+-				"nvram set %spriv=`cat priv.key`\n"
+-				"nvram set %spub=`cat pub.key`\n"
+-				"rm *.key\n"
+-				, WG_DIR_CONF
+-				, c_prefix, c_prefix
+-				);
+-			fclose(fp);
+-			chmod(path, S_IRUSR|S_IWUSR|S_IXUSR);
+-			eval(path);
+-			unlink(path);
+-		}
++	if (!out || outsz < 46)
++		return -1;
++	out[0] = '\0';
++	if (pipe(po) != 0)
++		return -1;
++	if (in && pipe(pi) != 0) {
++		close(po[0]); close(po[1]);
++		return -1;
++	}
++	pid = fork();
++	if (pid < 0) {
++		close(po[0]); close(po[1]);
++		if (in) { close(pi[0]); close(pi[1]); }
++		return -1;
++	}
++	if (pid == 0) {
++		int z = in ? pi[0] : open("/dev/null", O_RDONLY);
++		if (z < 0 || dup2(z, 0) < 0 || dup2(po[1], 1) < 0)
++			_exit(127);
++		for (i = 3; i < 256; i++)
++			close(i);
++		execl("/usr/sbin/wg", "wg", sub, (char *)NULL);
++		_exit(127);
++	}
++	close(po[1]);
++	if (in) {
++		struct sigaction ign, was;
++
++		close(pi[0]);
++		/* REAPER-WG-KEYGEN-PIPE: a child that is already gone (the tool could not be run) must cost a failed write,
++		 * not a SIGPIPE - this runs inside rc, whose handler for that signal is the fatal one. Ignored for the two
++		 * writes only (an ignored signal is not left pending), then put back. */
++		memset(&ign, 0, sizeof(ign));
++		ign.sa_handler = SIG_IGN;
++		sigemptyset(&ign.sa_mask);
++		sigaction(SIGPIPE, &ign, &was);
++		if (write(pi[1], in, strlen(in)) < 0 || write(pi[1], "\n", 1) < 0)
++			n = 0;	/* the child is gone: the read below finds nothing */
++		close(pi[1]);
++		sigaction(SIGPIPE, &was, NULL);
++	}
++	while (n < outsz - 1) {
++		r = read(po[0], out + n, outsz - 1 - n);
++		if (r < 0 && errno == EINTR)
++			continue;
++		if (r <= 0)
++			break;
++		n += (size_t)r;
++	}
++	close(po[0]);
++	out[n] = '\0';
++	while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
++		;
++	while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r'))
++		out[--n] = '\0';
++	if (n != 44 || out[43] != '=' || strspn(out, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != 44) {
++		memset(out, 0, outsz);
++		return -1;
+ 	}
++	return 0;
++}
++
++/* REAPER-WG-KEYGEN: a key pair into <prefix>priv / <prefix>pub; both or neither */
++static void reaper_wg_gen_pair(const char *prefix)
++{
++	char priv[WG_KEY_SIZE], pub[WG_KEY_SIZE];
++
++	if (reaper_wg_key("genkey", NULL, priv, sizeof(priv)) == 0 &&
++	    reaper_wg_key("pubkey", priv, pub, sizeof(pub)) == 0) {
++		nvram_pf_set(prefix, "priv", priv);
++		nvram_pf_set(prefix, "pub", pub);
++	} else
++		logmessage(WG_TAG, "a key pair could not be made");
++	memset(priv, 0, sizeof(priv));
++}
++
++static void _wg_server_gen_client_keys(char* s_prefix, char* c_prefix)
++{
++	if (nvram_pf_safe_get(c_prefix, "priv")[0] == '\0' || nvram_pf_safe_get(c_prefix, "pub")[0] == '\0')
++		reaper_wg_gen_pair(c_prefix);	/* REAPER-WG-KEYGEN */
+ 
+ 	if (nvram_pf_get_int(s_prefix, "psk") && nvram_pf_safe_get(c_prefix, "psk")[0] == '\0')
+ 	{
+-		snprintf(path, sizeof(path), "%s/pkey.sh", WG_DIR_CONF);
+-		fp = fopen(path, "w");
+-		if (fp)
+-		{
+-			fprintf(fp, "#!/bin/sh\n\n"
+-				"cd %s\n"
+-				"wg genpsk > psk.key\n"
+-				"nvram set %spsk=`cat psk.key`\n"
+-				"rm *.key\n"
+-				, WG_DIR_CONF
+-				, c_prefix
+-				);
+-			fclose(fp);
+-			chmod(path, S_IRUSR|S_IWUSR|S_IXUSR);
+-			eval(path);
+-			unlink(path);
+-		}
++		char psk[WG_KEY_SIZE];
++
++		if (reaper_wg_key("genpsk", NULL, psk, sizeof(psk)) == 0)	/* REAPER-WG-KEYGEN */
++			nvram_pf_set(c_prefix, "psk", psk);
++		else
++			logmessage(WG_TAG, "a pre-shared key could not be made");
++		memset(psk, 0, sizeof(psk));
+ 	}
+ }
+ 
+ static void _wg_server_gen_keys(char* prefix)
+ {
+-	char path[128] = {0};
+-	FILE* fp;
+-
+ 	if (nvram_pf_safe_get(prefix, "priv")[0] == '\0' || nvram_pf_safe_get(prefix, "pub")[0] == '\0')
+-	{
+-		snprintf(path, sizeof(path), "%s/key.sh", WG_DIR_CONF);
+-		fp = fopen(path, "w");
+-		if (fp)
+-		{
+-			fprintf(fp, "#!/bin/sh\n\n"
+-				"cd %s\n"
+-				"wg genkey > priv.key\n"
+-				"wg pubkey < priv.key > pub.key\n"
+-				"nvram set %spriv=`cat priv.key`\n"
+-				"nvram set %spub=`cat pub.key`\n"
+-				"rm *.key\n"
+-				, WG_DIR_CONF
+-				, prefix, prefix
+-				);
+-			fclose(fp);
+-			chmod(path, S_IRUSR|S_IWUSR|S_IXUSR);
+-			eval(path);
+-			unlink(path);
+-		}
+-	}
++		reaper_wg_gen_pair(prefix);	/* REAPER-WG-KEYGEN */
+ }
+ 
+ #define WG_EP_ERR_DDNS		"DDNS_HOSTNAME_UNAVAILABLE"
+diff --git a/release/src/router/rdnsmapd/rdnsmapd.c b/release/src/router/rdnsmapd/rdnsmapd.c
+index 239e865cb42..5ddfb492b01 100644
+--- a/release/src/router/rdnsmapd/rdnsmapd.c
++++ b/release/src/router/rdnsmapd/rdnsmapd.c
+@@ -496,8 +496,13 @@ static void rdm_parse(const uint8_t *p, int n, void *map, uint32_t now)
+ 	an = (q[6] << 8) | q[7];
+ 	if (!an)
+ 		return;
+-	off = rdm_readname(p, n, dns + 12, qn);
+-	if (off < 0 || off + 4 > n)
++	/* review 2026-11-30 L-4 (REAPER-RDNSMAP-QNAME): a compression pointer counts from the start of the DNS message,
++	 * so the question is read inside the message (as the PTR path does), not inside the Ethernet frame */
++	off = rdm_readname(q, n - dns, 12, qn);
++	if (off < 0)
++		return;
++	off += dns;
++	if (off + 4 > n)
+ 		return;
+ 	off += 4;					/* QTYPE, QCLASS */
+ 	ql = rdm_fit(qn);
+diff --git a/release/src/router/rflogd/rflogd.c b/release/src/router/rflogd/rflogd.c
+index 3c96c4549e1..12aff28c1cc 100644
+--- a/release/src/router/rflogd/rflogd.c
++++ b/release/src/router/rflogd/rflogd.c
+@@ -440,7 +440,8 @@ static void fmt_ip6(struct rfl_out *o, const unsigned char *p, size_t n, int ful
+ 	while (hops++ < 8 && (nh == 0 || nh == 43 || nh == 60 || nh == 44 || nh == 51)) {
+ 		size_t len;
+ 		if (at + 8 > n) {
+-			ap(o, "INCOMPLETE [%zu bytes] ", n - at);
++			/* review 2026-11-30 L-3 (REAPER-RFLOG-INCOMPLETE): an extension header longer than the copy leaves at past n */
++			ap(o, "INCOMPLETE [%zu bytes] ", at < n ? n - at : (size_t)0);
+ 			return;
+ 		}
+ 		if (nh == 44) {
+@@ -557,8 +558,10 @@ int rfl_parse(const unsigned char *msg, size_t len, struct rfl_pkt *pk)
+ 			break;
+ 		case NFULA_TIMESTAMP:
+ 			if (dl >= 16) {
+-				pk->ts_sec = ((long long)g32(d) << 32) | g32(d + 4);
+-				pk->ts_usec = ((long long)g32(d + 8) << 32) | g32(d + 12);
++				/* review 2026-11-30 L-2 (REAPER-RFLOG-TSSHIFT): shifted as unsigned - a stamp with its top bit set shifted a
++				 * signed value into the sign bit, which C leaves undefined */
++				pk->ts_sec = (long long)(((unsigned long long)g32(d) << 32) | g32(d + 4));
++				pk->ts_usec = (long long)(((unsigned long long)g32(d + 8) << 32) | g32(d + 12));
+ 				pk->has_ts = pk->ts_sec > 0;
+ 			}
+ 			break;
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_update.sh b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+index 4641c40d630..90612594386 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_update.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+@@ -66,7 +66,16 @@ case "$cur_ver" in
+ 	''|*[!0-9.]*) cur_ver="0.0.0" ;;
+ esac
+ 
+-echo "---- model=$model variant=$variant running=$cur_ver ----" >> "$LOG"
++# REAPER-FWUPD-BETASTABLE (field report 2026-12-13): the number alone does not say what is running. A router on
++# the BETA of X.Y.Z read "up to date" for ever once the stable X.Y.Z was published - the stable carries the same
++# number - and the admin had to flash it by hand. A beta build (extendno ..._BETA or ..._BETA_<more>) is now also
++# offered the stable release of its own number.
++cur_beta=0
++case "$(nvram get extendno)" in
++	*_BETA|*_BETA_*) cur_beta=1 ;;
++esac
++
++echo "---- model=$model variant=$variant running=$cur_ver beta=$cur_beta ----" >> "$LOG"
+ 
+ /usr/sbin/wget $wget_options "$MANIFEST_URL" -O "$TMP"
+ if [ "$?" != "0" ] || [ ! -s "$TMP" ]; then
+@@ -187,8 +196,19 @@ parse_entry() {
+ 	# 2026-12-06 (REAPER-FWUPD-BASE): X.Y.Z of at most three digits each. The version reaches the AiMesh daemon inside
+ 	# webs_state_info, which it splits into fixed-size fields; an over-long one must never get that far.
+ 	[ ${#rem_ver} -le 11 ] || bad=1
++	# review 2026-12-13: and its SHAPE - three numbers of one to three digits. The two tests above let "4.1000.0"
++	# through, which ver_num (%d%03d%03d) ranks above 5.0.0, and "4..2", "4.0", a fourth number and "....." as well.
++	_v1=${rem_ver%%.*}; _vr=${rem_ver#*.}; _v2=${_vr%%.*}; _v3=${_vr#*.}
++	case "$rem_ver" in *.*.*) ;; *) bad=1 ;; esac
++	case "$_v3" in *.*) bad=1 ;; esac
++	for _vp in "$_v1" "$_v2" "$_v3"; do
++		case "$_vp" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) ;; *) bad=1 ;; esac
++	done
+ 	case "$rem_url" in https://*) ;; *) bad=1 ;; esac
+ 	case "$rem_url" in *[!A-Za-z0-9._:/-]*) bad=1 ;; esac
++	# REAPER-FWUPD-URLSHAPE (review 2026-12-10, F-5): no "." / ".." segment and no empty segment - the download
++	# tool would fold them, and the release-channel pin of the upgrade script is a prefix test
++	case "$rem_url" in */../*|*/./*|*/..|*/.|https://*//*) bad=1 ;; esac
+ 	if [ -n "$rem_sha" ]; then
+ 		case "$rem_sha" in *[!0-9a-fA-F]*) bad=1 ;; esac
+ 		[ ${#rem_sha} -eq 64 ] || bad=1
+@@ -214,6 +234,10 @@ echo "---- published=$rem_ver ($s_n) running=$cur_ver ($cur_n) ----" >> "$LOG"
+ offer=""
+ if [ "$s_n" -gt "$cur_n" ] 2>/dev/null; then
+ 	offer=stable
++elif [ "$cur_beta" = "1" ] && [ "$s_n" -eq "$cur_n" ] 2>/dev/null && [ "$s_n" -gt 0 ] 2>/dev/null; then
++	# REAPER-FWUPD-BETASTABLE: this router runs the beta of the published stable number
++	echo "---- running the beta of $rem_ver: the stable release of that number is offered ----" >> "$LOG"
++	offer=stable
+ elif [ -n "$beta_line" ]; then
+ 	# The stable branch above did not fire, so this router is on (or past) the
+ 	# newest stable. Offer the beta only when it is newer than BOTH what is
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh b/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
+index 4590fafeb27..407dcd8405e 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
+@@ -92,6 +92,17 @@ case "$url" in
+ 	https://github.com/TheUnboundDeveloper/AM-Reaper/*) ;;
+ 	*) fail "url is not the Reaper release channel: $url" 1 ;;
+ esac
++# REAPER-FWUPD-URLSHAPE (review 2026-12-10, F-5): the pin above is a prefix test. An address with a "." or ".."
++# segment, or an empty one, passes it and the download tool folds it into another repository of the same host.
++# Such an address is refused, and what follows the channel must be exactly releases/download/<tag>/<file>.
++case "$url" in
++	*/../*|*/./*|*/..|*/.|https://*//*) fail "url is not a plain release address: $url" 1 ;;
++esac
++case "${url#https://*/*/*/}" in
++	releases/download/*/*/*) fail "url is not a release download: $url" 1 ;;
++	releases/download/?*/?*) ;;
++	*) fail "url is not a release download: $url" 1 ;;
++esac
+ 
+ # model guard: the image basename must be for THIS productid (anchored at
+ # "_3006" so GT-BE98 can never match a GT-BE98_PRO image or vice versa)
+diff --git a/release/src/router/wallguard/wallguard.sh b/release/src/router/wallguard/wallguard.sh
+index 3022df93fa7..312eb2ad339 100644
+--- a/release/src/router/wallguard/wallguard.sh
++++ b/release/src/router/wallguard/wallguard.sh
+@@ -95,6 +95,24 @@ st_lists() {
+   case "$b" in "${RSTORE_MNT_D:-/tmp/mnt}"/*) echo "$b" ;; *) return 1 ;; esac
+ }
+ sum_of() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
++# REAPER-SRC-ORIGIN (review 2026-12-10, C-4): the kind and address an own source's copy was downloaded with, one
++# "id kind address" line per list. A slot whose type (Deny / Allow) or address changed while its next download
++# failed kept the old copy - and compiled it under the NEW type: a block list became an allow list. A copy is
++# used only by the slot that fetched it in that form; a copy without a line (downloaded by v4.0.1 or older) only
++# by a Deny source, as Allow sources are new. Bundled lists are fixed by the firmware and not checked.
++SRCREC=$J/lists.src
++src_rec() { awk -v i="$1" '$1 == i {print $2 " " $3; exit}' "$SRCREC" 2>/dev/null; }
++src_set() {
++  mkdir -p "$J"
++  { awk -v i="$1" '$1 != i' "$SRCREC" 2>/dev/null; echo "$1 $2 $3"; } > "$SRCREC.tmp" && mv "$SRCREC.tmp" "$SRCREC"
++}
++src_ok() {
++  case "$2" in c|a) ;; *) return 0 ;; esac
++  _sr=$(src_rec "$1")
++  [ "$_sr" = "$2 $3" ] && return 0
++  [ -z "$_sr" ] && [ "$2" = c ] && return 0
++  return 1
++}
+ sum_rec() { awk -v i="$1" '$1 == i {print $2; exit}' "$SUM" 2>/dev/null; }
+ sum_set() {
+   mkdir -p "$J"
+@@ -377,7 +395,11 @@ build() {
+     feed_ok "$bit" "$id" "$url" "$kind" "$opt" || continue
+     [ "$kind" != s ] && _bw=$((_bw + 1))
+     st_push "$id"	# reaper 2026-11-15 (D9): a list still in RAM moves to the USB volume
+-    if p=$(list_path "$id"); then
++    if ! src_ok "$id" "$kind" "$url"; then
++      # REAPER-SRC-ORIGIN: downloaded for another type or address of this source - not used, not counted missing
++      _bn="$_bn $id"
++      log "list $id: its copy was downloaded for another type or address of this source - not used until the next download"
++    elif p=$(list_path "$id"); then
+       # an Allow source takes no list bit: every name on it is allowed, as My rules' Never block (REAPER-SRC-LISTTYPE)
+       if [ "$kind" = a ]; then args="$args --allow-list $id:$p"; else args="$args --list $bit:$id:$p"; fi
+       [ "$kind" != s ] && _bu=$((_bu + 1))
+@@ -521,7 +543,7 @@ sync() {
+   while read -r bit id url kind opt; do
+     feed_ok "$bit" "$id" "$url" "$kind" "$opt" || continue
+     [ "$kind" = s ] && continue
+-    list_path "$id" >/dev/null || _new="$_new $id"
++    { src_ok "$id" "$kind" "$url" && list_path "$id" >/dev/null; } || _new="$_new $id"
+   done < "$D/feeds"
+   if [ -n "$_new" ]; then
+     log "list(s)$_new not downloaded yet - downloading now"
+@@ -585,11 +607,12 @@ update() {
+     fi
+     if [ -z "$why" ]; then
+       mv "$L/$id.new" "$L/$id"
++      { [ "$kind" = c ] || [ "$kind" = a ]; } && src_set "$id" "$kind" "$url"	# REAPER-SRC-ORIGIN
+       offload "$id"
+       echo "$id ok $now $now" >> "$D/state.new"
+     else
+       rm -f "$L/$id.new"
+-      if list_path "$id" >/dev/null; then st=failed; else st=missing; fi
++      if src_ok "$id" "$kind" "$url" && list_path "$id" >/dev/null; then st=failed; else st=missing; fi
+       echo "$id $st ${prev:-0} $now $wd" >> "$D/state.new"
+       log "list $id: $why$( [ "$st" = failed ] && echo ', previous copy kept')"
+     fi
+@@ -605,8 +628,8 @@ update() {
+     feed_ok "$bit" "$id" "$url" "$kind" "$opt" || continue
+     [ "$kind" = s ] && continue
+     # an Allow source can be owed, but it is no block list: it stays out of the "nothing is blocked" count
+-    if [ "$kind" = a ]; then list_path "$id" >/dev/null || ow="$ow $id"; continue; fi
+-    nf=$((nf + 1)); if list_path "$id" >/dev/null; then nu=$((nu + 1)); else ow="$ow $id"; fi
++    if [ "$kind" = a ]; then { src_ok "$id" "$kind" "$url" && list_path "$id" >/dev/null; } || ow="$ow $id"; continue; fi
++    nf=$((nf + 1)); if src_ok "$id" "$kind" "$url" && list_path "$id" >/dev/null; then nu=$((nu + 1)); else ow="$ow $id"; fi
+   done < "$D/feeds"
+   if [ "$nf" -gt 0 ] && [ "$nu" = 0 ]; then
+     m=$(pending_set 1)
+diff --git a/release/src/router/wallguard/wallguard_psl.h b/release/src/router/wallguard/wallguard_psl.h
+new file mode 100644
+index 00000000000..85ab390088a
+--- /dev/null
++++ b/release/src/router/wallguard/wallguard_psl.h
+@@ -0,0 +1,57 @@
++/*
++ * wallguard_psl.h - the few public suffixes an Allow entry must not open whole (REAPER-SRC-SUFFIX, review 2026-12-10).
++ *
++ * An Allow entry covers the name and every name under it. For "example.co.uk" that is right; for "co.uk" it would
++ * allow every name in the United Kingdom's commercial space, and "github.io" every page anyone hosts there. Such an
++ * entry (in one of your own sources saved as an Allow list, or in an @@ line of a fetched block list) allows that
++ * name only. Kept small on purpose - no public suffix list to keep up to date:
++ *   a registry label (WALLGUARD_PSL_REG) directly under a two-letter country domain: co.uk, com.au, or.jp ...;
++ *   a listed hosting or dynamic-DNS suffix (WALLGUARD_PSL_HOST), matched exactly.
++ * rc writes the same two lists into Dreadwatch's never-block test (rc/rwarden.c), so both products agree.
++ */
++#ifndef WALLGUARD_PSL_H
++#define WALLGUARD_PSL_H
++
++#include <string.h>
++
++#define WALLGUARD_PSL_REG "co com net org gov edu ac or ne go mil"
++#define WALLGUARD_PSL_HOST \
++	"github.io gitlab.io netlify.app vercel.app pages.dev workers.dev herokuapp.com appspot.com " \
++	"firebaseapp.com web.app blogspot.com wordpress.com azurewebsites.net cloudfront.net amazonaws.com " \
++	"azureedge.net akamaized.net fastly.net duckdns.org ddns.net dyndns.org no-ip.org ngrok.io ngrok-free.app " \
++	"glitch.me onrender.com fly.dev surge.sh myshopify.com wixsite.com weebly.com tumblr.com substack.com " \
++	"r2.dev pythonanywhere.com repl.co"
++
++#ifndef WALLGUARD_PSL_NO_FUNCS	/* rc/rwarden.c takes the two lists only */
++/* is `w` (len bytes) one of the space-separated words of `list`? */
++static int wallguard_psl_word(const char *list, const char *w, size_t len)
++{
++	const char *p = list;
++
++	while (*p) {
++		const char *e = strchr(p, ' ');
++		size_t n = e ? (size_t)(e - p) : strlen(p);
++		if (n == len && !strncmp(p, w, len))
++			return 1;
++		if (!e)
++			break;
++		p = e + 1;
++	}
++	return 0;
++}
++
++/* name: lower case, no trailing dot (as norm() leaves it). 1 = a public suffix as described above. */
++static int wallguard_psl_suffix(const char *name)
++{
++	const char *dot = strchr(name, '.');
++
++	if (wallguard_psl_word(WALLGUARD_PSL_HOST, name, strlen(name)))
++		return 1;
++	if (!dot || strchr(dot + 1, '.'))	/* exactly two labels */
++		return 0;
++	return strlen(dot + 1) == 2 && wallguard_psl_word(WALLGUARD_PSL_REG, name, (size_t)(dot - name));
++}
++
++#endif	/* WALLGUARD_PSL_NO_FUNCS */
++
++#endif
+diff --git a/release/src/router/wallguard/wallguardc.c b/release/src/router/wallguard/wallguardc.c
+index fd6ddd94090..aab0bf17e68 100644
+--- a/release/src/router/wallguard/wallguardc.c
++++ b/release/src/router/wallguard/wallguardc.c
+@@ -36,6 +36,7 @@
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
++#include "wallguard_psl.h"	/* REAPER-SRC-SUFFIX */
+ #include <errno.h>
+ #include <regex.h>		/* 2026-11-06: Advanced rules (cmd_adv) */
+ #include <strings.h>
+@@ -71,7 +72,9 @@ struct src {
+ 	char id[WALLGUARD_LISTNAME];
+ 	const char *file;
+ 	unsigned long lines, names, unsupported, invalid, allows, unique, capped;
++	unsigned long narrowed;	/* REAPER-SRC-SUFFIX: allow entries kept to the name alone */
+ 	int missing;
++	int fetched;		/* REAPER-SRC-SUFFIX: a fetched list (--list) or an own Allow source (--allow-list) */
+ };
+ 
+ static struct ent *blk, *alw;
+@@ -301,7 +304,13 @@ static void read_src(struct src *s, int rules, int force_allow)
+ 			}
+ 			h = wallguard_hash(names[i], strlen(names[i]));
+ 			if (allow) {
+-				push(&alw, &nalw, &calw, h, subtree ? WALLGUARD_SUBTREE : 0, s->pri);
++				/* REAPER-SRC-SUFFIX: from a list fetched from elsewhere, a public suffix allows itself only */
++				int sub = subtree;
++				if (sub && s->fetched && wallguard_psl_suffix(names[i])) {
++					sub = 0;
++					s->narrowed++;
++				}
++				push(&alw, &nalw, &calw, h, sub ? WALLGUARD_SUBTREE : 0, s->pri);
+ 				s->allows++;
+ 			} else {
+ 				if (nblk >= RAW_MAX) {
+@@ -517,6 +526,7 @@ static int cmd_build(int argc, char **argv)
+ 				goto usage;
+ 			s->bit = -1;
+ 			s->pri = 0;
++			s->fetched = 1;
+ 			memcpy(s->id, spec, (size_t)(c1 - spec));
+ 			s->file = c1 + 1;
+ 			nsrc++;
+@@ -532,6 +542,7 @@ static int cmd_build(int argc, char **argv)
+ 				goto usage;
+ 			used[bit] = 1;
+ 			s->bit = bit;
++			s->fetched = 1;
+ 			memcpy(s->id, c1 + 1, (size_t)(c2 - c1 - 1));
+ 			s->file = c2 + 1;
+ 			nsrc++;
+@@ -612,9 +623,9 @@ static int cmd_build(int argc, char **argv)
+ 				fprintf(f, "%s{\"bit\":%d,\"id\":", k ? "," : "", srcs[k].bit);
+ 				json_str(f, srcs[k].id);
+ 				fprintf(f, ",\"missing\":%d,\"lines\":%lu,\"names\":%lu,\"unique\":%lu,\"allows\":%lu,"
+-					"\"unsupported\":%lu,\"invalid\":%lu,\"capped\":%lu}",
++					"\"unsupported\":%lu,\"invalid\":%lu,\"capped\":%lu,\"narrowed\":%lu}",
+ 					srcs[k].missing, srcs[k].lines, srcs[k].names, srcs[k].unique, srcs[k].allows,
+-					srcs[k].unsupported, srcs[k].invalid, srcs[k].capped);
++					srcs[k].unsupported, srcs[k].invalid, srcs[k].capped, srcs[k].narrowed);
+ 			}
+ 			fprintf(f, "]}\n");
+ 			fclose(f);
+diff --git a/release/src/router/www/Reaper_Firmware.asp b/release/src/router/www/Reaper_Firmware.asp
+index 4e924467d43..02e76a65f29 100644
+--- a/release/src/router/www/Reaper_Firmware.asp
++++ b/release/src/router/www/Reaper_Firmware.asp
+@@ -911,6 +911,13 @@ function boot(){
+   showLastRefusal();
+   $id('rvVariant').innerHTML = IS_MCP ? `<#Reaper_c_ai_advisor#> <span class="badge">MCP</span>` : `<#RFWU_48#> <span class="badge">noMCP</span>`;
+   $id('rvVer').textContent = prettyVer(EXTENDNO);
++  /* REAPER-FWUPD-BETASTABLE (field report 2026-12-13): prettyVer() stops at the first "_", so a beta read as the
++     stable release of its number here while the header and the AiMesh page said beta. Label it. */
++  if(/_BETA(_|$)/.test(String(EXTENDNO))){
++    var rvB = document.createElement('span');
++    rvB.className = 'badge'; rvB.id = 'rvBeta'; rvB.textContent = `<#RFWU_56#>`;
++    $id('rvVer').appendChild(document.createTextNode(' ')); $id('rvVer').appendChild(rvB);
++  }
+   $id('rvBase').textContent = FIRMVER + '.' + BUILDNO;
+   loadNodes();
+   $id('schedChk').checked = (CHK_EN === '1');
+diff --git a/release/src/router/www/Reaper_Sysinfo.asp b/release/src/router/www/Reaper_Sysinfo.asp
+index eda58fa67b5..b924f9c72e5 100644
+--- a/release/src/router/www/Reaper_Sysinfo.asp
++++ b/release/src/router/www/Reaper_Sysinfo.asp
+@@ -326,12 +326,23 @@ function pct(a,b){ b=Number(b)||0; return b>0?Math.max(0,Math.min(100,Number(a)/
+     snmp:'SNMP', ntpd:`<#LANHostConfig_x_NTPServer_itemname#>`, reboot_schedule:`<#RADM_53#>`, iperf3:'iperf3',
+     ookla:`<#InternetSpeed#>`, switchctrl:`<#Switch_itemname#>`,
+     reaper_traffic:`<#traffic_monitor#>`, reaper_devices:`<#RDEV_00#>`, reaper_storage:`<#RDST_00#>`, reaper_mcp:`<#Reaper_c_ai_advisor#>`,
+-    rwatch:`<#RFW_329#>`
++    rwatch:`<#RFW_329#>`, hwqos_classful:`<#RQOS_75#>`
+   };
++  /* REAPER-SYSINFO-CAPS (owner 2026-12-12, "Package List = Capabilities"): Reaper's features added after the
++     rc_support tokens above were chosen. They are compiled into every image (rc: reaper_fw.o, reaper_pbr.o,
++     rwarden.o, rnotify.o; router Makefile obj-y: wallguard, rednsd), so the page names them itself instead of
++     adding rc_support tokens: rc_support is already ~840 bytes on the RT-BE96U, and the kernel's nvram wall
++     (~1006 bytes per name=value) makes an over-long add_rc_support() fail SILENTLY, losing every token added after
++     it (wifi7, mlo, wireguard ... which the stock pages read). Aura RGB only where the firmware reports the
++     lighting (ui_support "ledg"), as Administration > System decides its Aura tab. */
++  var ui={}; try{ ui=[<% get_ui_support(); %>][0]||{}; }catch(e){}
++  var BUILTIN=[`<#RFW_167#>`, `<#RVR_00#>`, `<#RSHD_00#>`, `<#RDWT_00#>`, `<#RALR_0#>`, `<#RENC_00#>`];
++  if(ui.ledg) BUILTIN.push(`<#BoostKey_Aura_RGB#>`);
+   var tok=(SI.caps||'').split(/\s+/), seen={}, caps=[];
+   /* Wi-Fi 6 only where the router is not Wi-Fi 7 (a Wi-Fi 7 router lists both) */
+   if(tok.indexOf('wifi7')<0) CAPN['11AX']='Wi-Fi 6';
+   tok.forEach(function(c){ var n=Object.prototype.hasOwnProperty.call(CAPN,c)?String(CAPN[c]).trim():''; if(n && !seen[n]){ seen[n]=1; caps.push(n); } });
++  if(tok.indexOf('reaper')>=0) BUILTIN.forEach(function(b){ var n=String(b).trim(); if(n && !seen[n]){ seen[n]=1; caps.push(n); } });
+   caps.sort(function(a,b){ return a.localeCompare(b); });
+   var cel=$id('s_caps');
+   if(cel) cel.innerHTML = caps.length ? caps.map(function(c){return '<span>'+esc(c)+'</span>';}).join('') : '-';
+-- 
+2.25.1
+

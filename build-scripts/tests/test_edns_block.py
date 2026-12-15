@@ -34,6 +34,11 @@ update (sets swapped in, cache + state written), a failed update (previous list 
 time kept), replay (loads only empty sets). Checks the shipped name and seed lists, and pins the
 rc / firewall / dnsmasq / defaults / CGI / page wiring.
 
+2026-12-11 (review 2026-12-10, REAPER-NODE-MAINLAN): the AiMesh exemption of the block holds on the main bridge only.
+The chain is hooked on every bridge and the node set holds MAC addresses alone, so a guest device with a copied node
+MAC used to leave the block. The expected rule lists below carry the bridge name; new runs give the rule writer
+another bridge name, a hostile one and an over-long one (the last two must end as br0).
+
 Exit 0 pass, 1 fail, 77 skipped (no router source tree).
 """
 import json, os, re, shutil, subprocess, sys, tempfile, time
@@ -369,12 +374,14 @@ static int _vstrsep(char *buf, const char *sep, ...)
 #define vstrsep(buf, sep, args...) _vstrsep(buf, sep, args, NULL)
 '''
     MAIN2 = r'''
-/* argv: routing, reaper_dot_block ("-" = the key is absent), reaper_doh_block */
+/* argv: routing, reaper_dot_block ("-" = the key is absent), reaper_doh_block [, lan_ifname] */
 int main(int c, char **v)
 {
 	const char *d;
-	if (c != 4)
+	if (c != 4 && c != 5)
 		return 2;
+	if (c == 5)
+		put("lan_ifname", v[4]);
 	ROUTING = atoi(v[1]);
 	if (strcmp(v[2], "-"))
 		put("reaper_dot_block", v[2]);
@@ -398,9 +405,13 @@ int main(int c, char **v)
                            capture_output=True, text=True)
         check("two-switch harness builds from rc/encdns.c", r.returncode == 0, r.stderr[-800:])
         if r.returncode == 0:
-            def st(routing, dot, doh):
-                return subprocess.run([os.path.join(work, "g"), str(routing), dot, doh], capture_output=True, text=True, cwd=work).stdout
-            EX = "-A REAPER_EDNS -m mac --mac-source AA:BB:CC:DD:EE:01 -j RETURN\n-A REAPER_EDNS -m set --match-set reaper_aimesh src -j RETURN\n"
+            def st(routing, dot, doh, lanif=None):
+                return subprocess.run([os.path.join(work, "g"), str(routing), dot, doh] + ([lanif] if lanif is not None else []),
+                                      capture_output=True, text=True, cwd=work).stdout
+            # 2026-12-11: the node RETURN names the main bridge (br0 when lan_ifname is not set, as in these runs)
+            EXL = lambda lif: ("-A REAPER_EDNS -m mac --mac-source AA:BB:CC:DD:EE:01 -j RETURN\n"
+                               "-A REAPER_EDNS -i %s -m set --match-set reaper_aimesh src -j RETURN\n" % lif)
+            EX = EXL("br0")
             P853 = "-A REAPER_EDNS -p tcp --dport 853 -j REJECT --reject-with tcp-reset\n-A REAPER_EDNS -p udp --dport 853 -j REJECT\n"
             P443 = lambda s: ("-A REAPER_EDNS -p tcp --dport 443 -m set --match-set %s dst -j REJECT --reject-with tcp-reset\n"
                               "-A REAPER_EDNS -p udp --dport 443 -m set --match-set %s dst -j REJECT\n" % (s, s))
@@ -426,6 +437,22 @@ int main(int c, char **v)
                     ("both off: no chain content, no hook, no set touched", ("0", "0"), (0, 0))):
                 got = st(1, dot_nv, doh_nv)
                 check("run: " + name, got == want(dot, doh, dot_nv, doh_nv), got)
+            # 2026-12-11: the bridge name in the node RETURN. The line is loaded by iptables-restore, so a name with
+            # a space, a quote or a newline would be more words in a root-loaded rule: such a name ends as br0.
+            for name, lanif, lif in (("the main bridge under another name (br1) is the one named", "br1", "br1"),
+                                     ("an empty lan_ifname gives br0", "", "br0"),
+                                     ("a name with a space and more words gives br0", "br0 -j ACCEPT", "br0"),
+                                     ("a name with a quote and a semicolon gives br0", "br0\";x", "br0"),
+                                     ("a name with a line break gives br0", "br0\n-A FORWARD -j ACCEPT", "br0"),
+                                     ("a name of 16 characters (too long for an interface) gives br0", "b" * 16, "br0"),
+                                     ("a name of 15 characters is taken", "b" * 15, "b" * 15)):
+                got = st(1, "1", "1", lanif)
+                check("run, node exemption: " + name + " - both families, nothing else changes",
+                      got == want(1, 1, "1", "1").replace(EX, EXL(lif)) and got.count("reaper_aimesh src -j RETURN") == 2
+                      and got.count("-i %s -m set --match-set reaper_aimesh src -j RETURN\n" % lif) == 2, got)
+            got = st(1, "1", "1")
+            check("run, node exemption: no rule of the chain returns on the node set without an interface",
+                  "reaper_aimesh src -j RETURN" in got and not [l for l in got.splitlines() if "reaper_aimesh src -j RETURN" in l and " -i " not in l], got)
             got = st(0, "1", "1")
             check("run: a router that does not route writes nothing, whatever the switches say",
                   got == "GATES dot=0 doh=0 any=0\nV4\nV6\nSTORE dot=1 doh=1 writes=0\n", got)
@@ -570,6 +597,10 @@ static void gk_json_esc(FILE *s, const char *v)
 #define RW_CFKEYS "cfkeys"	/* 2026-11-15: the custom IP feeds' API keys */
 #define RDW_SRC "dwsrc"
 #define RDW_SRC_MAX 16384
+/* 2026-12-09 (REAPER-ALERTS): the Alerts values; the real checks run in test_alerts_20261209.py */
+#define RALERT_DEST "alertdest"
+#define RALERT_DEST_MAX 4096
+static int ralert_import(const char *nv, const char *v) { (void)nv; (void)v; return 0; }
 #define SH_JFFS "wg"
 #define SH_LIST_MAX 16384
 #define SH_ADV_MAX 16384

@@ -13,6 +13,12 @@ more than the cap). Then pins every consumer: Gatekeeper uses the shared parser 
 refreshes the set, the rules engine refreshes and RETURNs in its input / forward / nat chains (not
 OUTPUT), Policy Routing RETURNs ahead of its marks, rwatch refreshes every tick, and the applet is
 registered AND has its /sbin link (`rc <applet>` does not dispatch on this tree).
+
+2026-12-11 (review 2026-12-10, REAPER-NODE-MAINLAN): the set holds MAC addresses only, and a MAC is whatever the
+sender writes into its frames. Every RETURN on a node now names the MAIN bridge: a node manages itself over the main
+network, and a device on a guest or other network that copies a node's MAC is a device like any other there. The
+consumer checks below expect the interface in each rule, the name checked before use, and no rule left without it;
+the Encrypted DNS block is checked with the others.
 """
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -27,8 +33,14 @@ def check(name, cond, detail=""):
 
 am = rd("rc/reaper_aimesh.c") if os.path.exists(os.path.join(SRC, "rc/reaper_aimesh.c")) else ""
 gk, fw, pbr, rw = rd("rc/gatekeeper.c"), rd("rc/reaper_fw.c"), rd("rc/reaper_pbr.c"), rd("rc/rwatch.c")
+ed = rd("rc/encdns.c")
 rch, rcc, mk = rd("rc/rc.h"), rd("rc/rc.c"), rd("rc/Makefile")
 SET = '-m set --match-set " REAPER_AIMESH_SET " src -j RETURN'
+# 2026-12-11: the same match behind the main bridge's name, as the C text writes it (a quoted shell variable)
+SETL = '-i \\"$LANIF\\" ' + SET
+def code(t):
+    """the text without its C comments (a comment may quote a rule that is gone)"""
+    return re.sub(r"/\*.*?\*/", " ", t, flags=re.S)
 SYNC = '[ -x /sbin/reaper_aimesh_sync ] && /sbin/reaper_aimesh_sync >/dev/null 2>&1'
 
 # 2026-11-08 (owner: next release, decided 2026-11-01): the cap is 256 MACs (was 64, about 16 tri-band nodes)
@@ -81,20 +93,46 @@ else:
 # --- consumers
 check("Gatekeeper uses the shared parser (no registry parser of its own) and refreshes the set",
       "nseen = reaper_aimesh_macs(seen, REAPER_AIMESH_MAX, &dropped);" in gk and "get_cfg_relist" not in gk
-      and SYNC in gk and "ebtables -A REAPER_GK -s %s -j RETURN" in gk)
+      and SYNC in gk and "ebtables -A REAPER_GK --logical-in $LANIF -s %s -j RETURN" in gk)
+# 2026-12-11: the node rules of Gatekeeper's four surfaces, cut from the registry writer
+gkr = gk[gk.index("static void gk_emit_relist(FILE *f)"):gk.index("#endif /* RTCONFIG_CFGSYNC */")] if "static void gk_emit_relist(FILE *f)" in gk else ""
+gkn = [l.strip() for l in code(gkr).splitlines() if "%s" in l and "RETURN" in l]
+check("Gatekeeper: a node RETURNs on the MAIN bridge only - input, forward, nat and the bridge filter all name it",
+      gkn == ['"  $T -A REAPER_GKI -i $LANIF -m mac --mac-source %s -j RETURN\\n"',
+              '"  $T -A REAPER_GKF -i $LANIF -m mac --mac-source %s -j RETURN\\n"',
+              '"for T in iptables ip6tables; do $T -t nat -A REAPER_GKN -i $LANIF -m mac --mac-source %s -j RETURN; done\\n"',
+              '"ebtables -A REAPER_GK --logical-in $LANIF -s %s -j RETURN\\n",'], gkn)
+check("Gatekeeper: the script sets the bridge name and refuses a bad one before the node rules are written",
+      'LANIF=\\"$(_nv lan_ifname)\\"' in gk and 'case \\"$LANIF\\" in *[!A-Za-z0-9._-]*)' in gk
+      and gk.index('LANIF=\\"$(_nv lan_ifname)\\"') < gk.index('case \\"$LANIF\\" in *[!A-Za-z0-9._-]*)') < gk.index("\tgk_emit_relist(f);"))
 check("Gatekeeper keeps the owner's cap and logs the overflow",
       "cfg_relist exemption table full at %d - %d AiMesh MAC(s) NOT exempted" in gk)
 check("rules engine: refreshes the set at run time and creates it even without the applet",
       SYNC in fw and 'ipset create " REAPER_AIMESH_SET " hash:mac -exist' in fw)
-check("rules engine: input and forward chains RETURN a node first, not OUTPUT (no source MAC there)",
-      "if (d != RFW_D_OUT)" in fw and 'fprintf(f, "RFWR %s -A %s ' + SET + '\\n", ipt, ch);' in fw
-      and fw.index("rfw_emit_head(f, v6, d);") < fw.index('"RFWR %s -A %s ' + SET) < fw.index("rfw_emit_rules(f, c, v6, d);"))
-check("Service Intercept: a node leaves the nat chain first (v4 and v6)",
-      '"RFWR iptables -t nat -A " RFW_CHAIN_NAT " ' + SET in fw and '"RFWR ip6tables -t nat -A " RFW_CHAIN_NAT " ' + SET in fw
-      and fw.index('"RFWR iptables -t nat -A " RFW_CHAIN_NAT " ' + SET) < fw.index("for (d = RFW_D_IN; d <= RFW_D_OUT; d++) {"))
-check("Policy Routing: a node RETURNs right after replies, before any mark is restored or set",
+# 2026-12-11: each of the next three checks keeps its place test and now expects the main bridge in the rule
+check("rules engine: input and forward chains RETURN a node on the main bridge first, not OUTPUT (no source MAC there)",
+      "if (d != RFW_D_OUT)" in fw and 'fprintf(f, "RFWR %s -A %s ' + SETL + '\\n", ipt, ch);' in fw
+      and fw.index("rfw_emit_head(f, v6, d);") < fw.index('"RFWR %s -A %s ' + SETL) < fw.index("rfw_emit_rules(f, c, v6, d);"))
+check("Service Intercept: a node on the main bridge leaves the nat chain first (v4 and v6)",
+      '"RFWR iptables -t nat -A " RFW_CHAIN_NAT " ' + SETL in fw and '"RFWR ip6tables -t nat -A " RFW_CHAIN_NAT " ' + SETL in fw
+      and fw.index('"RFWR iptables -t nat -A " RFW_CHAIN_NAT " ' + SETL) < fw.index("for (d = RFW_D_IN; d <= RFW_D_OUT; d++) {"))
+check("rules engine: the script sets the bridge name and stops on an empty or odd one, before any chain is written",
+      'LANIF=\\"$(_nvc lan_ifname)\\"' in fw and "case \\\"$LANIF\\\" in ''|*[!A-Za-z0-9._-]*) logger -t reaper_fw 'bad lan_ifname'; exit 1;; esac" in fw and ('" RFW_CHAIN_NAT " ' + SETL) in fw
+      and fw.index('LANIF=\\"$(_nvc lan_ifname)\\"') < fw.index("case \\\"$LANIF\\\" in ''|*[!A-Za-z0-9._-]*)") < fw.index('" RFW_CHAIN_NAT " ' + SETL))
+check("Policy Routing: a node on the main bridge RETURNs right after replies, before any mark is restored or set",
       # 2026-11-18 (review C-E2): the chain's own lines go through pbr_add (queued for one iptables-restore)
-      SYNC in pbr and '"  pbr_add $T -t mangle -A $C -m conntrack --ctdir REPLY -j RETURN\\n"\n\t  "  pbr_add $T -t mangle -A $C ' + SET in pbr)
+      SYNC in pbr and re.search(r'"  pbr_add \$T -t mangle -A \$C -m conntrack --ctdir REPLY -j RETURN\\n"\n(?:\t  /\*[^\n]*\*/\n)?\t  "  pbr_add \$T -t mangle -A \$C -i \\"\$PBRLAN\\" '
+                                 + re.escape(SET), pbr) is not None, pbr[pbr.find("--ctdir REPLY -j RETURN"):][:400])
+check("Policy Routing: the bridge name is read once above the loop, checked, and br0 when it is empty or odd",
+      '"PBRLAN=\\"$(_nv lan_ifname)\\"; case \\"$PBRLAN\\" in \'\'|*[!A-Za-z0-9._-]*) PBRLAN=br0;; esac\\n"\n\t  "for T in iptables ip6tables; do\\n"' in pbr)
+check("Encrypted DNS block: a node RETURNs on the main bridge only (the chain is hooked on every bridge); the name is checked in C, br0 otherwise",
+      'fprintf(fp, "-A REAPER_EDNS -i %s ' + SET + '\\n", lif);' in ed and 'const char *lif = nvram_safe_get("lan_ifname");' in ed
+      and re.search(r'if \(!\*lif \|\| strlen\(lif\) >= 16 \|\| lif\[strspn\(lif, "[A-Za-z0-9._-]+"\)\]\)\n\t\t\tlif = "br0";', ed) is not None)
+# 2026-12-11: no surface is left with a node RETURN that names no interface (the form every one of them had)
+left = [(n, l.strip()[:120]) for n, t in (("rc/gatekeeper.c", gkr), ("rc/reaper_fw.c", fw), ("rc/reaper_pbr.c", pbr), ("rc/encdns.c", ed))
+        for l in code(t).splitlines()
+        if ("REAPER_AIMESH_SET" in l and "-j RETURN" in l and "-i " not in l) or (n == "rc/gatekeeper.c" and "%s" in l and "RETURN" in l and "$LANIF" not in l)]
+check("no node RETURN without the main bridge is left in Gatekeeper, the rules engine, Policy Routing or the Encrypted DNS block", bool(gkr) and not left, left)
 check("rwatch refreshes the set every tick (gkd only runs with Gatekeeper on)",
       rw.index(SYNC) > rw.index('"STATE=" RWATCH_STATE "\\n"') if SYNC in rw else False)
 check("the applet is declared, registered and has its /sbin link; the set name is one constant",

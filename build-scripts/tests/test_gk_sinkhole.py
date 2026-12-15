@@ -27,6 +27,7 @@ Exit 0 pass, 1 fail, 77 skipped (no router source tree - pass the tree's
 release/src/router as argv[1] or REAPER_ROUTER_SRC).
 """
 import os, re, shutil, subprocess, sys, tempfile, time
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -91,8 +92,14 @@ for T in ("iptables", "ip6tables"):
           ret_u in quar and ret_t in quar and quar.index(ret_u) < quar.index(drop) and quar.index(ret_t) < quar.index(drop))
     check("%s: the port 53 RETURNs stay (a sinkhole that is down must not black-hole the captive probe)" % T,
           '"%s -A REAPER_GKI -p udp --dport 53 -j RETURN\\n"' % T in quar and '"%s -A REAPER_GKI -p tcp --dport 53 -j RETURN\\n"' % T in quar)
-check("the admin escape hatch ($GKADMIN) is still RETURNed in both families",
-      quar.count('--dport $GKADMIN -j RETURN') == 2)
+# 2026-12-13 (surface review): the hatch is the FIRST rule of REAPER_GKI, added with the chain for both families;
+# the two copies the quarantine tail still appended put the same rule twice in each chain (seen on a router)
+head = src[src.index('"# ---- build ----\\n"', src.index("static void gk_gen_apply(void)")):q0]
+check("the admin escape hatch ($GKADMIN) is RETURNed first in both families, once: at the head of the chain, not again in the quarantine tail",
+      '"for T in iptables ip6tables; do\\n"' in head and head.count('"  $T -A REAPER_GKI -p tcp --dport $GKADMIN -j RETURN\\n"') == 1
+      and head.index('"  $T -N REAPER_GKI\\n"') < head.index("--dport $GKADMIN -j RETURN") < head.index("gk_emit_mac(f, mac, st, quarantine);")
+      and quar.count("--dport $GKADMIN -j RETURN") == 0
+      and src[src.index("static void gk_gen_apply(void)"):].count("--dport $GKADMIN -j RETURN") == 1)
 
 # ---------------------------------------------------------------- start, stop, heal
 start = quar[quar.index('"_sl=$(ls -ln " GK_SINK_CONF'):]
@@ -147,7 +154,7 @@ check("self_heal calls heal_sink in the armed branch, after heal_lost_rules and 
 
 # ---------------------------------------------------------------- diag, markers
 check("reaper_diag 14b reports the sinkhole (pid, port, redirect rule counts) and is v1.3.48",
-      'VER="REAPER-DIAG v1.3.62"' in diag and "dns sinkhole      : pid=" in diag and "grep -c 'redir ports 5300'" in diag
+      diag_ver.ver_line(diag) in diag and "dns sinkhole      : pid=" in diag and "grep -c 'redir ports 5300'" in diag
       and diag.index("captive redirect  :") < diag.index("dns sinkhole      :"))
 mk = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "verify_markers.txt"), encoding="utf-8").read()
 check("markers pin the conf path, the redirect and the catch-all answer in the staged rc, and the heal line in the staged gkd",

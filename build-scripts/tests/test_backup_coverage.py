@@ -54,13 +54,17 @@ LISTS = {"gk_rl", "reaper_pbr_rulelist", "reaper_fw_obj", "reaper_fw_grp", "reap
 STORE = {"rwarden_ban", "rwarden_allow", "rwarden_dnsallow", "rwarden_dnsexempt", "rwarden_dnssrc", "rwarden_dnskeys", "rwarden_cfkeys", "rdev_dhcp6",
          "rwatch_rules", "rlog_filter", "wallguard_lists", "wallguard_block", "wallguard_allow", "wallguard_profiles",
          "wallguard_assign", "wallguard_services", "wallguard_sched", "wallguard_safe", "wallguard_rewrite", "wallguard_keys",
-         "wallguard_adv"}	# 2026-11-06: Advanced rules (/jffs/wallguard/adv)
+         "wallguard_adv",	# 2026-11-06: Advanced rules (/jffs/wallguard/adv)
+         "rnotify_dest"}	# 2026-12-09 (REAPER-ALERTS): where alerts go (/jffs/reaper/notify/dest)
 FULL_ONLY = {   # in the full .rbk (all nvram + /jffs) only, on purpose
     "amas_bh_park": "AiMesh: this mesh's backhaul", "amas_chanfit": "AiMesh: this mesh's node channels",
     "firmware_check_hour": "spread per router (one shared minute would hit the manifest host at once)",
     "qos_cake_rtt": "QoS: extends the stock QoS settings (router settings only)", "qos_class_names": "QoS: as above",
     "qos_dscp_trust": "QoS: as above", "qos_ipolicer": "QoS: as above", "qos_minrates": "QoS: as above",
     "qos_pshaper": "QoS: as above", "qos_sched": "QoS: as above",
+    # 2026-12-06 (REAPER-PQ-IPSEC): ML-KEM as an additional IKEv2 key exchange - one switch beside the stock IPsec
+    # server profiles, which only the router settings carry
+    "ipsec_pqc": "IPsec: extends the stock IPsec server settings (router settings only)",
     "reaper_fw_active": "state", "reaper_fw_armed": "state", "reaper_fw_err": "state",
     "reaper_pbr_active": "state", "reaper_pbr_armed": "state", "reaper_pbr_err": "state",
     "reaper_fwsig_override": "one-shot confirm, cleared by its consumer", "reaper_upg_fail": "state",
@@ -185,6 +189,11 @@ if CC and region and tbl and all(fns):
 #define RDW_KEYS REAPER_RW_DIR "/dnskeys"
 #define RW_CFKEYS REAPER_RW_DIR "/cfkeys"
 #define RDW_SRC_MAX 16384
+/* 2026-12-09 (REAPER-ALERTS): the Alerts values; the real checks run in test_alerts_20261209.py */
+#define RALERT_DEST "./reaper/notify_dest"
+#define RALERT_DEST_MAX 4096
+static int rjf_set(const char *p, const char *v, const char *tag);
+static int ralert_import(const char *nv, const char *v) { if (strcmp(nv, "rnotify_dest")) return 0; return rjf_set(RALERT_DEST, v, "alerts") == 0 ? 1 : -1; }
 #define REAPER_DHCP6_FILE "./reaper/dhcp6_static"
 #define RVIEW_RULES "./reaper/review/rules"
 #define RVIEW_RULES_BYTES 8192

@@ -20,6 +20,20 @@ the real code and RUNS them under stand-in tools:
   5. the settings read (_nvc, printf form) and the QoS lines (flow-cache flush after the rules, first-packet restore).
 Policy Routing's batch is checked in test_pbr_apply_script.py (it has the generator harness).
 Exit 0 pass, 1 fail, 77 skipped (no compiler or no router source: pass release/src/router or set REAPER_ROUTER_SRC).
+
+2026-12-11 (review 2026-12-10, REAPER-FW-DEADLINE), added to the commit-confirm part: a rules-engine apply whose
+confirm deadline could not be written stayed armed for ever (the watcher reads "no deadline" as "nothing to do"), and
+the "reverted" alert was queued by the watcher before the revert script ran, so it went out even when Keep had won.
+New checks: the deadline writer built on the host (a good write, a directory that is not there, a file that opens
+but cannot be written); the apply gives the arm token back and stops when the write fails; the watcher hands the
+event's name to the revert script; the revert script's first lines, run, send the alert once when they hold the arm
+token and never without it, without a name, or for a name that is not lower-case letters and dashes.
+
+2026-12-11 (review 2026-12-10 C-7, REAPER-FW-NOTEAR, REAPER-GUEST-NAT-NOTEAR): the rules engine declares its chains in
+the header of their commit (RFWC) and moves an existing nat jump inside the commit (RFWD); its teardown runs only on the
+rule-by-rule re-run, and a rule set without nat removes the old nat chains after the commit - new checks in part 1.
+Guest isolation's nat redirect is one nat load of its own now: part 4 reads the FILTER load where it read the first
+load, counts filter loads, and expects the nat load (and only it) from the nat-only re-run.
 """
 import os, re, shlex, shutil, subprocess, sys, tempfile, time
 
@@ -91,7 +105,10 @@ try:
                 "RFWR ip6tables -t nat -I REAPER_FWHC 1 -j RETURN\n")
         TAIL = 'echo "FAIL=$RFW_FAIL HARD=$RFW_HARD NOBATCH=$RFW_NOBATCH" >> "$OUT.res"\n'
         b = os.path.join(td, "bin1")
-        XT = ('T=${0##*/}; printf "%s|" "$T" "$@" >> "$OUT"; echo >> "$OUT"\ncase " $* " in *FAILME*) exit 1;; esac\nexit 0\n')
+        # 2026-12-11: `-t nat -S PREROUTING` lists two engine jumps when FAKE_JUMPS is set (RFWD reads them)
+        XT = ('T=${0##*/}; printf "%s|" "$T" "$@" >> "$OUT"; echo >> "$OUT"\ncase " $* " in *FAILME*) exit 1;; esac\n'
+              'if [ -n "$FAKE_JUMPS" ] && [ "$*" = "-t nat -S PREROUTING" ]; then echo "-A PREROUTING -j REAPER_FWN"; echo "-A PREROUTING -j REAPER_FWN"; fi\n'
+              'exit 0\n')
         RS = ('T=${0##*/}; T=${T%-restore}; echo "RESTORE $T $*" >> "$OUT"; bad=0\n'
               'while IFS= read -r l; do echo "$l" >> "$OUT.pay.$T"; case "$l" in *FAILME*) bad=1;; esac; done\n'
               '[ -n "$FAKE_RESTORE_FAIL" ] && { echo "refused by the test" >&2; exit 1; }\n'
@@ -157,6 +174,23 @@ try:
         check("an argument holding a double quote is never put in a payload: no commit is tried, rule by rule instead",
               "RESTORE" not in out5 and res5 == "FAIL=0 HARD=0 NOBATCH=1\n" and 'iptables|-A|REAPER_FWF|-m|comment|--comment|a"b|-j|RETURN|' in out5
               and "an argument the restore format cannot carry" in log5, out5 + log5)
+        # 2026-12-11 (review 2026-12-10 C-7, REAPER-FW-NOTEAR): RFWC declares a chain in the header of its commit (no
+        # -N / -F at once), RFWD queues one -D per jump the base chain holds now; rule by rule both act as before
+        EXC = "RFWC iptables REAPER_FWI\nRFWC ip6tables -t nat REAPER_FWN\nRFWD iptables nat PREROUTING -j REAPER_FWN\n"
+        out6, pay6, log6, res6, p6 = run1(EXC, FAKE_JUMPS="1")
+        live6 = [l for l in out6.splitlines() if not l.startswith("RESTORE")]
+        check("declared chains: batched, a chain is named in the header of its commit and never created or emptied at once",
+              pay6["iptables"].startswith("*filter\n:REAPER_FWI - [0:0]\n-A REAPER_FWF -s 192.0.2.4 -j DROP\n")
+              and "*nat\n:REAPER_FWN - [0:0]\n-I REAPER_FWHC 1 -j RETURN\nCOMMIT\n" in pay6["ip6tables"]
+              and live6 == ["iptables|-t|nat|-F|REAPER_FWN|", "iptables|-t|nat|-S|PREROUTING|"] and res6 == "FAIL=0 HARD=0 NOBATCH=\n",
+              out6 + pay6["iptables"] + pay6["ip6tables"])
+        check("jump move: batched, one -D per jump the base chain holds now rides in the nat commit",
+              pay6["iptables"].count("-D PREROUTING -j REAPER_FWN\n") == 2
+              and pay6["iptables"].index("*nat\n") < pay6["iptables"].index("-D PREROUTING -j REAPER_FWN\n"), pay6["iptables"])
+        out7, pay7, log7, res7, p7 = run1(EXC, RFW_NOBATCH="1", FAKE_JUMPS="1")
+        check("declared chains, rule by rule (RFW_NOBATCH=1): -N and -F at once as before, no jump read, no -D",
+              "iptables|-N|REAPER_FWI|" in out7 and "iptables|-F|REAPER_FWI|" in out7 and "ip6tables|-t|nat|-N|REAPER_FWN|" in out7
+              and "ip6tables|-t|nat|-F|REAPER_FWN|" in out7 and "|-S|" not in out7 and "|-D|" not in out7 and "RESTORE" not in out7, out7)
         sc = os.path.join(rfw, "apply.sh")
         check("the script parses (sh -n)", subprocess.run([SH, "-n", sc], capture_output=True).returncode == 0)
         if shutil.which("busybox"):
@@ -164,6 +198,12 @@ try:
     check("rules engine: the commit sits after the last chain is filled and before the set sweep and hook.sh",
           fw.index("RFWH iptables -t nat -A POSTROUTING -j") < fw.index('"if [ \\"$RFWB\\" != 0 ]; then\\n"') < fw.index('"RFW_KEEP=\\"%s\\"\\n"')
           < fw.index("fprintf(f, REAPER_HOOK_RUN);"))
+    # 2026-12-11 (REAPER-FW-NOTEAR): the batched path tears nothing down first; a rule set without nat removes the nat
+    # chains of an earlier one AFTER the commit and before the set sweep
+    check("rules engine: the teardown is the rule-by-rule re-run's only; the nat chains a smaller set lacks go after the commit",
+          'fputs("if [ -n \\"$RFW_NOBATCH\\" ]; then\\n", f);' in fw
+          and fw.index('"if [ \\"$RFWB\\" != 0 ]; then\\n"') < fw.index("RFW_SH_NAT_TEARDOWN, f);\n\n\t/* ---- sweep sets")
+          < fw.index('"RFW_KEEP=\\"%s\\"\\n"'))
 
     # ================= 2. object sets, 3. the resolver =================
     defs = []
@@ -404,17 +444,28 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
                   len([x for x in f4 if "--log-prefix REAPER-GUEST-NODEMAC:" in x]) == 2
                   and len([x for x in f6 if "--log-prefix REAPER-GUEST-NODEMAC:" in x]) == 2
                   and not [x for x in f4 + f6 if x.startswith("?")], [x for x in f4 if "NODEMAC" in x])
+            def payloads(o, tool):
+                L = o.splitlines(); out = []
+                for i, l in enumerate(L):
+                    if l != tool + "-restore --noflush": continue
+                    pl = []
+                    for x in L[i + 1:]:
+                        if not x.startswith("  < "): break
+                        pl.append(x[4:])
+                    out.append(pl)
+                return out
             def payload(o, tool):
-                L = o.splitlines(); i = L.index(tool + "-restore --noflush"); pl = []
-                for l in L[i + 1:]:
-                    if not l.startswith("  < "): break
-                    pl.append(l[4:])
-                return pl
+                # 2026-12-11 (REAPER-GUEST-NAT-NOTEAR): the nat redirect is a load of its own now; this reads the FILTER one
+                f = [p for p in payloads(o, tool) if p[:1] == ["*filter"]]
+                return f[0] if f else []
+            def nfilt(o):
+                """the filter loads of a run (both families)"""
+                return sum(1 for t in ("iptables", "ip6tables") for p in payloads(o, t) if p[:1] == ["*filter"])
             o, p = run4(t1)
             # reaper 2026-11-19: the chosen-devices chain REAPER_GUA is the third chain of each commit (empty in v6)
             HDR = ["*filter", ":REAPER_GUI - [0:0]", ":REAPER_GUF - [0:0]", ":REAPER_GUA - [0:0]"]
             check("guest, first load: each family's three chains arrive in ONE --noflush commit that names them all",
-                  o.count("iptables-restore --noflush") == 1 and o.count("ip6tables-restore --noflush") == 1
+                  nfilt(o) == 2 and len([p for p in payloads(o, "ip6tables")]) == 1
                   and payload(o, "iptables") == HDR + f4 + ["COMMIT"]
                   and payload(o, "ip6tables") == HDR + f6 + ["COMMIT"] and len(f4) > 8,
                   o[:1500])
@@ -426,7 +477,7 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
                   and "conntrack -D -d 192.168.53.0/24" in o and os.path.isfile(os.path.join(gdir, "apply.sh.sig")), o[-600:])
             o, p = run4(t1)
             check("guest, same rules and the chains untouched since: the chains are still replaced in one commit each",
-                  o.count("-restore --noflush") == 2 and payload(o, "iptables")[4:-1] == f4, o[:400])
+                  nfilt(o) == 2 and payload(o, "iptables")[4:-1] == f4, o[:400])
             check("guest, same rules and the chains untouched since: NO flow is purged (no conntrack -D, no fc flush)",
                   not [l for l in o.splitlines() if l.startswith(("conntrack ", "fc "))], o[-400:])
             wipe()
@@ -492,22 +543,30 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
                   "conntrack -D -s 192.168.53.0/24" in o and not os.path.exists(os.path.join(gdir, "apply.sh.sig")), o[-300:])
             wipe()
             o, p = run4(t1, how="relative")
+            # 2026-12-11: the nat redirect's one load is a pipe (no queue file), so it still runs; no FILTER load does
             check("guest, not started by its full path: rule by rule (there is no safe place for the queue)",
-                  "-restore" not in o and "iptables -A REAPER_GUI -i br56 -j DROP" in o and "conntrack -D -s 192.168.53.0/24" in o
+                  nfilt(o) == 0 and "*filter" not in o and "iptables -A REAPER_GUI -i br56 -j DROP" in o and "conntrack -D -s 192.168.53.0/24" in o
                   and not [n for n in os.listdir(gdir) if "batch" in n], o[:500])
             wipe()
             o, p = run4(t2)
-            check("guest portal: the nat lines (DNS to the guest resolver) still run at once, in their own table",
-                  "iptables -t nat -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53" in o
-                  and "iptables -t nat -I PREROUTING 1 -j REAPER_GUN" in o and "REAPER_GUN" not in "".join(l for l in o.splitlines() if l.startswith("  < ")), o[:700])
+            # 2026-12-11 (REAPER-GUEST-NAT-NOTEAR): the nat lines are ONE nat load of their own (not part of a filter
+            # commit) - chain, the jump at the head, the redirects; the per-call lines only run when it is refused
+            GUNLOAD = ["*nat", ":REAPER_GUN - [0:0]", "-I PREROUTING 1 -j REAPER_GUN",
+                       "-A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53",
+                       "-A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53", "COMMIT"]
+            check("guest portal: the nat lines (DNS to the guest resolver) run in their own table, as one load of their own",
+                  [p_ for p_ in payloads(o, "iptables") if p_[:1] == ["*nat"]] == [GUNLOAD]
+                  and "REAPER_GUN" not in "".join("".join(p_) for t_ in ("iptables", "ip6tables") for p_ in payloads(o, t_) if p_[:1] == ["*filter"])
+                  and "iptables -t nat -A REAPER_GUN" not in o, o[:900])
             # reaper_guest_nat_reassert() runs the REAPER_GUN lines of the file alone: they must still be whole commands
             open(os.path.join(td, "o4"), "w").close()
             env = dict(os.environ, PATH=b + os.pathsep + os.environ.get("PATH", ""), OUT=os.path.join(td, "o4"), STATE=state)
             p = subprocess.run([SH, "-c", 'R() { "$@" 2>/dev/null; }; eval "$(grep REAPER_GUN %s | grep -v \'^#\')"' % os.path.join(gdir, "apply.sh")],
-                               capture_output=True, text=True, env=env)
+                               capture_output=True, text=True, env=env, timeout=60)
             o = rd(os.path.join(td, "o4"))
-            check("guest portal: the nat-only re-run (after the nat table is replaced) runs exactly the nat lines, without an error",
-                  p.returncode == 0 and p.stderr == "" and o.count("iptables -t nat ") == len(o.splitlines()) and len(o.splitlines()) >= 5, o + p.stderr)
+            check("guest portal: the nat-only re-run (after the nat table is replaced) runs exactly the nat load, without an error",
+                  p.returncode == 0 and p.stderr == "" and o.splitlines() == ["iptables -t nat -S PREROUTING", "iptables-restore --noflush"]
+                  + ["  < " + x for x in GUNLOAD], o + p.stderr)
             check("guest: the reassert in rc still reads the file that way", "grep REAPER_GUN \" RG_APPLY \" | grep -v '^#'" in guest)
             for nm, t in (("plain", t1), ("portal", t2), ("kill switch", t3)):
                 sc = os.path.join(td, "syn.sh"); open(sc, "w").write(t)
@@ -554,7 +613,7 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
     c6 = os.path.join(td, "cc.c"); g6 = os.path.join(td, "cc")
     with open(c6, "w") as fh:
         fh.write('#include <stdio.h>\n#include <stdlib.h>\nstatic int nvram_get_int(const char *k) { const char *v = getenv("NVCONF"); (void)k; return v ? atoi(v) : 0; }\n'
-                 '#include "reaper_cc.h"\nint main(int argc, char **argv) { reaper_cc_gen(argv[1], "/tmp/x/armed", "/tmp/x/deadline", "/tmp/x/rollback.sh");\n'
+                 '#include "reaper_cc.h"\nint main(int argc, char **argv) { reaper_cc_gen(argv[1], "/tmp/x/armed", "/tmp/x/deadline", "/tmp/x/rollback.sh", NULL);\n'
                  'printf("%d\\n", reaper_cc_secs()); return 0; }\n')
     r = subprocess.run([CC, "-Wall", "-Werror", "-o", g6, c6, "-I", os.path.join(SRC, "rc")], capture_output=True, text=True)
     check("commit-confirm: rc/reaper_cc.h compiles on its own with -Wall -Werror", r.returncode == 0, r.stderr)
@@ -587,9 +646,125 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
               == (False, False, False, False, True))
     check("commit-confirm: both engines call the shared copy and keep no copy of their own",
           all(s.count('"N=\\"$(date +%%s)\\"\\n"') == 0 for s in (fw, read("rc/reaper_pbr.c")))
-          and "reaper_cc_gen(RFW_CC, RFW_ARMED, RFW_DEADLINE, RFW_ROLLBACK);" in fw and "return reaper_cc_secs();" in fw
-          and "reaper_cc_gen(PPBR_CC, PPBR_ARMED, PPBR_DEADLINE, PPBR_ROLLBACK);" in read("rc/reaper_pbr.c")
+          and 'reaper_cc_gen(RFW_CC, RFW_ARMED, RFW_DEADLINE, RFW_ROLLBACK, "fw-revert");' in fw and "return reaper_cc_secs();" in fw
+          and "reaper_cc_gen(PPBR_CC, PPBR_ARMED, PPBR_DEADLINE, PPBR_ROLLBACK, NULL);" in read("rc/reaper_pbr.c")
           and "return reaper_cc_secs();" in read("rc/reaper_pbr.c"))
+
+    # ---- 2026-12-11 REAPER-FW-DEADLINE (review 2026-12-10): the deadline is written and CHECKED; the alert leaves from the revert script ----
+    pbrc = read("rc/reaper_pbr.c")
+    wd_src = extract(fw, "static int rfw_write_deadline(int secs)") if "static int rfw_write_deadline(int secs)" in fw else ""
+    check("deadline: the rules engine writes it through one function that tests the open, the write and the close, and removes a file it could not finish",
+          bool(wd_src) and 'fopen(RFW_DEADLINE, "w")' in wd_src and "if (!f)\n\t\treturn 0;" in wd_src and 'ok = fprintf(f, "%ld", (long)time(NULL) + secs) > 0;' in wd_src
+          and "if (fclose(f) != 0)\n\t\tok = 0;" in wd_src and "if (!ok)\n\t\tunlink(RFW_DEADLINE);" in wd_src, wd_src)
+    ap = extract(fw, "void reaper_fw_apply(void)")
+    i_w, i_cru, i_cand = ap.find("if (!rfw_write_deadline(secs)) {"), ap.find('eval("cru", "a", "reaper_fw_cc"'), ap.find("rfw_gen_apply(RFW_CAND, &c, 0)")
+    fail_blk = ap[i_w:ap.find("}", i_w)] if i_w > 0 else ""
+    check("deadline: an apply that cannot write it gives the arm token back, says why, and stops - before the watcher is scheduled and before the candidate is built",
+          0 < ap.find("mkdir(RFW_ARMED, 0700)") < ap.find("rfw_gen_rollback();") < i_w < i_cru < i_cand and ap.count("rfw_write_deadline(") == 1
+          and "rmdir(RFW_ARMED);" in fail_blk and 'nvram_set("reaper_fw_err", "the confirm deadline could not be written - nothing was changed");' in fail_blk
+          and "return;" in fail_blk and "fopen(RFW_DEADLINE" not in ap, fail_blk)
+    check("deadline: Policy Routing's apply tests the write and the close as well, and rolls back when either fails",
+          'dl_ok = fprintf(f, "%ld", (long)time(NULL) + secs) > 0;' in pbrc and "if (fclose(f) != 0)\n\t\t\t\tdl_ok = 0;" in pbrc
+          and re.search(r"if \(!dl_ok\) \{\s*unlink\(PPBR_DEADLINE\);\s*logmessage\(\"reaper_pbr\", \"could not write the deadline - rolling back now\"\);\s*ppbr_rollback_run\(0\);", pbrc) is not None)
+    if wd_src:
+        c8 = os.path.join(td, "dl.c"); g8 = os.path.join(td, "dl")
+        with open(c8, "w") as fh:
+            fh.write('#include <stdio.h>\n#include <stdlib.h>\n#include <time.h>\n#include <unistd.h>\n#define RFW_DEADLINE (getenv("DL"))\n'
+                     + wd_src + '\nint main(int argc, char **argv) { (void)argc; printf("%d\\n", rfw_write_deadline(atoi(argv[1]))); return 0; }\n')
+        r = subprocess.run([CC, "-Wall", "-Werror", "-o", g8, c8], capture_output=True, text=True, timeout=120)
+        check("deadline: the writer compiles on its own with -Wall -Werror", r.returncode == 0, r.stderr)
+        if r.returncode == 0:
+            dd = os.path.join(td, "dl.d"); os.makedirs(dd, exist_ok=True)
+            def dl(path, secs="90"):
+                return subprocess.run([g8, secs], capture_output=True, text=True, env=dict(os.environ, DL=path), timeout=20).stdout.strip()
+            t0 = int(time.time()); good = os.path.join(dd, "deadline")
+            v = dl(good); got = rd(good)
+            check("deadline run: a good write returns 1 and the file holds the time the window ends (now + the seconds asked for), nothing else",
+                  v == "1" and got.isdigit() and t0 + 90 <= int(got) <= t0 + 95, (v, got))
+            gone = os.path.join(dd, "no-such-dir", "deadline")
+            check("deadline run: a file that cannot be opened returns 0 and leaves nothing", dl(gone) == "0" and not os.path.exists(gone))
+            if os.path.exists("/dev/full"):
+                # opens fine, every write fails (a full /tmp): the name is a link in our own directory, so what the
+                # function removes is the link
+                lk = os.path.join(dd, "full"); os.symlink("/dev/full", lk)
+                v = dl(lk)
+                check("deadline run: a file that opens but cannot be written returns 0 and is removed (a full /tmp left an empty deadline = armed for ever)",
+                      v == "0" and not os.path.lexists(lk) and os.path.exists("/dev/full"), (v, os.path.lexists(lk)))
+            else:
+                print("note: no /dev/full on this host - the write-fails case was not run")
+    # the watcher with an event: it only hands the name on
+    c7 = os.path.join(td, "cc7.c"); g7 = os.path.join(td, "cc7")
+    with open(c7, "w") as fh:
+        fh.write('#include <stdio.h>\n#include <stdlib.h>\nstatic int nvram_get_int(const char *k) { (void)k; return 0; }\n'
+                 '#include "reaper_cc.h"\nint main(int argc, char **argv) { reaper_cc_gen(argv[1], argv[2], argv[3], argv[4], argc > 5 ? argv[5] : NULL); return 0; }\n')
+    r = subprocess.run([CC, "-Wall", "-Werror", "-Wno-unused-function", "-o", g7, c7, "-I", os.path.join(SRC, "rc")], capture_output=True, text=True, timeout=120)
+    check("confirm timer: the watcher generator builds with an event name", r.returncode == 0, r.stderr)
+    xe = os.path.join(td, "xe"); os.makedirs(xe, exist_ok=True)
+    rb = os.path.join(xe, "rollback.sh"); ntf = os.path.join(xe, "ntf.sh"); sent = os.path.join(xe, "sent"); ran = os.path.join(xe, "ran"); lg = os.path.join(xe, "log")
+    def wait_for(path, secs):
+        t = time.time() + secs
+        while time.time() < t:
+            if os.path.exists(path): return True
+            time.sleep(0.05)
+        return os.path.exists(path)
+    def clean():
+        for f_ in (sent, ran, lg):
+            if os.path.exists(f_): os.unlink(f_)
+    if r.returncode == 0:
+        wf7 = os.path.join(xe, "cc_check.sh")
+        subprocess.run([g7, wf7, os.path.join(xe, "armed"), os.path.join(xe, "deadline"), rb, "fw-revert"], capture_output=True, timeout=20)
+        w7 = rd(wf7)
+        check("confirm timer: with an event the watcher's last line is `RCC_EV=<event> sh <revert script>`; it queues nothing itself",
+              w7.endswith("[ \"$N\" -lt \"$D\" ] && exit 0\nRCC_EV=fw-revert sh %s\n" % rb) and "rnotify" not in w7 and w7.count("sh " + rb) == 1, w7[-300:])
+        with open(rb, "w", newline="\n") as fh: fh.write('echo "ev=[$RCC_EV]" >> "%s"\n' % ran)
+        os.makedirs(os.path.join(xe, "armed"), exist_ok=True)
+        clean()
+        with open(os.path.join(xe, "deadline"), "w") as fh: fh.write(str(int(time.time()) + 600))
+        subprocess.run([SH, wf7], capture_output=True, timeout=20)
+        notdue = os.path.exists(ran)
+        with open(os.path.join(xe, "deadline"), "w") as fh: fh.write(str(int(time.time()) - 5))
+        subprocess.run([SH, wf7], capture_output=True, timeout=20)
+        check("confirm timer, run: not due - the revert script is not run; due - it runs once and finds the event's name in RCC_EV",
+              not notdue and rd(ran) == "ev=[fw-revert]\n", (notdue, rd(ran)))
+        os.rmdir(os.path.join(xe, "armed"))
+    # the revert script's first lines as the generator writes them: the arm token, then the alert
+    rbg = extract(fw, "static void rfw_gen_rollback(void)")
+    m_arm = re.search(r'fprintf\(f, "(rmdir )" RFW_ARMED "((?:[^"\\]|\\.)*)"\);', rbg)
+    m_ev = re.search(r'fprintf\(f, "(case \\"\$RCC_EV\\"(?:[^"\\]|\\.)*)"\);', rbg)
+    check("revert script: the arm-token line and the alert line are in the generator, the alert right after the token",
+          m_arm is not None and m_ev is not None and m_arm.end() < m_ev.start()
+          and "fprintf(" not in re.sub(r"/\*.*?\*/", "", rbg[m_arm.end():m_ev.start()], flags=re.S), rbg[:200])
+    if m_arm and m_ev:
+        unq = lambda t: re.sub(r"\\(.)", lambda m_: {"n": "\n"}.get(m_.group(1), m_.group(1)), t)
+        head = (unq(m_arm.group(1)) + os.path.join(xe, "armed") + unq(m_arm.group(2)) + unq(m_ev.group(1))).replace("/usr/sbin/rnotify.sh", ntf)
+        with open(ntf, "w", newline="\n") as fh: fh.write('#!/bin/sh\necho "$*" >> "%s"\n' % sent)
+        os.chmod(ntf, 0o755)
+        with open(rb, "w", newline="\n") as fh:
+            fh.write('logger() { echo "$*" >> "%s"; }\n' % lg + head + 'echo rebuilt >> "%s"\n' % ran)
+        def revert(armed, ev):
+            clean()
+            if armed: os.makedirs(os.path.join(xe, "armed"), exist_ok=True)
+            elif os.path.isdir(os.path.join(xe, "armed")): os.rmdir(os.path.join(xe, "armed"))
+            env = dict(os.environ); env.pop("RCC_EV", None)
+            if ev is not None: env["RCC_EV"] = ev
+            subprocess.run([SH, rb], capture_output=True, env=env, cwd=xe, timeout=20)
+            if armed and ev == "fw-revert": wait_for(sent, 5)      # the alert is queued in the background
+            else: time.sleep(0.3)
+            return rd(sent), rd(ran), rd(lg), os.path.isdir(os.path.join(xe, "armed"))
+        st, rn, l_, ad = revert(True, "fw-revert")
+        check("revert script, run: it holds the arm token and the watcher named the event - ONE alert, then the rebuild; the token is taken",
+              st == "emit fw-revert the confirm time ran out\n" and rn == "rebuilt\n" and not ad, (st, rn, l_))
+        st, rn, l_, ad = revert(False, "fw-revert")
+        check("revert script, run: Keep won (no arm token) - no alert, no rebuild, one log line says the revert was skipped",
+              st == "" and rn == "" and "nothing is awaiting confirmation - revert skipped" in l_, (st, rn, l_))
+        st, rn, l_, ad = revert(True, None)
+        check("revert script, run: a revert asked from the page (no event name) rebuilds and sends no alert from here", st == "" and rn == "rebuilt\n", (st, rn))
+        bad = {}
+        for ev in ("", "FW-REVERT", "fw revert", "fw-revert;touch PWNED", "$(touch PWNED)", "fw_revert", "fw-revert\nx", "fw-1"):
+            st, rn, l_, ad = revert(True, ev)
+            if st != "" or rn != "rebuilt\n" or os.path.exists(os.path.join(xe, "PWNED")):
+                bad[ev] = (st, rn)
+        check("revert script, run: a name that is not lower-case letters and dashes sends nothing and runs nothing; the rebuild still runs", not bad, bad)
 
     a = qos[qos.index("int add_iQosRules(char *pcWANIF)"):qos.index("int start_iQos(void)")]
     check("QoS: after the class rules are back, the flow cache is flushed (classful hardware QoS only, behind the PBR reassert)",

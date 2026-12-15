@@ -16,7 +16,13 @@ WHAT IT DOES.
   - httpd: rw_cfkeys_save compiled on the host (set, clear, reorder, rename, host change, duplicate names, prune).
   - page: the address check run under node against the same table as rc's; the save posts cfkeys.
   - packs: RWDN_124 in all 25.
-Exit 0 pass, 1 fail, 77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC = .../release/src/router)."""
+Exit 0 pass, 1 fail, 77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC = .../release/src/router).
+
+2026-12-11 (review 2026-12-10, REAPER-WARDEN-WIDE2): a feed's filtered entries no longer go straight into the merged
+list. They are written to a file of their own and join the list through rw_take, which leaves out - and names in the
+log - a feed whose entries alone add up to more than a threat list can hold. The expected text of a plain feed follows
+that; the run uses the updater's real filter and rw_take (lifted from rc/rwarden.c) in place of pass-through
+stand-ins, and one more feed in the list is too wide by itself: it must be left out while the others load."""
 import glob, json, os, re, shutil, subprocess, sys, tempfile
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("REAPER_ROUTER_SRC", "")
@@ -106,13 +112,20 @@ int main(int argc, char **argv) { char *list, *tok, *save = NULL; FILE *f = stdo
                     "<Keyed>https://keyed.example/v1/ips?token=$APIkey>https://keyed.example/v1/ips6?token=$APIkey"
                     "<NoKey>https://nokey.example/ips?k=$APIkey>"
                     "<Down>https://down.example/$APIkey/ips>"
-                    "<BadUrl>https://$APIkey.example/ips>")
+                    "<BadUrl>https://$APIkey.example/ips>"
+                    "<Wide>https://wide.example/ips>")        # 2026-12-11: a feed that is too wide by itself (last: the places above stay)
             r = subprocess.run([exe, "gen", LIST], capture_output=True, text=True)
             gen = r.stdout
-            check("rc: the plain feed's text is what it was before this change, byte for byte",
+            # 2026-12-11: the fetch line and the failure line are as they were before the key change, byte for byte; the
+            # middle line now filters into the feed's own file and hands it to rw_take under the feed's name
+            check("rc: the plain feed's text - plain curl with the address, the filter into the feed's own file, rw_take under its name",
                   gen.startswith("if $CURLC 'https://plain.example/ips.txt' -o $TMP 2>/dev/null; then\n"
-                                 "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 >> $NEW\n"
+                                 "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 > $TMP.f; rw_take $NEW \"Plain\"\n"
                                  "  OK=1\nelse\n  logger -t rwarden \"custom feed fetch FAILED: Plain\"\nfi\n"), gen[:400])
+            check("rc: every feed of the list joins the merged list through rw_take under its own name (IPv6: `rw_f6 29`, the name with the family) - none appends to it",
+                  gen.count("| rw_f4 > $TMP.f; rw_take $NEW \"") == 5 and '| rw_f6 29 > $TMP.f; rw_take $NEW6 "Keyed (IPv6)"\n' in gen
+                  and all(('rw_take $NEW "%s"\n' % n) in gen for n in ("Plain", "Keyed", "NoKey", "Down", "Wide"))
+                  and ">> $NEW" not in gen, [l for l in gen.splitlines() if "rw_f" in l])
             check("rc: a feed's place counts every record (the skipped one too): Keyed is 3, NoKey 4, Down 5",
                   "fetch $TMP 'https://keyed.example/v1/ips?token=$APIkey' '' /jffs/rwarden/cfkeys custom3 " in gen
                   and "fetch $TMP 'https://keyed.example/v1/ips6?token=$APIkey' '' /jffs/rwarden/cfkeys custom3 " in gen
@@ -142,9 +155,17 @@ case "$url" in
   https://plain.example/*) printf '198.51.100.1\n198.51.100.0/24\n' > "$out" ;;
   https://keyed.example/v1/ips6*) printf '2001:db8:6::/48\n' > "$out" ;;
   https://keyed.example/*) printf '203.0.113.7\n' > "$out" ;;
+  https://wide.example/*) i=11; while [ $i -le 27 ]; do echo "$i.0.0.0/8"; i=$((i+1)); done > "$out" ;;
   *) exit 6 ;;
 esac
 '''
+# 2026-12-11: the updater's own helpers (the filters, the wide test, rw_take), lifted as text. Before, the run had
+# `rw_f4() { cat; }` and `rw_f6() { cat; }` in their place and the block appended to the merged list itself.
+_a = rw.find('"rw_f4() {'); _b = rw.find('"  rm -f $TMP.g; return 0\\n"', _a); _b = rw.find('"}\\n"', _b) if _b > 0 else -1
+HELPERS = "".join(re.sub(r'\\(.)', lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), m.group(1))
+                  for m in re.finditer(r'^\s*"((?:[^"\\]|\\.)*)"', rw[rw.rfind("\n", 0, _a):rw.find("\n", _b) + 1], re.M)) if 0 < _a < _b else ""
+check("rc: the updater's helpers are lifted for the run (rw_f4, rw_f6, rw_wide, rw_take)",
+      all(x in HELPERS for x in ("rw_f4() { awk", "rw_f6() { grep", "rw_wide() {", "rw_take() {")), HELPERS[:200])
 if gen and os.path.isfile(WGSH):
     shells = [("sh", [SH])] + ([("ash", [BB, "ash"])] if BB else [])
     for tag, shell in shells:
@@ -159,8 +180,9 @@ if gen and os.path.isfile(WGSH):
             body = gen.replace("/jffs/rwarden/cfkeys", keyf)
             sp = os.path.join(work, "run.sh")
             open(sp, "w").write('CURLC="curl -fsSL"\nTMP=%s/feed\nNEW=%s/new4; : > $NEW\nNEW6=%s/new6; : > $NEW6\nOK=0\n'
-                                'rw_f4() { cat; }\nrw_f6() { cat; }\nlogger() { echo "$*" >> %s/log; }\n'
-                                'RW_WGSH="%s %s/wgwrap.sh"\n' % (work, work, work, work, " ".join(shell), work) + body + 'echo "OK=$OK"\n')
+                                'logger() { echo "$*" >> %s/log; }\n'
+                                'RW_WGSH="%s %s/wgwrap.sh"\n' % (work, work, work, work, " ".join(shell), work)
+                                + (HELPERS or 'rw_f4() { cat; }\nrw_f6() { cat; }\n') + body + 'echo "OK=$OK"\n')
             for nm, sh in (("sh -n", [SH, "-n"]),) + ((("ash -n", [BB, "ash", "-n"]),) if BB else ()):
                 pn = subprocess.run(sh + [sp], capture_output=True, text=True)
                 check("[%s] the generated text parses (%s)" % (tag, nm), pn.returncode == 0, pn.stderr)
@@ -177,6 +199,14 @@ if gen and os.path.isfile(WGSH):
                   and "URL https://keyed.example/v1/ips?token=S3cret%2FK%2By%3D42" in urls and "203.0.113.7" in rf("new4"), cfg)
             check("[%s] its IPv6 address gets the same key" % tag,
                   'url = "https://keyed.example/v1/ips6?token=S3cret%2FK%2By%3D42"' in cfg and "2001:db8:6::/48" in rf("new6"), cfg)
+            # 2026-12-11: one feed at a time
+            check("[%s] the merged lists hold exactly the good feeds' entries, each filtered; no feed file is left behind" % tag,
+                  rf("new4") == "198.51.100.1\n198.51.100.0/24\n203.0.113.7\n" and rf("new6") == "2001:db8:6::/48\n"
+                  and not os.path.exists(os.path.join(work, "feed.f")), (rf("new4"), rf("new6"), os.listdir(work)))
+            check("[%s] the feed that is too wide by itself is fetched, left out of the merged list, and named in the log - the others still load" % tag,
+                  "URL https://wide.example/ips" in urls and ".0.0.0/8" not in rf("new4")
+                  and "-t rwarden threat feed Wide: its entries alone add up to more than a threat list can hold - this feed is left out" in log
+                  and log.count("this feed is left out") == 1 and "OK=1" in p.stdout, log)
             check("[%s] the key is never in a command line or the log" % tag, "S3cret" not in args and "S3cret" not in log and "S3cret" not in wg, args)
             check("[%s] the config that carries it is the owner's alone and is removed" % tag,
                   set(rf("curl.mode").split()) == {"-rw-------"} and os.listdir(kt) == [], (rf("curl.mode"), os.listdir(kt)))

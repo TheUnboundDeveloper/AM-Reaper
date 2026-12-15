@@ -179,7 +179,7 @@ try:
     gcc_ = extract(fw, "static void rfw_gen_cc(void)")
     check("reaper_fw.c: the deadline watcher re-runs the guest layer after the revert (restart_reaper_guest, through rc)",
           'fputs("service restart_reaper_guest >/dev/null 2>&1\\nexit 0\\n", f);' in gcc_
-          and gcc_.index("reaper_cc_gen(RFW_CC, RFW_ARMED, RFW_DEADLINE, RFW_ROLLBACK);") < gcc_.index("restart_reaper_guest"))
+          and gcc_.index("reaper_cc_gen(RFW_CC, RFW_ARMED, RFW_DEADLINE, RFW_ROLLBACK") < gcc_.index("restart_reaper_guest"))
     d = os.path.join(tmp, "cc"); os.mkdir(d)
     c2 = os.path.join(tmp, "cc.c"); e2 = os.path.join(tmp, "ccgen")
     open(c2, "w").write('#include <stdio.h>\n#include <stdlib.h>\n#define nvram_get_int(k) 0\n#include "reaper_cc.h"\n'

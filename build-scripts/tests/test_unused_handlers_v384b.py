@@ -137,7 +137,8 @@ check("not removed: delete_client_in_group_list() - no caller is left in web.c, 
 check("not removed: the declarations of the closed handlers whose rows went (do_feedback_mail_cgi, do_dfb_log_file)",
       "extern void do_feedback_mail_cgi(char *url, FILE *stream);" in hh and "do_dfb_log_file" in hh)
 check("httpd.c: the file-need-not-exist exemption of networkmap.tar went with its row; its neighbours stay",
-      "networkmap.tar" not in hc and '"uploadIconFile.tar"' in hc and '"cert.tar"' in hc)
+      "networkmap.tar" not in hc and '"cert.tar"' in hc
+      and '"uploadIconFile.tar"' not in hc)  # 2026-12-11 (REAPER-STOCKDOORS2): the client-picture archive's went with its row too
 
 # ---------------------------------------------------------------- the link: closed objects must not need what went
 NM = shutil.which("nm")
@@ -169,8 +170,10 @@ wl = table(web, r"struct AiMesh_whitelist AiMesh_whitelists\[\] =")
 ip = ["set_iperf3_svr.cgi", "set_iperf3_cli.cgi", "get_iperf3_state.cgi"]
 check("the three iperf3 rows and their AiMesh node-list entries go together (both gone since batch C, test_unused_handlers_v384c.py)",
       all(x in rown for x in ip) == all('{"%s", NULL}' % x in wl for x in ip))
-check("kept: cert.tar and the closed config-sync rows",
-      "cert.tar" in rown and all(x in rown for x in ("save_all_profile.cgi*", "start_config_sync.cgi*", "upload_config_sync.cgi*", "upload_blacklist_config.cgi*")))
+# 2026-12-11 (REAPER-STOCKDOORS): the four closed config-sync rows were kept here by decision; they exported or
+# restored settings on a signed-in session alone and went with the other stock settings addresses
+check("kept: cert.tar; gone since 2026-12-11: the closed config-sync rows",
+      "cert.tar" in rown and not any(x in rown for x in ("save_all_profile.cgi*", "start_config_sync.cgi*", "upload_config_sync.cgi*", "upload_blacklist_config.cgi*")))
 
 # ---------------------------------------------------------------- shipped www: nothing names what went
 tc = os.path.join(HERE, "test_handler_callers.py")

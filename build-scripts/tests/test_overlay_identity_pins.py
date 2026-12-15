@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""check_overlays.py rule (6): identity pins (review 2026-11-30 F-2, built 2026-12-08, owner: "regression or fault
+prevention").
+
+An overlay file accepted on identity grounds - a closed object, a bootloader file, target.mak's build flags - used to
+pass with ANY content, so a stale regeneration could swap a driver blob or drop a flag (the GT-BE98 Pro branch still
+carries FW_CHK_BOARDID=n) and the gate said "identity only". Now overlays/identity-pins.txt pins each such file's
+content (git's blob ids for a binary, the sha256 of the changed lines for text, the modes), and --repin is the only way
+to move a pin; it prints every change for review.
+
+Checks: the real overlays pass with the committed pins; doctored copies fail for each kind of drift - a binary with
+another blob id, a changed target.mak flag, a mode change, an identity file nobody pinned, a pinned file that left the
+overlay, a missing pin file; --repin writes pins that make the doctored copy pass and names the change.
+Needs only the lean repo (no router tree). Exit 0 pass, 1 fail.
+"""
+import os, re, shutil, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LEAN = os.path.dirname(os.path.dirname(HERE))
+GATE = os.path.join(LEAN, "build-scripts", "ci", "check_overlays.py")
+OV = os.path.join(LEAN, "overlays")
+PY = sys.executable
+
+fails = []
+def check(name, cond, detail=""):
+    print(("ok   " if cond else "FAIL ") + name)
+    if not cond: fails.append(name + (" - " + str(detail)[:400] if detail else ""))
+
+def run(d, *args):
+    r = subprocess.run([PY, GATE] + list(args[:1]) + [d] + list(args[1:]), capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+def gate(d, *models):
+    r = subprocess.run([PY, GATE, d] + list(models), capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+rc, out = gate(OV)
+check("the real overlays pass with the committed pins", rc == 0 and "overlay shape gate: pass" in out, out[-600:])
+pins = open(os.path.join(OV, "identity-pins.txt"), encoding="utf-8").read()
+check("the pins cover the four models that carry identity files inline, and no banner image",
+      all(("%s\t" % m) in pins for m in ("RT-BE86U", "RT-BE88U", "GT-BE98_PRO", "RT-BE92U"))
+      and "_REAPER_Header" not in pins and "release/src-rt/target.mak" in pins and "pktrunner.o\tblob " in pins)
+
+work = tempfile.mkdtemp(prefix="ovpins_")
+try:
+    def fresh():
+        d = os.path.join(work, "ov"); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        for f in os.listdir(OV):
+            if f.endswith(".patch") or f == "identity-pins.txt":
+                shutil.copy(os.path.join(OV, f), d)
+        return d
+    def edit(d, model, fn):
+        p = os.path.join(d, "%s.patch" % model); t = open(p, encoding="utf-8", errors="replace").read()
+        t2 = fn(t); assert t2 != t, "doctoring changed nothing"
+        open(p, "w", encoding="utf-8", newline="\n").write(t2)
+
+    d = fresh()
+    edit(d, "RT-BE88U", lambda t: re.sub(r"(pktrunner\.o\nindex [0-9a-f]+\.\.)([0-9a-f])", lambda m: m.group(1) + ("1" if m.group(2) != "1" else "2"), t, count=1))
+    rc, out = gate(d, "RT-BE88U")
+    check("a closed object with another blob id fails (identity content CHANGED, with both ids)",
+          rc == 1 and "pktrunner.o: identity content CHANGED from its pin" in out and "was blob " in out, out[-500:])
+
+    d = fresh()
+    edit(d, "GT-BE98_PRO", lambda t: t.replace("BWDPI=n DUMP_OOPS_MSG=n", "BWDPI=y DUMP_OOPS_MSG=n", 1))
+    rc, out = gate(d, "GT-BE98_PRO")
+    check("a flipped build flag in target.mak fails", rc == 1 and "release/src-rt/target.mak: identity content CHANGED" in out, out[-500:])
+
+    d = fresh()
+    edit(d, "RT-BE88U", lambda t: t.replace("bcmmcast.o\nold mode 100644\nnew mode 100755", "bcmmcast.o\nold mode 100644\nnew mode 100644", 1))
+    rc, out = gate(d, "RT-BE88U")
+    check("a changed file mode fails", rc == 1 and "bcmmcast.o: identity content CHANGED" in out, out[-500:])
+
+    d = fresh()
+    extra = ("diff --git a/release/src/router/rc/prebuild/RT-BE88U/evil.o b/release/src/router/rc/prebuild/RT-BE88U/evil.o\n"
+             "new file mode 100644\nindex 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111\n"
+             "GIT binary patch\nliteral 1\nIcmZpX000310RR91\n\nliteral 0\nHcmV?d00001\n\n")
+    edit(d, "RT-BE88U", lambda t: t.rstrip("\n") + "\n" + extra)
+    rc, out = gate(d, "RT-BE88U")
+    check("a new identity file nobody pinned fails", rc == 1 and "evil.o: identity file not pinned" in out, out[-500:])
+
+    d = fresh()
+    def drop_itb(t):
+        blocks = re.split(r"(?m)^(?=diff --git )", t)
+        return "".join(b for b in blocks if "generate_bundle_itb" not in b.split("\n", 1)[0])
+    edit(d, "RT-BE88U", drop_itb)
+    rc, out = gate(d, "RT-BE88U")
+    check("a pinned file that left the overlay fails (a model difference vanished)",
+          rc == 1 and "generate_bundle_itb: pinned identity file is no longer in the RT-BE88U overlay" in out, out[-500:])
+
+    d = fresh(); os.unlink(os.path.join(d, "identity-pins.txt"))
+    rc, out = gate(d, "RT-BE86U", "GT-BE98")
+    check("no pin file: a model with identity files fails, one without (GT-BE98) still passes",
+          rc == 1 and "RT-BE86U: 1 problem" in out and "identity-pins.txt is missing" in out and "GT-BE98: OK" in out, out[-500:])
+
+    d = fresh()
+    edit(d, "GT-BE98_PRO", lambda t: t.replace("BWDPI=n DUMP_OOPS_MSG=n", "BWDPI=y DUMP_OOPS_MSG=n", 1))
+    r = subprocess.run([PY, GATE, "--repin", d, "GT-BE98_PRO"], capture_output=True, text=True)
+    rc2, out2 = gate(d, "GT-BE98_PRO")
+    p2 = open(os.path.join(d, "identity-pins.txt"), encoding="utf-8").read()
+    check("--repin names the change, rewrites only that model's pin, and the gate passes again",
+          r.returncode == 0 and "CHANGED  GT-BE98_PRO release/src-rt/target.mak" in r.stdout and "1 change(s)" in r.stdout
+          and rc2 == 0 and [l for l in p2.splitlines() if l.startswith("RT-BE88U\t")] == [l for l in pins.splitlines() if l.startswith("RT-BE88U\t")],
+          r.stdout[-500:] + out2[-300:])
+finally:
+    shutil.rmtree(work, ignore_errors=True)
+
+if fails:
+    print("FAILED %d check(s):" % len(fails))
+    for f in fails: print("  - " + f)
+    sys.exit(1)
+print("all checks passed: overlay identity content is pinned, and every kind of drift fails the gate")

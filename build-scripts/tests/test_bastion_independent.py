@@ -37,7 +37,8 @@ check("Warden's own pieces (front chains, apply, stats, fold) are generated only
 check("the shared updater and the hit collector are generated for either tool",
       "\trw_gen_update(warden);\n\trw_gen_dns();" in st and "chmod(RW_UPDATE, 0700);" in st)
 check("Warden's apply runs only with Warden on",
-      "if (warden && !f_exists(REAPER_FW_BUILT_MARK))" in st and 'else if (warden && (!reaper_script_ok(RW_APPLY) || system("sh " RW_APPLY) != 0))' in st)
+      "if (warden && !f_exists(REAPER_FW_BUILT_MARK))" in st and "\telse if (warden) {\n" in st   # 2026-12-13 REAPER-RW-LOCK: the run moved inside the lock
+      and 'int wbad = !reaper_script_ok(RW_APPLY) || system("sh " RW_APPLY) != 0;' in st and st.count('system("sh " RW_APPLY)') == 1)
 check("the 15-minute checkpoint banks Dreadwatch's hits through dns.sh when Warden is off",
       'eval("cru", "a", "rwarden_ck", warden ? "*/15 * * * * sh " RW_FOLD : "*/15 * * * * sh " RW_DNSSH " fold");' in st)
 check("the list schedule is set for either tool", 'eval("cru", "a", "rwarden", line);' in st)

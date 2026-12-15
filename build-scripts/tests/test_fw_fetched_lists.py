@@ -210,7 +210,8 @@ int main(int argc, char **argv) { rfw_cfg_t c; static char keep[8192]; char keys
               and "reaper_script_ok(RFW_LISTS)" in wu, wu)
         wan = read("rc/wan.c")
         check("WAN up: wan_up() calls it after the policy-routing reassert and the kill switch, once; rc.h declares it",
-              wan.count("reaper_fw_lists_wanup();") == 1 and wan.find("reaper_pbr_reassert();") < wan.find("amvpn_set_kilswitch_rules_all();\n#endif\n\treaper_fw_lists_wanup();")
+              # 2026-12-14 (REAPER-PBR-ONCE): wan_up() puts the routing rules back with reaper_pbr_reassert_rules()
+              wan.count("reaper_fw_lists_wanup();") == 1 and 0 < wan.find("\treaper_pbr_reassert_rules();") < wan.find("amvpn_set_kilswitch_rules_all();\n#endif\n\treaper_fw_lists_wanup();")
               and "extern void reaper_fw_lists_wanup(void);" in read("rc/rc.h"))
     check("nothing in use: the list sources are NOT added to the do-not-block lists", "SEED listsrc" not in err, err)
 

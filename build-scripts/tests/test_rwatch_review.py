@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """rwatch section 3h, the security review (2026-10-19): drift of /jffs scripts, configs, SSH
 keys, add-on files, cron entries and the WAN-exposure settings against a baseline the
-operator accepted on the Firewall page's Status tab.
+operator accepted on the Firewall page's Alerts tab (the Status tab until 2026-12-09).
 
 WHY THIS EXISTS. The watchdog's new block is shell inside one C string (rc/rwatch.c), so
 nothing compiles it and nothing runs it before a build. It is also the one place in the
@@ -46,6 +46,7 @@ Exit 0 pass, 1 fail, 77 skipped (no router source tree - pass release/src/router
 argv[1] or REAPER_ROUTER_SRC - or no /bin/sh).
 """
 import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -279,6 +280,44 @@ try:
         j, logs = run(shell)
         ok(j["armed"] == 1 and j["unreviewed"] == 0 and all(it["st"] == "baseline" for it in j["items"]) and logs == [],
            "[%s] accepted: armed, nothing unreviewed, nothing logged" % tag)
+
+        # 2026-12-08 (field suggestion 2026-12-06, REAPER-REVIEW-WGS): the WireGuard server's live unit keys and Tor are
+        # watched settings; the peer table is ONE hashed row, wgs_peers - a peer added or edited is a change, a peer's
+        # private or pre-shared key is never part of the hash, and no peer at all reads empty
+        ok(keys.get("N wgs_peers") is not None and keys["N wgs_peers"]["v"] == ""
+           and all(("N " + k) in keys for k in ("wgs1_enable", "wgs1_lanaccess", "wgs1_psk", "wgs2_enable", "wgs2_lanaccess",
+                                               "wgs2_psk", "Tor_enable", "Tor_redir_list"))
+           and not any(k.startswith("N wgs1_c") or k.startswith("N wgs2_c") for k in keys),
+           "[%s] WireGuard server: switch / Access Intranet / PSK switch per unit and Tor watched; no peer = empty wgs_peers; "
+           "no per-slot rows" % tag)
+        def items(j): return {i["t"] + " " + i["k"]: i for i in (j or {}).get("items", [])}
+        setnv("wgs1_c3_enable", "1"); setnv("wgs1_c3_pub", "PUBKEYbase64="); setnv("wgs1_c3_aips", "10.6.0.3/32")
+        j, logs = run(shell)
+        it = items(j).get("N wgs_peers")
+        ok(it is not None and it["st"] == "changed" and re.fullmatch(r"[0-9a-f]{32}", it["v"] or "") is not None
+           and "PUBKEY" not in json.dumps(j), "[%s] a peer added is a change of wgs_peers, shown as a hash (got %s)" % (tag, it))
+        h1 = it["v"] if it else None
+        accept()
+        setnv("wgs1_c3_priv", "PRIVATEKEY="); setnv("wgs1_c3_psk", "PSKVALUE="); setnv("wgs2_c10_psk", "PSK2=")
+        j, logs = run(shell)
+        it = items(j).get("N wgs_peers")
+        ok(it is not None and it["st"] == "baseline" and it["v"] == h1 and j["unreviewed"] == 0
+           and "PRIVATEKEY" not in json.dumps(j) and "PSKVALUE" not in json.dumps(j),
+           "[%s] a peer's private / pre-shared key changing is not a change (never read into the hash)" % tag)
+        setnv("wgs1_c3_aips", "0.0.0.0/0"); setnv("wgs1_lanaccess", "1"); setnv("Tor_enable", "1")
+        j, logs = run(shell)
+        it = items(j)
+        ok(it.get("N wgs_peers", {}).get("st") == "changed" and it.get("N wgs1_lanaccess", {}).get("st") == "changed"
+           and it.get("N wgs1_lanaccess", {}).get("v") == "1" and it.get("N Tor_enable", {}).get("st") == "changed",
+           "[%s] a peer's allowed IPs widened, Access Intranet on and Tor on are each a change" % tag)
+        for k in ("wgs1_c3_enable", "wgs1_c3_pub", "wgs1_c3_aips", "wgs1_c3_priv", "wgs1_c3_psk", "wgs2_c10_psk",
+                  "wgs1_lanaccess", "Tor_enable"):
+            unsetnv(k)
+        j, logs = run(shell)
+        accept()
+        j, logs = run(shell)
+        ok(j["armed"] == 1 and j["unreviewed"] == 0, "[%s] WireGuard rows cleaned up: clean again" % tag)
+        if os.path.exists(logf): os.unlink(logf)
 
         # 2026-10-24 (owner): a setting this firmware watches that the accepted baseline predates (a baseline taken on an
         # older firmware) is adopted into it as it stands and logged once - never a change, so an upgrade does not alarm
@@ -671,7 +710,8 @@ for needle, what in (
     ("td.textContent=v;", "page: rows are rendered with textContent, never innerHTML"),
     ("items=items.filter(function(it){return it.st!=='baseline';});", "page: an armed card lists only the changes"),
     ("reaperConfirm(`<#RFW_353#>`", "page: Accept asks first"),
-    ("if(t==='status'){loadStatus();rvLoad();rvLoadRules();rvLoadLog();startAuto();}", "page: entering the Status tab loads the review, its watch rules and the acceptance log"),
+    # 2026-12-09 (REAPER-ALERTS): the card moved from the Status tab to the Alerts tab
+    ("if(t==='alerts'){alLoad();rvLoad();rvLoadRules();rvLoadLog();alStart();}else{alStop();}", "page: entering the Alerts tab loads the review, its watch rules and the acceptance log"),
     ('<span class="tg" id="rv_tg"', "page: the switch is on the card"),
 ):
     ok(needle in page, what)
@@ -679,13 +719,14 @@ ok("innerHTML" not in between(page, "function rvRender(j){", "\n}\n", "rvRender"
 
 dash = read("www/Main_ReaperDash.asp")
 ok("/reaper_watch.cgi?action=status&http_id='+encodeURIComponent(hid)" in dash and "(j&&j.ok&&j.armed)?(j.unreviewed||0):0" in dash
-   and "(j&&j.ok)?(j.notices_n||0):0" in dash and 'href="/reaper_shell.asp#Reaper_Firewall.asp?t=status"' in dash,
-   "dashboard: the amber bar reads the cached report with http_id, lights on drift (armed) or a login burst, and points at the Status tab")
+   and "(j&&j.ok)?(j.notices_n||0):0" in dash and 'href="/reaper_shell.asp#Reaper_Firewall.asp?t=alerts"' in dash
+   and "Reaper_Firewall.asp?t=status" not in dash,
+   "dashboard: the amber bar reads the cached report with http_id, lights on drift (armed) or a login burst, and points at the Alerts tab")
 ok("localStorage" not in between(dash, '<div class="rvb" id="rvb">', "})();</script>", "review bar"), "dashboard: the bar is never dismissed browser-side")
 # 2026-10-19: the Security Review posture row - four states from one painter, fed by the bar's poll
 pr = between(dash, "function paintReview(){", "\n}\n", "paintReview")
-ok('id="s_rv_tag"' in dash and 'data-go="Reaper_Firewall.asp?t=status"' in dash[dash.index('id="s_wdn_tag"'):dash.index('id="s_rv_tag"')],
-   "posture: the Security Review row sits after Warden and opens the Status tab")
+ok('id="s_rv_tag"' in dash and 'data-go="Reaper_Firewall.asp?t=alerts"' in dash[dash.index('id="s_wdn_tag"'):dash.index('id="s_rv_tag"')],
+   "posture: the Security Review row sits after Warden and opens the Alerts tab")
 ok("set(`<#btn_Disabled#>`,'warn'" in pr and "set(`<#RDSH_109#>`,'warn',`<#RDSH_113#>`+fsn)" in pr and "set(`<#RDSH_108#>`,'ok'" in pr and "set(`<#RDSH_105#>`,'danger'" in pr,
    "posture: Disabled and No baseline amber, Baseline green, Review red")
 # 2026-10-19: no report yet (a boot: the first check can take up to 10 minutes) - a baseline on
@@ -700,7 +741,7 @@ ok("innerHTML" not in pr and "'rwatch_review'" in dash and "review:'rwatch_revie
 ok("window.RVJ=j; if(typeof paintReview==='function')paintReview();" in dash and "paintReview();" in between(dash, "function paintPosture(){", "\n}\n", "paintPosture"),
    "posture: the row repaints from the bar's poll and on every posture refresh")
 diag = read("others/reaper_diag")
-ok('VER="REAPER-DIAG v1.3.62"' in diag and 'echo "  security review   : rwatch_review=' in diag and 'echo "  threat domains    : rwarden_dns=' in diag,
+ok(diag_ver.ver_line(diag) in diag and 'echo "  security review   : rwatch_review=' in diag and 'echo "  threat domains    : rwarden_dns=' in diag,
    "diag v1.3.45: the review and threat-domain state lines")
 ok("finding WARN \"security review: ${_rvu} unreviewed change(s)" in diag and "finding WARN \"security review: ${_rvn} failed-login burst(s)" in diag
    and "finding WARN \"threat domains are switched on but no list is loaded" in diag, "diag: findings for unreviewed changes, login bursts and an unloaded domain list")
@@ -734,7 +775,7 @@ ok("md5sum" not in seal_src and "_rv_seal_get() {" in seal_src and "_rv_seal_log
 ok('nvram set \\"$RV_SEAL=$_rsf $(date +%s) rwatch\\" && nvram commit' in seal_src, "rwatch.c: the watchdog's own re-seal is committed and names rwatch")
 runsrc = rw[rw.index('"_rv_run() {\\n"'):rw.index('"[ \\"$1\\" = review ] && { _rv_run; exit 0; }\\n"')]
 ok(runsrc.count("_rv_seal_put") == 1 and inorder(runsrc, "_rv_seal_get", "_rv_diff", "_rv_seal_put", "_rv_json")
-   and '[ \\"$_rw\\" = 1 ] && _rv_seal_put' in runsrc and runsrc.count("_rw=1") == 3,
+   and '[ \\"$_rw\\" = 1 ] && _rv_seal_put' in runsrc and runsrc.count("_rw=1") == 5,   # 2026-12-06: + the seed adoption (REAPER-REVIEW-SEEDS); 2026-12-13: + the firmware's own SSH key replacement (REAPER-SSH-REKEY-ADOPT)
    "rwatch.c: the state is read before the diff; adopt, retire and the list-file adoption (2026-11-23) mark the rewrite and ONE re-seal follows them, before the report")
 ok("http_passwd" not in rw[rw.index("\"RV_NV_S='"):rw.index("\"RV_RULES=")] and "RV_NV_P" not in rw and "_rv_pfp" not in rw
    and "reaper_pwfp" not in rw,

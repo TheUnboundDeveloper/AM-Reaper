@@ -12,6 +12,7 @@ over fixtures that make every finding fire. It also checks what must never be pr
 device addresses, the DNS name in the option 162 file and the chosen devices' MACs.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("REAPER_ROUTER_SRC", "")
 P = os.path.join(SRC, "others", "reaper_diag") if SRC else ""
@@ -24,7 +25,7 @@ def check(name, cond, detail=""):
     print(("ok   " if cond else "FAIL ") + name)
     if not cond: fails.append(name + (" - " + str(detail)[:600] if detail else ""))
 
-check("diag: v1.3.62 in the script and on the page", 'VER="REAPER-DIAG v1.3.62"' in d and "REAPER-DIAG v1.3.62</span>" in asp)
+check("diag: v1.3.62 in the script and on the page", diag_ver.ver_line(d) in d and diag_ver.page_span(d) in asp)
 for m in ("REAPER-DIAG-V1362", "REAPER-DIAG-3C-BEGIN", "REAPER-DIAG-3C-END", "REAPER-DIAG-4D-BEGIN", "REAPER-DIAG-4D-END",
           "REAPER-DIAG-6PD", "REAPER-DIAG-11-SAVED", "REAPER-DIAG-12C-SNMP", "REAPER-DIAG-14C-AIMESH",
           "REAPER-DIAG-14H-BEGIN", "REAPER-DIAG-14H-END"):
@@ -128,7 +129,10 @@ def make_root(w):
     put("misc/dnsmasq-52.leases", "duid 00:01:00:01:00:00:5e:00:53:99\n100 00:00:5e:00:53:31 192.0.2.31 a *\n100 00:00:5e:00:53:32 192.0.2.32 b *\n", T)
     put("misc/reaper_hostnames", "00:00:5e:00:53:21\tphone\n00:00:5e:00:53:22\tlaptop\n00:00:5e:00:53:23\ttv\n", T)
     # guest isolation runtime
-    put("rguest/apply.sh", "iptables -t nat -A REAPER_GUN -i br53 -p udp --dport 53 -j DNAT --to 192.0.2.1\n", T)
+    # 2026-12-06 (REAPER-DIAG-GUF-TEARDOWN): the WARN needs a script that ADDS rules to REAPER_GUF - with no network
+    # to isolate the generator writes apply.sh as the script that removes the chains, and an empty chain is right
+    put("rguest/apply.sh", "R iptables -A REAPER_GUF -i br52 -j DROP\n"
+        "iptables -t nat -A REAPER_GUN -i br53 -p udp --dport 53 -j DNAT --to 192.0.2.1\n", T)
     put("rguest/devskip", "00:00:5e:00:53:02 (no reservation)\n", T)
     for port, iso in (("eth1", "1"), ("eth2", "0"), ("wl0", "1")):
         os.makedirs(os.path.join(w, "sys", "br0", "brif", port), exist_ok=True)

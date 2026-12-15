@@ -51,9 +51,9 @@ check("web.c: do_jffs_file / do_jffsupload_cgi / do_jffsupload_post and JFFS_BAC
 check("web.c: the removals are marked (REAPER-UNUSED-V384; the later batch tags REAPER-UNUSED-V384B / V384C are not counted)",
       len(re.findall(r"REAPER-UNUSED-V384(?![A-Z])", web)) == 3)
 check("httpd.c: the static-file exemption for backup_jffs*.tar is gone",
-      'fnmatch("backup_jffs*.tar"' not in hc and ("!(strstr(file_path,\"uploadIconFile.tar\"))" in hc
-      or "!(strstr(file,\"uploadIconFile.tar\"))" in hc))  # the 3006.102.8 line names it file; the
-      # networkmap.tar exemption beside it went with its row (REAPER-UNUSED-V384B, test_unused_handlers_v384b.py)
+      'fnmatch("backup_jffs*.tar"' not in hc and "!(strstr(file_path,\".rbk\"))" in hc)
+      # the networkmap.tar exemption beside it went with its row (REAPER-UNUSED-V384B, test_unused_handlers_v384b.py),
+      # and the uploadIconFile.tar one on 2026-12-11 (REAPER-STOCKDOORS2); the full-backup download's stays
 check("the set_fw_path handler stays declared for the closed object (row only)", "do_set_fw_path_cgi" in rd("httpd/httpd.h"))
 
 # ---------------------------------------------------------------- shipped www: nothing calls the removed names

@@ -19,11 +19,16 @@ This needs only overlays/, so it runs in seconds with no base clone and no patch
 replay. It complements, and does not replace, the `git apply` the build already
 does with the real tree.
 
-Usage:  check_overlays.py <overlays-dir> [MODEL ...]      (default: all four)
+Usage:  check_overlays.py <overlays-dir> [MODEL ...]           (default: every model)
+        check_overlays.py --repin <overlays-dir> [MODEL ...]   re-pin identity content, print what changed
 """
 import os
 import re
 import sys
+# REAPER-PATCHGIT (review 2026-12-10 F-1): the one reader of patch files all three gates share. It must sit one
+# folder up (build-scripts/reaper_patchpaths.py); without it the gate stops - a gate that cannot check is not a pass.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import reaper_patchpaths as rpp
 
 # Canon's own banner. A sibling overlay always removes this pair and adds its own.
 CANON_BANNER = "RT-96U"
@@ -96,73 +101,130 @@ IDENTITY_BLOB_RE = [
 BANNER_RE = re.compile(r"[A-Za-z0-9_-]*_REAPER_Header(_anim)?\.(png|webp)")
 
 
-# REAPER-PATCHPATH-BEGIN (review 2026-11-30 F-1). The same text stands in reaper_piicheck.py, reaper_hiddencheck.py
-# and ci/check_overlays.py (each gate must work when it is copied alone); tests/test_patch_path_gates.py compares them.
-def patch_path_problems(data):
-    """git applies a hunk to the file its '--- a/' / '+++ b/' lines name; the 'diff --git' line is only a label.
-    A gate that judges a hunk by the label can be shown one file while git changes another. Returns
-    [(line number, what is wrong)] for a patch (bytes): a '---' / '+++' line that names another file than its
-    'diff --git' line, a file header or a binary block outside a 'diff --git' block, a hunk that ends early."""
-    import re as _re
-    hdr = _re.compile(rb'^diff --git "?a/(.*?)"? "?b/(.*?)"?$')
-    hunk = _re.compile(rb'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
+# ---- (6) identity pins (review 2026-11-30 F-2, built 2026-12-08) ---------------------------------------------
+# Rules (2)-(5) are strict for shared text, but an identity file - a closed object, a bootloader file, target.mak's
+# build flags - passed with ANY content: a regenerated overlay could swap pktrunner.o for another build, revert a
+# bootloader change or drop a flag (the GT-BE98 Pro branch still says FW_CHK_BOARDID=n; an overlay regenerated from it
+# would undo the 2026-12-07 upload check) and this gate said "identity only". Now each such file's content is pinned
+# in overlays/identity-pins.txt, one line per model and path: a binary file by git's own blob ids from its `index`
+# line, a text file by the sha256 of its changed lines, a mode change by its modes. A changed, new or vanished pinned
+# file fails the gate; a real change is made with --repin, which prints every difference for review, and the pins are
+# committed with the overlay. The pins live in the same repository, so they make a change visible and deliberate - they
+# do not stop someone who edits both (the review's own caveat). Banner images are not pinned (rules 3 and 5 own them).
+PINS_FILE = "identity-pins.txt"
 
-    def norm(p):
-        p = p.split(b'\t')[0].strip()
-        if p.startswith(b'"') and p.endswith(b'"') and len(p) > 1:
-            p = p[1:-1]
-        return p[2:] if p[:2] in (b'a/', b'b/') else p
 
-    out = []
-    a = b = None
-    state = 'msg'
-    old = new = 0
-    for i, raw in enumerate(data.split(b'\n'), 1):
-        if raw.endswith(b'\r'):
-            raw = raw[:-1]
-        if state == 'hunk' and (old > 0 or new > 0):
-            c = raw[:1]
-            if c == b' ' or raw == b'':
-                old -= 1
-                new -= 1
-            elif c == b'-':
-                old -= 1
-            elif c == b'+':
-                new -= 1
-            elif c != b'\\':
-                out.append((i, 'a hunk ends before its line count is reached'))
-                old = new = 0
-            continue
-        m = hdr.match(raw)
+def is_banner_image(path):
+    return path.startswith("release/src/router/www/images/") and bool(BANNER_RE.search(path))
+
+
+def pinnable(model, path):
+    """an overlay file this gate accepts on identity grounds, whose content is therefore pinned"""
+    if is_banner_image(path):
+        return False
+    return is_identity_blob(path) or path in IDENTITY_TEXT or path in IDENTITY_TEXT_MODELS
+
+
+def signatures(patch_path):
+    """{path: signature} for every file of a patch. Binary: 'blob OLD..NEW' (git's own blob ids); text: 'lines
+    sha256:<hex>' of the changed lines in order; plus 'mode A->B', 'new file M', 'deleted file M'. A path in two
+    blocks (a symlink <-> file type change) joins both with ' + '."""
+    import hashlib
+    hdr = re.compile(r"^diff --git a/(.*) b/(.*)$")
+    recs, cur = [], None
+    for line in open(patch_path, encoding="utf-8", errors="replace"):
+        line = line.rstrip("\n")
+        m = hdr.match(line)
         if m:
-            a, b = m.group(1), m.group(2)
-            state = 'head'
+            cur = {"path": m.group(2) if m.group(1) == m.group(2) else m.group(2), "idx": "", "modes": [],
+                   "binary": False, "lines": [], "hunk": False}
+            recs.append(cur)
             continue
-        if state == 'msg':
+        if cur is None:
             continue
-        hm = hunk.match(raw)
-        if hm:
-            old = 1 if hm.group(1) is None else int(hm.group(1))
-            new = 1 if hm.group(2) is None else int(hm.group(2))
-            state = 'hunk'
-            continue
-        if raw.startswith(b'--- ') or raw.startswith(b'+++ '):
-            if state != 'head':
-                out.append((i, "a file header line outside a 'diff --git' block (%s)"
-                            % raw[:60].decode('utf-8', 'replace')))
+        if not cur["hunk"] and not cur["binary"]:
+            if line.startswith("index "):
+                cur["idx"] = line.split()[1]
                 continue
-            p = raw[4:]
-            want = a if raw.startswith(b'--- ') else b
-            if p.split(b'\t')[0].strip() != b'/dev/null' and norm(p) != want:
-                out.append((i, "the 'diff --git' line names %s, this line names %s: git changes the second"
-                            % (want.decode('utf-8', 'replace'), norm(p).decode('utf-8', 'replace'))))
+            for k in ("old mode ", "new mode ", "new file mode ", "deleted file mode "):
+                if line.startswith(k):
+                    cur["modes"].append(k.strip() + " " + line[len(k):].strip())
+            if line.startswith("GIT binary patch"):
+                cur["binary"] = True
+                continue
+            if line.startswith("@@"):
+                cur["hunk"] = True
+                continue
             continue
-        if raw.startswith(b'GIT binary patch'):
-            if state != 'head':
-                out.append((i, "'GIT binary patch' outside a file header"))
-            state = 'binary'
+        if cur["hunk"] and line[:1] in ("+", "-") and not line.startswith(("+++ ", "--- ")):
+            cur["lines"].append(line)
+    out = {}
+    for r in recs:
+        parts = []
+        if r["binary"]:
+            parts.append("blob " + r["idx"])
+        elif r["lines"]:
+            parts.append("lines sha256:" + hashlib.sha256("\n".join(r["lines"]).encode("utf-8")).hexdigest()[:32])
+        parts.extend(r["modes"])
+        sig = "; ".join(parts) or "empty"
+        out[r["path"]] = (out[r["path"]] + " + " + sig) if r["path"] in out else sig
     return out
-# REAPER-PATCHPATH-END
+
+
+def load_pins(overlays_dir):
+    """{(model, path): signature}, or None when the pin file is missing"""
+    p = os.path.join(overlays_dir, PINS_FILE)
+    if not os.path.exists(p):
+        return None
+    pins = {}
+    for line in open(p, encoding="utf-8"):
+        line = line.rstrip("\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        f = line.split("\t")
+        if len(f) == 3:
+            pins[(f[0], f[1])] = f[2]
+    return pins
+
+
+def write_pins(overlays_dir, pins):
+    p = os.path.join(overlays_dir, PINS_FILE)
+    head = ("# Identity pins for check_overlays.py rule (6) (review 2026-11-30 F-2). One line per model and overlay file the\n"
+            "# gate accepts on identity grounds: <MODEL> TAB <path> TAB <signature>. Do not edit by hand: run\n"
+            "#   python3 build-scripts/ci/check_overlays.py --repin overlays [MODEL ...]\n"
+            "# after regenerating an overlay, read every change it prints, and commit this file with the overlay.\n")
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(head)
+        for (m, path) in sorted(pins):
+            f.write("%s\t%s\t%s\n" % (m, path, pins[(m, path)]))
+
+
+def repin(overlays_dir, models):
+    old = load_pins(overlays_dir) or {}
+    new = {k: v for k, v in old.items() if k[0] not in models}
+    for model in models:
+        pp = os.path.join(overlays_dir, "%s.patch" % model)
+        if not os.path.exists(pp):
+            print("::error::missing overlay %s" % pp)
+            return 1
+        for path, sig in signatures(pp).items():
+            if pinnable(model, path):
+                new[(model, path)] = sig
+    changes = 0
+    for k in sorted(set(old) | set(new)):
+        if k[0] not in models or old.get(k) == new.get(k):
+            continue
+        changes += 1
+        if k not in old:
+            print("  NEW      %s %s\n           %s" % (k[0], k[1], new[k]))
+        elif k not in new:
+            print("  REMOVED  %s %s\n           was %s" % (k[0], k[1], old[k]))
+        else:
+            print("  CHANGED  %s %s\n           was %s\n           now %s" % (k[0], k[1], old[k], new[k]))
+    write_pins(overlays_dir, new)
+    print("\nidentity pins: %d change(s) for %s - review each one above, then commit %s with the overlay(s)"
+          % (changes, ", ".join(models), PINS_FILE))
+    return 0
 
 
 def is_identity_blob(path):
@@ -171,7 +233,7 @@ def is_identity_blob(path):
 
 def parse(patch_path):
     """-> {path: {"binary": bool, "changed": [lines]}}"""
-    files, cur = {}, None
+    files, cur, old_name = {}, None, None
     hdr = re.compile(r"^diff --git a/(.*) b/(.*)$")
     for line in open(patch_path, encoding="utf-8", errors="replace"):
         line = line.rstrip("\n")
@@ -181,8 +243,19 @@ def parse(patch_path):
             # A path may appear twice (the symlink->file type change above);
             # merge rather than overwrite so nothing is silently dropped.
             cur = files.setdefault(a if a == b else b, {"binary": False, "changed": []})
+            # REAPER-OVL-RENAME (2026-12-14): a rename or a copy names two paths, and git changes both. The file
+            # is judged under its NEW name like any other; the old name is listed too (git's own file list holds
+            # it - with only the new name here, the gate reported "the files ... differ" for every rename), and a
+            # rename marks it as taken away, so the rules below judge that as well: taking a shared file away is
+            # not identity, and a pinned identity file that was renamed away is reported by its pin.
+            old_name = a if a != b else None
+            if old_name:
+                files.setdefault(old_name, {"binary": False, "changed": []})
             continue
         if cur is None:
+            continue
+        if old_name and line == "rename from " + old_name:
+            files[old_name]["changed"].append("-(the whole file: renamed to another name)")
             continue
         if line.startswith("GIT binary patch"):
             cur["binary"] = True
@@ -193,15 +266,23 @@ def parse(patch_path):
     return files
 
 
-def check(model, patch_path):
+def check(model, patch_path, pins="load"):
     problems = []
     files = parse(patch_path)
+    if pins == "load":
+        pins = load_pins(os.path.dirname(os.path.abspath(patch_path)))
     if not files:
         return ["overlay parsed to zero files - wrong format or empty"]
-    # REAPER-PATCHPATH: every file name judged below comes from a 'diff --git' line; refuse a patch whose
-    # '---' / '+++' lines (the names git applies) say something else
-    for ln, why in patch_path_problems(open(patch_path, "rb").read()):
+    # REAPER-PATCHGIT: every file name judged below comes from a 'diff --git' line; the one shared reader refuses a
+    # patch whose '---' / '+++' lines (the names git applies) say something else, and the files judged below must be
+    # exactly the files git changes when it applies the overlay (REAPER-ONEREADER: the copy of the older check
+    # that stood in this file is gone)
+    git_files, git_problems = rpp.verify(open(patch_path, "rb").read(), "apply")
+    for ln, why in git_problems:
         problems.append("line %d: %s" % (ln, why))
+    if not git_problems and set(git_files) != set(files):
+        problems.append("the files this gate read and the files git changes differ: %s"
+                        % ", ".join(sorted(set(git_files) ^ set(files))[:6]))
 
     mine = MODEL_BANNER[model]
     for path, info in sorted(files.items()):
@@ -252,6 +333,27 @@ def check(model, patch_path):
             "sibling branch have drifted and the rung needs porting." % path
         )
 
+    # (6) identity pins: every file accepted above on identity grounds carries exactly the pinned content
+    sigs = signatures(patch_path)
+    want = [p for p in files if pinnable(model, p)]
+    if want and pins is None:
+        problems.append("%s is missing next to the overlay - %d identity file(s) of %s are unpinned (run --repin "
+                        "and commit the file)" % (PINS_FILE, len(want), model))
+    elif pins is not None:
+        for path in sorted(want):
+            have, pin = sigs.get(path, "?"), pins.get((model, path))
+            if pin is None:
+                problems.append("%s: identity file not pinned - its content was never reviewed (%s). If it belongs "
+                                "here: --repin %s, then commit %s" % (path, have, model, PINS_FILE))
+            elif pin != have:
+                problems.append("%s: identity content CHANGED from its pin - was %s, now %s. A closed object, "
+                                "bootloader file or build flag is not what was reviewed (a stale regeneration?). If the "
+                                "change is intended: --repin %s and commit %s with the overlay" % (path, pin, have, model, PINS_FILE))
+        for (m, path) in sorted(pins):
+            if m == model and path not in files:
+                problems.append("%s: pinned identity file is no longer in the %s overlay - a model difference "
+                                "vanished (canon content will ship). If intended: --repin %s" % (path, model, model))
+
     # (5) the canon banner pair must be removed, or the image ships two banners
     # and reaper_verify's identity check fails late instead of here.
     imgs = [p for p in files if "_REAPER_Header" in p]
@@ -263,6 +365,10 @@ def check(model, patch_path):
 
 
 def main():
+    args = sys.argv[1:]
+    if args and args[0] == "--repin":
+        d = args[1] if len(args) > 1 else "overlays"
+        return repin(d, args[2:] or sorted(MODEL_BANNER))
     d = sys.argv[1] if len(sys.argv) > 1 else "overlays"
     models = sys.argv[2:] or sorted(MODEL_BANNER)
     rc = 0

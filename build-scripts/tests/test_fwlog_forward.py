@@ -17,6 +17,7 @@ pins httpd and the language packs.
 
 Exit 0 pass, 1 fail, 77 skipped (no router source tree: release/src/router as argv[1] or REAPER_ROUTER_SRC)."""
 import glob, json, os, re, shutil, socket, subprocess, sys, tempfile
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -182,8 +183,10 @@ else:
 # ------------------------------------------------------------------ the diag
 DG = os.path.join(SRC, "others", "reaper_diag")
 dg = rd(DG)
+# 2026-12-08 (tooling item 14): "v1.3.57 or later" as a number, from the script's own VER line, not a pattern
+_dv = tuple(int(x) for x in (diag_ver.version(dg) or "none v0.0.0").split(" v")[1].split("."))
 check("diag: v1.3.57 or later in the script and on its page (the collector lines came with v1.3.57)",
-      re.search(r'VER="REAPER-DIAG v1\.3\.(5[7-9]|[6-9][0-9])"', dg) is not None and re.search(r"REAPER-DIAG v1[.]3[.](5[7-9]|[6-9][0-9])<", rd(os.path.join(SRC, "www", "Reaper_Diag.asp"))) is not None)
+      _dv >= (1, 3, 57) and diag_ver.page_span(dg) in rd(os.path.join(SRC, "www", "Reaper_Diag.asp")))
 snip = cut(dg, "# v1.3.57: the firewall log collector (rflogd)", '\nsec "14b.')
 check("diag: the collector lines sit in section 14, before 14b", bool(snip) and dg.find('sec "14. FIREWALL') < dg.find(snip[:40]) < dg.find('sec "14b.'))
 check("diag: the server's address is never printed (only whether it is set)", snip.count("log_ipaddr") == 1 and '[ -n "$(nvram get log_ipaddr' in snip)

@@ -75,17 +75,33 @@ co = importlib.util.module_from_spec(spec); spec.loader.exec_module(co)
 I = "release/src/router/www/images/"
 
 
+def gitbin(data):
+    """the 'GIT binary patch' block git itself writes for these bytes (2026-12-11: the overlay gate now hands every
+    overlay to git's own reader as well, so a made-up overlay has to be one git can read)"""
+    import base64, zlib
+    z = zlib.compress(data)
+    out = ["GIT binary patch", "literal %d" % len(data)]
+    for i in range(0, len(z), 52):
+        c = z[i:i + 52]; n = len(c)
+        out.append((chr(ord("A") + n - 1) if n <= 26 else chr(ord("a") + n - 27)) + base64.b85encode(c + b"\0" * ((4 - n % 4) % 4)).decode())
+    return out + [""]
+
+
 def overlay(stem, ext="webp", canon_ext="webp", page_stem=None, extra=None):
     page_stem = page_stem or stem
     t = []
     for n in ("RT-96U_REAPER_Header", "RT-96U_REAPER_Header_anim"):
-        t += ["diff --git a/%s%s.%s b/%s%s.%s" % (I, n, canon_ext, I, n, canon_ext), "deleted file mode 100644", "GIT binary patch", "literal 0", ""]
+        t += ["diff --git a/%s%s.%s b/%s%s.%s" % (I, n, canon_ext, I, n, canon_ext), "deleted file mode 100644",
+              "index 1111111111111111111111111111111111111111..0000000000000000000000000000000000000000"] + gitbin(b"")
     for n in (stem + "_REAPER_Header", stem + "_REAPER_Header_anim"):
-        t += ["diff --git a/%s%s.%s b/%s%s.%s" % (I, n, ext, I, n, ext), "new file mode 100644", "GIT binary patch", "literal 5", ""]
+        t += ["diff --git a/%s%s.%s b/%s%s.%s" % (I, n, ext, I, n, ext), "new file mode 100644",
+              "index 0000000000000000000000000000000000000000..2222222222222222222222222222222222222222"] + gitbin(b"image")
     for pg in sorted(co.BANNER_REF_FILES):
-        t += ["diff --git a/%s b/%s" % (pg, pg), "--- a/" + pg, "+++ b/" + pg,
+        more = bool(extra and pg.endswith("reaper_shell.asp"))
+        t += ["diff --git a/%s b/%s" % (pg, pg), "index 1111111..2222222 100644", "--- a/" + pg, "+++ b/" + pg,
+              "@@ -1,%d +1,%d @@" % ((2, 2) if more else (1, 1)),
               '-<img src="images/RT-96U_REAPER_Header_anim.%s">' % canon_ext, '+<img src="images/%s_REAPER_Header_anim.%s">' % (page_stem, ext)]
-        if extra and pg.endswith("reaper_shell.asp"):
+        if more:
             t += ["-<p>one</p>", "+<p>two</p>"]
     return "\n".join(t) + "\n"
 

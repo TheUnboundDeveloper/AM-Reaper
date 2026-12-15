@@ -106,6 +106,8 @@ case "$url" in
   *mylist.example*) f=mylist.txt ;;
   *keyed.example*) f=keyed.txt ;;
   *api.example*) f=${API_FILE:-api.json} ;;
+  *allowoff.example*) f=allowoff.txt ;;
+  *allowlist.example*) f=${ALW_FILE:-allow.txt} ;;
   *) exit 6 ;;
 esac
 cp "$FIX/$f" "$out"
@@ -254,6 +256,40 @@ for tag, shell in shells:
         check("[%s] no sources file: the built-in lists as before, no source rows" % tag,
               p.returncode == 0 and not any(k.startswith("custom") for k in fm) and "urlhaus uh1.example" in kl5, sorted(fm))
 
+        # REAPER-SRC-LISTTYPE (owner 2026-12-09): a source saved as "allow <slot> ..." is an Allow list - downloaded
+        # like the others, its names (and their subdomains) never blocked, no part of the block list
+        open(os.path.join(fix, "mylist.txt"), "w").write("blk1.example\nsub.alw1.example\nkeep.example\n")
+        open(os.path.join(fix, "allow.txt"), "w").write("# allowed\n0.0.0.0 blk1.example\n||alw1.example^\nransom1.example\n")
+        open(os.path.join(fix, "allowoff.txt"), "w").write("keep.example\n")
+        open(os.path.join(fix, "errpage.txt"), "w").write("<html><body>503</body></html>\n")
+        ALW = ("custom 1 https://mylist.example/hosts.txt name=Blk\nallow 2 https://allowlist.example/a.txt name=Alw\n"
+               "allow 3 https://allowoff.example/a.txt\noff 3\nallow 1 https://allowlist.example/dup.txt\n")
+        open(srcp, "w").write(ALW)
+        p, kla, fm, log = run()
+        cargs = rf(os.path.join(work, "wgcurl.log"))
+        names_a = [l.split()[1] for l in kla]
+        check("[%s] Allow source: its names leave the block list, a listed subdomain of one too; the rest of the block list stays" % tag,
+              p.returncode == 0 and "custom1 keep.example" in kla and "blk1.example" not in names_a and "sub.alw1.example" not in names_a
+              and "ransom1.example" not in names_a, (kla, p.stderr[-300:]))
+        check("[%s] Allow source: no name is listed under its id, its state row is ok with the names it downloaded" % tag,
+              not any("custom2" in l.split()[0].split(",") for l in kla) and fm.get("custom2", [])[6:7] == ["ok"]
+              and fm.get("custom2", [])[2:4] == ["3", "0"] and "Allow sources: custom2 3" in log, (fm.get("custom2"), log[-300:]))
+        check("[%s] Allow source: an unticked one is neither fetched nor applied; a second line for a slot in use is ignored" % tag,
+              "allowoff.example" not in cargs and "dup.txt" not in cargs and fm.get("custom3", [])[6:7] == ["off"] and "custom1 keep.example" in kla, cargs)
+        p, klb, fm, log = run({"ALW_FILE": "errpage.txt"})
+        check("[%s] Allow source: an error page keeps the previous download - the names stay allowed" % tag,
+              fm.get("custom2", [])[6:7] == ["failed"] and "blk1.example" not in [l.split()[1] for l in klb] and "custom1 keep.example" in klb,
+              (fm.get("custom2"), klb))
+        open(srcp, "w").write(ALW.replace("off 3\n", ""))
+        p, klc, fm, log = run()
+        check("[%s] Allow source: ticked, the second one applies too" % tag,
+              "keep.example" not in [l.split()[1] for l in klc] and fm.get("custom3", [])[6:7] == ["ok"] and "allowoff.example" in rf(os.path.join(work, "wgcurl.log")), klc)
+        open(srcp, "w").write(ALW.replace("allow 2 ", "custom 2 ").replace("allow 3 ", "custom 3 "))
+        p, kld, fm, log = run()
+        check("[%s] the same sources saved as Deny block their names (listed under their ids)" % tag,
+              any(l.split()[1] == "alw1.example" and "custom2" in l.split()[0].split(",") for l in kld)
+              and any(l.split()[1] == "blk1.example" for l in kld) and "Allow sources" not in log, kld)
+
         # the fetch action itself
         r = subprocess.run(shell + [WGSH, "fetch", os.path.join(work, "o"), "https://api.example/v1/", "", keyp, "nope"], capture_output=True, text=True, env=env)
         r2 = subprocess.run(shell + [WGSH, "fetch", os.path.join(work, "o"), "https://api.example/v1/"], capture_output=True, text=True, env=env)
@@ -306,12 +342,17 @@ int main(int argc, char **argv) { char b[4096]; int i;
                     "custom 1 https://lists.example/hosts.txt", "custom 8 https://lists.example/l name=My%20list fmt=list",
                     "custom 2 https://threatfox-api.abuse.ch/api/v1/ name=abuse.ch%20ThreatFox fmt=json:ioc method=post body=%7B%22query%22%3A%22get_iocs%22%2C%22days%22%3A7%7D hdr=Auth-Key",
                     "custom 7 https://threatfox-api.abuse.ch/v2/files/exports/$APIkey/hostfile.txt",
-                    "custom 6 https://api.qfeeds.com/api?feed_type=malware_domains&api_token=$APIkey name=QFeeds"]
+                    "custom 6 https://api.qfeeds.com/api?feed_type=malware_domains&api_token=$APIkey name=QFeeds",
+                    # REAPER-SRC-LISTTYPE (2026-12-09): the same source saved as an Allow list
+                    "allow 1 https://lists.example/allow.txt", "allow 8 https://lists.example/l name=My%20allow fmt=json:host method=post body=%7B%7D hdr=Auth-Key",
+                    "allow 7 https://lists.example/x/$APIkey/allow.txt"]
             bad = ["hidden urlhaus", "hidden hagezi_light", "hidden", "off 9", "off 0", "off 3x", "off 03", "custom 9 https://a.example/l",
                    "custom 01 https://a.example/l", "custom 1 http://a.example/l", "custom 1 https://a.example/l junk",
                    "custom 1 https://a.example/l name=%3Cb%3E", "custom 1 https://a.example/l name=A name=B", "custom 1 https://a.ex\"ample/l",
                    "custom1 https://a.example/l", "basics", "urlhaus",
-                   "custom 7 https://$APIkey.example/l", "custom 7 https://a.example/$HOME", "custom 7 https://a.example/$APIke"]
+                   "custom 7 https://$APIkey.example/l", "custom 7 https://a.example/$HOME", "custom 7 https://a.example/$APIke",
+                   "allow 9 https://a.example/l", "allow 0 https://a.example/l", "allow 1 http://a.example/l", "allow1 https://a.example/l",
+                   "allow 1 https://a.example/l type=allow", "allow 1", "allow", "deny 1 https://a.example/l"]
             r = subprocess.run([exe, "src"] + good, capture_output=True, text=True)
             check("httpd: every good sources line passes", r.stdout.strip() == "1" * len(good), list(zip(good, r.stdout.strip())))
             r = subprocess.run([exe, "src"] + bad, capture_output=True, text=True)
@@ -327,6 +368,10 @@ int main(int argc, char **argv) { char b[4096]; int i;
             check("httpd: '<slot> -' clears one key", r.stdout.strip() == "0" and open(kf).read() == "3 NEWKEY\n", open(kf).read())
             r = subprocess.run([exe, "save", kf, lf, "3 bad key"], capture_output=True, text=True)
             check("httpd: a bad update writes nothing", r.stdout.strip() == "-1" and open(kf).read() == "3 NEWKEY\n", (r.stdout, open(kf).read()))
+            # REAPER-SRC-LISTTYPE (2026-12-09): an Allow source's slot counts - its key is kept at Save
+            open(lf, "w").write("hidden basics\nallow 3 https://b.example/l hdr=Auth-Key\n")
+            r = subprocess.run([exe, "save", kf, lf], capture_output=True, text=True)
+            check("httpd: the key of a source saved as an Allow list is kept", r.stdout.strip() == "0" and open(kf).read() == "3 NEWKEY\n", (r.stdout, open(kf).read() if os.path.exists(kf) else ""))
             open(lf, "w").write("hidden crypto\n")
             r = subprocess.run([exe, "save", kf, lf], capture_output=True, text=True)
             check("httpd: no sources left - the key file is removed", r.stdout.strip() == "0" and not os.path.exists(kf), r.stdout)

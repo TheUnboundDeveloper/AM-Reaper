@@ -1,0 +1,1327 @@
+From b65e21bb024c837c5082e75e064af5b7602874e9 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Mon, 14 Dec 2026 16:23:49 -0500
+Subject: [PATCH] firewall: every layer goes in front of the stock rules in one
+ step; layers rebuilt in place
+
+The front chains that hold Warden, guest isolation, Gatekeeper and the rules engine are loaded
+in one commit per address family, so no layer is missing while another is re-applied. Warden,
+the rules engine and the guest networks' redirects are rebuilt without taking their chains away
+first, and Warden is applied under the firewall's lock. A guest's connection to the router is
+judged on every packet. Gatekeeper's DNS and waiting-room redirects come back right after the
+nat table is replaced; its admin-page rule is in each chain once. The AiMesh exemption of the
+main-network layers holds on the main LAN only.
+
+Also in these files: a country's widest address ranges are used again in country lists, and a
+list wider than any country is not loaded; a per-source rate limit is held to what the firewall
+accepts; Apply refuses when the confirm deadline cannot be written; an own source that changes
+type or address uses no earlier download; the rule walker checks IPv6 on the first WAN and
+picks a test address no block list holds.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/encdns.c                |  10 +-
+ release/src/router/rc/gatekeeper.c            |  63 +++++-
+ release/src/router/rc/reaper_cc.h             |   8 +-
+ release/src/router/rc/reaper_fw.c             | 205 +++++++++++++-----
+ release/src/router/rc/reaper_guest.c          |  74 ++++++-
+ release/src/router/rc/reaper_hook.c           |  86 +++++++-
+ release/src/router/rc/reaper_hook.h           |   1 +
+ release/src/router/rc/rwarden.c               | 189 ++++++++++++----
+ .../src/router/reaper_fwsim/reaper_fwsim.c    |  64 +++++-
+ .../src/router/reaper_fwsim/witness.static    |   4 +-
+ 10 files changed, 566 insertions(+), 138 deletions(-)
+
+diff --git a/release/src/router/rc/encdns.c b/release/src/router/rc/encdns.c
+index fea949b8d95..ab4acd915dd 100644
+--- a/release/src/router/rc/encdns.c
++++ b/release/src/router/rc/encdns.c
+@@ -986,7 +986,15 @@ void edns_block_rules(FILE *fp, int v6)
+ #endif
+ 	/* 2026-11-02: an AiMesh node's own traffic is never refused (the shared exemption, as Gatekeeper,
+ 	 * the rules engine and Policy Routing) */
+-	fprintf(fp, "-A REAPER_EDNS -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n");
++	/* REAPER-NODE-MAINLAN (review 2026-12-10 C-2): on the main bridge only - the chain is hooked on every bridge
++	 * (-i br+), and the set holds MACs alone */
++	{
++		const char *lif = nvram_safe_get("lan_ifname");
++
++		if (!*lif || strlen(lif) >= 16 || lif[strspn(lif, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")])
++			lif = "br0";
++		fprintf(fp, "-A REAPER_EDNS -i %s -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n", lif);
++	}
+ 	/* 2026-11-10: each switch refuses its own half */
+ 	if (dot) {
+ 		fprintf(fp, "-A REAPER_EDNS -p tcp --dport 853 -j REJECT --reject-with tcp-reset\n");
+diff --git a/release/src/router/rc/gatekeeper.c b/release/src/router/rc/gatekeeper.c
+index e6904c164ed..93130db69a5 100644
+--- a/release/src/router/rc/gatekeeper.c
++++ b/release/src/router/rc/gatekeeper.c
+@@ -379,14 +379,18 @@ static void gk_emit_relist(FILE *f)
+ 		 * incident this function exists to prevent. Owner decision (2026-08-26):
+ 		 * keep the cap, log the truncation. */
+ 		logmessage("gatekeeper", "cfg_relist exemption table full at %d - %d AiMesh MAC(s) NOT exempted (a large tri-band mesh can exceed this)", REAPER_AIMESH_MAX, dropped);
++	/* REAPER-NODE-MAINLAN (review 2026-12-10 C-2): the exemption holds on the MAIN bridge ($LANIF) only. A node
++	 * manages itself over the main network; the same MAC on a guest, IoT or other network's bridge is a device
++	 * like any other there (the argument REAPER-GUEST-NONODE made for the guest chains). These chains are hooked
++	 * on every bridge of $GKIFS, so the rules name the bridge themselves. */
+ 	for (i = 0; i < nseen; i++)
+ 		fprintf(f,
+ 			"for T in iptables ip6tables; do\n"
+-			"  $T -A REAPER_GKI -m mac --mac-source %s -j RETURN\n"
+-			"  $T -A REAPER_GKF -m mac --mac-source %s -j RETURN\n"
++			"  $T -A REAPER_GKI -i $LANIF -m mac --mac-source %s -j RETURN\n"
++			"  $T -A REAPER_GKF -i $LANIF -m mac --mac-source %s -j RETURN\n"
+ 			"done\n"
+-			"for T in iptables ip6tables; do $T -t nat -A REAPER_GKN -m mac --mac-source %s -j RETURN; done\n"
+-			"ebtables -A REAPER_GK -s %s -j RETURN\n",
++			"for T in iptables ip6tables; do $T -t nat -A REAPER_GKN -i $LANIF -m mac --mac-source %s -j RETURN; done\n"
++			"ebtables -A REAPER_GK --logical-in $LANIF -s %s -j RETURN\n",
+ 			seen[i], seen[i], seen[i], seen[i]);
+ 	fprintf(f, "echo %d > " GK_DIR "/relist.n\n", nseen);
+ 	if (nseen)
+@@ -423,7 +427,14 @@ static void gk_emit_relist(FILE *f)
+   "  _s=$1; _b=$2; _t=$3; _o=''; [ \"$_t\" = filter ] || _o=\"-t $_t\"\n" \
+   "  [ -s \"$GKB.$_s.$_t.h\" ] || return 0\n" \
+   "  { echo \"*$_t\"; cat \"$GKB.$_s.$_t.h\"; cat \"$GKB.$_s.$_t.r\" 2>/dev/null; echo COMMIT; } > \"$GKB.$_s.$_t\"\n" \
+-  "  _e=$(/usr/sbin/$_b-restore --noflush < \"$GKB.$_s.$_t\" 2>&1) && return 0\n" \
++  /* REAPER-GK-NAT-REASSERT (review 2026-12-10 C-7): the nat load, with the PREROUTING jumps of the hooks section \
++   * below, kept for gk_nat_reassert() - one file is the whole of Gatekeeper's nat side for one family */ \
++  "  if [ \"$_t\" = nat ]; then { echo '*nat'; cat \"$GKB.$_s.$_t.h\"; cat \"$GKB.$_s.$_t.r\" 2>/dev/null; for _i in $GKIFS; do echo \"-I PREROUTING 1 -i $_i -j REAPER_GKN\"; done; echo COMMIT; } > " GK_DIR "/nat$_s.rst.tmp; fi\n" \
++  /* review 2026-12-13: the kept file takes the load's place only once the kernel accepted that load. A refused \
++   * one (replayed rule by rule below) was kept all the same, and gk_nat_reassert() offered it again, to be refused \
++   * again, after every replacement of the nat table. Refused: no file, the next apply writes a new one. */ \
++  "  if _e=$(/usr/sbin/$_b-restore --noflush < \"$GKB.$_s.$_t\" 2>&1); then [ \"$_t\" != nat ] || mv -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst; return 0; fi\n" \
++  "  [ \"$_t\" != nat ] || rm -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst\n" \
+   "  logger -t gatekeeper \"batched $_b $_t rebuild refused ($_e) - replaying rule by rule\"\n" \
+   "  while read -r _c; do _n=${_c#:}; _n=${_n%% *}; /usr/sbin/$_b $_o -N \"$_n\" 2>/dev/null; /usr/sbin/$_b $_o -F \"$_n\" 2>/dev/null; done < \"$GKB.$_s.$_t.h\"\n" \
+   "  [ -f \"$GKB.$_s.$_t.r\" ] && while read -r _r; do eval \"_rt_add /usr/sbin/$_b $_o $_r\"; done < \"$GKB.$_s.$_t.r\"\n" \
+@@ -689,13 +700,11 @@ static void gk_gen_apply(void)
+ 			"iptables -A REAPER_GKI -p udp --dport 53 -j RETURN\n"
+ 			"iptables -A REAPER_GKI -p tcp --dport 53 -j RETURN\n"
+ 			"iptables -A REAPER_GKI -p tcp --dport 80 -j RETURN\n"
+-			/* reaper v1.7.3 admin escape hatch: a held device must ALWAYS be
+-			 * able to reach the HTTPS admin UI to turn Gatekeeper back off,
+-			 * otherwise a mis-grandfathered admin box (asleep/idle at enable
+-			 * time, so not in the baseline) locks itself out with no recovery
+-			 * short of a factory reset. HTTPS only - the plain-HTTP port stays
++			/* The admin escape hatch (v1.7.3: a held device must ALWAYS reach the HTTPS admin UI to turn
++			 * Gatekeeper back off) is the FIRST rule of REAPER_GKI, added with the chain above for both
++			 * families. The copy that stood here and its IPv6 twin were left from before it moved to the
++			 * head: the same rule twice in each chain (review 2026-12-13). The plain-HTTP port stays
+ 			 * captive-redirected so OS portal probes still pop the sheet. */
+-			"iptables -A REAPER_GKI -p tcp --dport $GKADMIN -j RETURN\n"
+ 			/* 2026-10-20 (F-6): the sinkhole's port, where REAPER_GKN sends a held
+ 			 * device's DNS (the 53 RETURNs above stay for a sinkhole that is down) */
+ 			"iptables -A REAPER_GKI -p udp --dport " GK_SINK_PORT " -j RETURN\n"
+@@ -706,7 +715,6 @@ static void gk_gen_apply(void)
+ 			"ip6tables -A REAPER_GKI -p udp --dport 53 -j RETURN\n"
+ 			"ip6tables -A REAPER_GKI -p tcp --dport 53 -j RETURN\n"
+ 			"ip6tables -A REAPER_GKI -p tcp --dport 80 -j RETURN\n"
+-			"ip6tables -A REAPER_GKI -p tcp --dport $GKADMIN -j RETURN\n"  /* admin escape hatch (v6) */
+ 			"ip6tables -A REAPER_GKI -p udp --dport " GK_SINK_PORT " -j RETURN\n"
+ 			"ip6tables -A REAPER_GKI -p tcp --dport " GK_SINK_PORT " -j RETURN\n"
+ 			"ip6tables -A REAPER_GKI -j DROP\n"
+@@ -803,8 +811,39 @@ static void gk_gen_apply(void)
+ 		unlink(GK_APPLY ".tmp");
+ }
+ 
++/* REAPER-GK-NAT-REASSERT (review 2026-12-10 C-7). start_nat_rules() replaces the whole IPv4 nat table, and
++ * REAPER_GKN with its per-bridge PREROUTING jumps goes with it: a held device's port 53 then reached the real
++ * resolver instead of the sinkhole, and there was no waiting-room redirect, until gkd noticed (up to 30 s). Only
++ * the guests' DNS redirect and the rules engine's chains were put back there. The last apply left the nat load of
++ * each family beside its script (apply.sh, _gk_commit); when the chain is gone that file is loaded again - chain,
++ * rules and jumps in one commit. Nat only: no lock, no flow touched, nothing regenerated. A family whose chain is
++ * still there (IPv6: its table is not replaced) is left alone. */
++void gk_nat_reassert(void)
++{
++	static const char *fam[2][2] = { { "iptables", GK_DIR "/nat4.rst" }, { "ip6tables", GK_DIR "/nat6.rst" } };
++	char cmd[128];
++	int i, put = 0;
++
++	if (!nvram_match("gk_enable", "1"))
++		return;
++	for (i = 0; i < 2; i++) {
++		if (!f_exists(fam[i][1]) || !reaper_script_ok(fam[i][1]))
++			continue;
++		snprintf(cmd, sizeof(cmd), "%s -t nat -nL REAPER_GKN >/dev/null 2>&1", fam[i][0]);
++		if (system(cmd) == 0)
++			continue;
++		snprintf(cmd, sizeof(cmd), "%s-restore --noflush < %s 2>/dev/null", fam[i][0], fam[i][1]);
++		if (system(cmd) == 0)
++			put++;
++	}
++	if (put)
++		logmessage("gatekeeper", "the nat table was replaced - the held devices' DNS and waiting-room redirects are put back");
++}
++
+ static void gk_teardown_rules(void)
+ {
++	unlink(GK_DIR "/nat4.rst");	/* REAPER-GK-NAT-REASSERT: nothing to put back once the layer is down */
++	unlink(GK_DIR "/nat6.rst");
+ 	/* Fixed, state-free teardown (mirrors the apply.sh preamble).
+ 	 *
+ 	 * P2-H1: the hooks are installed on every MTLAN network now, not just br0,
+diff --git a/release/src/router/rc/reaper_cc.h b/release/src/router/rc/reaper_cc.h
+index 03a4e1904c4..fa9f2bba43c 100644
+--- a/release/src/router/rc/reaper_cc.h
++++ b/release/src/router/rc/reaper_cc.h
+@@ -50,10 +50,12 @@ static inline void reaper_cc_gen(const char *cc, const char *armed, const char *
+ 	  "case \"$D\" in ''|*[!0-9]*) exit 0;; esac\n"
+ 	  "N=\"$(date +%%s)\"\n"
+ 	  "[ \"$N\" -lt \"$D\" ] && exit 0\n", armed, deadline);
++	/* REAPER-FW-DEADLINE (review 2026-12-10 C-8): the event is handed to the revert script, which sends it once it
++	 * holds the arm token; queued here it went out even when Keep had won and nothing was reverted */
+ 	if (ev)
+-		fprintf(f, "[ -x /usr/sbin/rnotify.sh ] && ( /usr/sbin/rnotify.sh emit %s 'the confirm time ran out' >/dev/null 2>&1 & )\n", ev);
+-	fprintf(f,
+-	  "sh %s\n", rollback);
++		fprintf(f, "RCC_EV=%s sh %s\n", ev, rollback);
++	else
++		fprintf(f, "sh %s\n", rollback);
+ 	fclose(f);
+ 	chmod(cc, 0700);
+ }
+diff --git a/release/src/router/rc/reaper_fw.c b/release/src/router/rc/reaper_fw.c
+index 9d20c6a1ca5..31b4486c9c9 100644
+--- a/release/src/router/rc/reaper_fw.c
++++ b/release/src/router/rc/reaper_fw.c
+@@ -544,7 +544,15 @@ static int rfw_valid_sched(const char *s)
+ 	return 1;
+ }
+ 
+-/* a per-source rate for -m hashlimit: "<n>/sec|min|hour". Empty = unlimited. */
++/* a per-source rate for -m hashlimit: "<n>/sec|min|hour". Empty = unlimited.
++ * REAPER-RFW-RATECAP: the ceiling is what every hashlimit revision accepts, per unit. iptables 1.4.x (this
++ * model's) has only revision 1, whose parser refuses a rate above XT_HASHLIMIT_SCALE (10000) per second
++ * ("Rate too fast", libxt_hashlimit.c): at most 10000/sec, i.e. 600000/min; 1.8.x revision 1 is the same,
++ * revisions 2-3 go higher. The old ceiling (1000000 of any unit) let 20000/sec pass here and fail in
++ * iptables at load. /hour keeps the 1000000 ceiling (about 278/sec). */
++#define RFW_RATE_MAX_SEC  10000
++#define RFW_RATE_MAX_MIN  (RFW_RATE_MAX_SEC * 60)
++#define RFW_RATE_MAX_HOUR 1000000
+ static int rfw_valid_rate(const char *s)
+ {
+ 	const char *slash;
+@@ -557,11 +565,14 @@ static int rfw_valid_rate(const char *s)
+ 	for (; *s != '/'; s++) {
+ 		if (!isdigit((int)*s)) return 0;
+ 		n = n * 10 + (*s - '0');
+-		if (n > 1000000) return 0;
++		if (n > RFW_RATE_MAX_HOUR) return 0;
+ 	}
+ 	if (n < 1) return 0;
+ 	slash++;
+-	return (!strcmp(slash, "sec") || !strcmp(slash, "min") || !strcmp(slash, "hour"));
++	if (!strcmp(slash, "sec"))  return n <= RFW_RATE_MAX_SEC;
++	if (!strcmp(slash, "min"))  return n <= RFW_RATE_MAX_MIN;
++	if (!strcmp(slash, "hour")) return n <= RFW_RATE_MAX_HOUR;
++	return 0;
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -1392,8 +1403,11 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "flt6() { grep -viE '^(::|0{1,4}:|fe[89ab]|f[cd]|ff)'; }\n"
+ 	  "# every source format (plain text, JSON) is cut into tokens; only a whole token of the form address/length counts\n"
+ 	  "tok() { tr -c '0-9a-fA-F.:/\\n' '\\n'; }\n"
+-	  "x4() { tok | grep -E '^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$' | awk -F'[./]' '$1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 && $5 >= 8 && $5 <= 32' | flt4 | sort -u; }\n"
+-	  "x6() { tok | grep -iE '^[0-9a-f]{1,4}(:[0-9a-f]{0,4}){2,7}/[0-9]{1,3}$' | awk -F/ '$2 >= 16 && $2 <= 128' | tr 'A-F' 'a-f' | flt6 | sort -u; }\n"
++	  "# REAPER-WARDEN-OCTAL (review 2026-12-10 F-10): no number with a leading zero - awk reads 012 as twelve, ipset as ten\n"
++	  "# REAPER-GEO-WIDE4 (2026-12-11): ranges down to /4 (was /8): one large country's aggregated list holds /6 and /7\n"
++	  "# ranges, which were left out of the object's set in silence. wide() below is what refuses a list that is too wide.\n"
++	  "x4() { tok | grep -E '^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$' | awk -F'[./]' '$1 !~ /^0[0-9]/ && $2 !~ /^0[0-9]/ && $3 !~ /^0[0-9]/ && $4 !~ /^0[0-9]/ && $5 !~ /^0[0-9]/ && $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 && $5 >= 4 && $5 <= 32' | flt4 | sort -u; }\n"
++	  "x6() { tok | grep -iE '^[0-9a-f]{1,4}(:[0-9a-f]{0,4}){2,7}/[0-9]{1,3}$' | awk -F/ '$2 !~ /^0[0-9]/ && $2 >= 16 && $2 <= 128' | tr 'A-F' 'a-f' | flt6 | sort -u; }\n"
+ 	  "cnt() { ipset list -t \"$1\" 2>/dev/null | sed -n 's/.*Number of entries: //p'; }\n"
+ 	  "lines() { if [ -f \"$1\" ]; then wc -l < \"$1\" | tr -d ' '; else echo 0; fi; }\n"
+ 	  "# a saved list: the copy in RAM (flash was full or read-only) wins over the one on flash\n"
+@@ -1972,7 +1986,8 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 		return;
+ 	}
+ 	if (!rfw_valid_rate(rate)) {
+-		if (!v6) logmessage("reaper_fw", "rule %d: invalid rate - rule DROPPED", ridx);
++		if (!v6) logmessage("reaper_fw", "rule %d: invalid rate (or above the firewall's limit of %d/sec, %d/min, %d/hour) - rule DROPPED",
++		                    ridx, RFW_RATE_MAX_SEC, RFW_RATE_MAX_MIN, RFW_RATE_MAX_HOUR);
+ 		return;
+ 	}
+ 	ch = rfw_chain_of(d);
+@@ -2662,6 +2677,34 @@ static void rfw_emit_rules(FILE *f, const rfw_cfg_t *c, int v6, int want)
+ 	free(arr);
+ }
+ 
++/* Phase 3: nat is a DIFFERENT table - the filter teardown loop cannot reach
++ * it, and a REAPER_FWN left behind would keep DNATing traffic after the
++ * engine was disabled or rolled back. Both families since 2026-10-07 IPv6 (A5).
++ * And the intercept return path, in POSTROUTING. This runs on the teardown AND
++ * rollback paths: a MASQUERADE left behind after an auto-revert would keep
++ * rewriting the source address of traffic to a server whose intercept no
++ * longer exists. reaper 2026-12-11 (review 2026-12-10 C-7) REAPER-FW-NOTEAR:
++ * one text, run by the teardown (stop, disable, the rule-by-rule re-run) and,
++ * when the new rule set has no nat line, AFTER the batched commit - jumps out
++ * first, then -F, then -X. No '%': it is written with fputs. */
++#define RFW_SH_NAT_TEARDOWN \
++  "while iptables -t nat -D PREROUTING -j " RFW_CHAIN_NAT " 2>/dev/null; do :; done\n" \
++  "while ip6tables -t nat -D PREROUTING -j " RFW_CHAIN_NAT " 2>/dev/null; do :; done\n" \
++  "iptables -t nat -F " RFW_CHAIN_NAT " 2>/dev/null\n" \
++  "iptables -t nat -X " RFW_CHAIN_NAT " 2>/dev/null\n" \
++  "ip6tables -t nat -F " RFW_CHAIN_NAT " 2>/dev/null\n" \
++  "ip6tables -t nat -X " RFW_CHAIN_NAT " 2>/dev/null\n" \
++  "iptables -t nat -F " RFW_CHAIN_HC " 2>/dev/null\n" \
++  "iptables -t nat -X " RFW_CHAIN_HC " 2>/dev/null\n" \
++  "ip6tables -t nat -F " RFW_CHAIN_HC " 2>/dev/null\n" \
++  "ip6tables -t nat -X " RFW_CHAIN_HC " 2>/dev/null\n" \
++  "while iptables -t nat -D POSTROUTING -j " RFW_CHAIN_MASQ " 2>/dev/null; do :; done\n" \
++  "iptables -t nat -F " RFW_CHAIN_MASQ " 2>/dev/null\n" \
++  "iptables -t nat -X " RFW_CHAIN_MASQ " 2>/dev/null\n" \
++  "while ip6tables -t nat -D POSTROUTING -j " RFW_CHAIN_MASQ " 2>/dev/null; do :; done\n" \
++  "ip6tables -t nat -F " RFW_CHAIN_MASQ " 2>/dev/null\n" \
++  "ip6tables -t nat -X " RFW_CHAIN_MASQ " 2>/dev/null\n"
++
+ /* write the complete, idempotent teardown+build script for `c` to `path`.
+  * teardown_only forces the disabled path without touching nvram, so stop() and
+  * a disabled-by-config apply share one code path. */
+@@ -2675,6 +2718,7 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	char tmp[160];
+ 	FILE *f;
+ 	int d;
++	int td_only = teardown_only || !c->enable || strcmp(c->enable, "1") != 0;	/* REAPER-FW-NOTEAR */
+ 
+ 	/* atomic publish: write to <path>.tmp then rename over <path>, so a reader
+ 	 * (start_firewall execs these AFTER releasing file_lock("firewall")) can
+@@ -2753,7 +2797,18 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	 * build; while this script is tearing down and rebuilding, no signature
+ 	 * exists and the check stays silent instead of seeing a half-built chain. */
+ 	fprintf(f,
+-	  "rm -f " RFW_DIR "/chainsig " RFW_DIR "/chainsig.tmp 2>/dev/null\n"
++	  "rm -f " RFW_DIR "/chainsig " RFW_DIR "/chainsig.tmp 2>/dev/null\n");
++	/* reaper 2026-12-11 (review 2026-12-10 C-7) REAPER-FW-NOTEAR: the teardown below unhooked, emptied and removed
++	 * every engine chain, and the batched build further down put them back: on every Apply, confirm, rollback and
++	 * firewall restart the engine was out of the front chains (and its intercepts out of PREROUTING) from here to
++	 * hook.sh. The enabled script now runs it only on the rule-by-rule re-run (RFW_NOBATCH=1 - a refused commit
++	 * clears what a first commit loaded, as before); the batched path declares each chain in its commit (RFWC:
++	 * `:<chain> - [0:0]` = emptied and refilled in the same step, jumps left in place), moves the nat jumps inside
++	 * the nat commit (RFWD), and removes the nat chains of an earlier rule set after the commit. The teardown-only
++	 * script (stop, disable) runs it always. */
++	if (!td_only)
++		fputs("if [ -n \"$RFW_NOBATCH\" ]; then\n", f);
++	fprintf(f,
+ 	  "for T in iptables ip6tables; do\n"
+ 	  "  for P in INPUT:" RFW_CHAIN_IN " FORWARD:" RFW_CHAIN_FWD " OUTPUT:" RFW_CHAIN_OUT "; do\n"
+ 	  "    H=\"${P%%%%:*}\"; C=\"${P##*:}\"\n"
+@@ -2766,32 +2821,12 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  "    $T -F \"$C\" 2>/dev/null\n"
+ 	  "    $T -X \"$C\" 2>/dev/null\n"
+ 	  "  done\n"
+-	  "done\n"
+-	  /* Phase 3: nat is a DIFFERENT table - the filter loop above cannot reach
+-	   * it, and a REAPER_FWN left behind would keep DNATing traffic after the
+-	   * engine was disabled or rolled back. Both families since 2026-10-07 IPv6 (A5). */
+-	  "while iptables -t nat -D PREROUTING -j " RFW_CHAIN_NAT " 2>/dev/null; do :; done\n"
+-	  "while ip6tables -t nat -D PREROUTING -j " RFW_CHAIN_NAT " 2>/dev/null; do :; done\n"
+-	  "iptables -t nat -F " RFW_CHAIN_NAT " 2>/dev/null\n"
+-	  "iptables -t nat -X " RFW_CHAIN_NAT " 2>/dev/null\n"
+-	  "ip6tables -t nat -F " RFW_CHAIN_NAT " 2>/dev/null\n"
+-	  "ip6tables -t nat -X " RFW_CHAIN_NAT " 2>/dev/null\n"
+-	  "iptables -t nat -F " RFW_CHAIN_HC " 2>/dev/null\n"
+-	  "iptables -t nat -X " RFW_CHAIN_HC " 2>/dev/null\n"
+-	  "ip6tables -t nat -F " RFW_CHAIN_HC " 2>/dev/null\n"
+-	  "ip6tables -t nat -X " RFW_CHAIN_HC " 2>/dev/null\n"
+-	  /* and the intercept return path, in POSTROUTING. This runs on the
+-	   * teardown AND rollback paths: a MASQUERADE left behind after an
+-	   * auto-revert would keep rewriting the source address of traffic to a
+-	   * server whose intercept no longer exists. */
+-	  "while iptables -t nat -D POSTROUTING -j " RFW_CHAIN_MASQ " 2>/dev/null; do :; done\n"
+-	  "iptables -t nat -F " RFW_CHAIN_MASQ " 2>/dev/null\n"
+-	  "iptables -t nat -X " RFW_CHAIN_MASQ " 2>/dev/null\n"
+-	  "while ip6tables -t nat -D POSTROUTING -j " RFW_CHAIN_MASQ " 2>/dev/null; do :; done\n"
+-	  "ip6tables -t nat -F " RFW_CHAIN_MASQ " 2>/dev/null\n"
+-	  "ip6tables -t nat -X " RFW_CHAIN_MASQ " 2>/dev/null\n");
+-
+-	if (teardown_only || !c->enable || strcmp(c->enable, "1") != 0) {
++	  "done\n");
++	fputs(RFW_SH_NAT_TEARDOWN, f);	/* the nat chains (REAPER-FW-NOTEAR: one text, see the macro) */
++	if (!td_only)
++		fputs("fi\n", f);
++
++	if (td_only) {
+ 		/* disabled: teardown only. Leaves the base firewall untouched (S4). */
+ 		/* Sweep our ipsets here too. This branch used to return before the
+ 		 * keep-list sweep further down, which only runs on the enabled path, so
+@@ -2867,6 +2902,18 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  "  case \"$1\" in -A|-I) _rfwq \"$RFWBD.$_qb.$_qt\" \"$@\"; return 0;; esac; return 1; }\n"
+ 	  "RFWR() { _rfwb \"$@\" && return 0; \"$@\" || { RFW_FAIL=$((RFW_FAIL+1)); logger -t reaper_fw \"rule failed: $*\"; }; }\n"
+ 	  "RFWH() { _rfwb \"$@\" && return 0; \"$@\" || { RFW_HARD=$((RFW_HARD+1)); logger -t reaper_fw \"structural step failed: $*\"; }; }\n"
++	  /* reaper 2026-12-11 (review 2026-12-10 C-7) REAPER-FW-NOTEAR. RFWC <tool> [-t <table>] <chain>: batched, the
++	   * chain is DECLARED in the header of its tool / table commit (`:<chain> - [0:0]`: created, or emptied and
++	   * refilled in the same step - never empty while hooked); rule by rule, -N and -F at once as before.
++	   * RFWD <tool> <table> <base> <rule...>: batched, one `-D <base> <rule...>` per copy of that rule now in the
++	   * base chain is queued, so the -I / -A that follows moves the jump inside the commit (the hook.sh pattern);
++	   * rule by rule it does nothing (the teardown at the top already took the jumps out). */
++	  "RFWC() { _cb=$1; shift; _ct=filter; if [ \"$1\" = -t ]; then _ct=$2; shift 2; fi\n"
++	  "  if [ \"$RFWB\" != 0 ]; then echo \":$1 - [0:0]\" >> \"$RFWBD.$_cb.$_ct.h\"; return 0; fi\n"
++	  "  if [ \"$_ct\" = filter ]; then $_cb -N \"$1\" 2>/dev/null; RFWH $_cb -F \"$1\"; else $_cb -t $_ct -N \"$1\" 2>/dev/null; RFWH $_cb -t $_ct -F \"$1\"; fi; }\n"
++	  "RFWD() { [ \"$RFWB\" != 0 ] || return 0; _db=$1; _dt=$2; _dc=$3; shift 3\n"
++	  "  _dn=$($_db -t $_dt -S $_dc 2>/dev/null | grep -c -x -F -e \"-A $_dc $*\")\n"
++	  "  while [ \"${_dn:-0}\" -gt 0 ]; do _rfwq \"$RFWBD.$_db.$_dt\" -D $_dc \"$@\"; _dn=$((_dn-1)); done; }\n"
+ 	  /* 2026-11-08: a log rule picks NFLOG (rflogd running) or the limited LOG when this script RUNS - it is
+ 	   * re-run by every restart_firewall, so a log-path change never needs this script (or the armed candidate,
+ 	   * or the rollback) regenerated. RFLR <group> '<prefix>' '<LOG-path limit>' <iptables command...> */
+@@ -2888,33 +2935,34 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	 * not exist yet. That exact mistake - emitting into a not-yet-created chain
+ 	 * - is what the Phase 1 generator harness caught, so it is worth being
+ 	 * explicit about the ordering rather than relying on it. */
+-	if (c->nat && *c->nat)
+-		fprintf(f, "iptables -t nat -N " RFW_CHAIN_NAT " 2>/dev/null; "
+-		           "RFWH iptables -t nat -F " RFW_CHAIN_NAT "\n"
+-		           "iptables -t nat -N " RFW_CHAIN_HC " 2>/dev/null; RFWH iptables -t nat -F " RFW_CHAIN_HC "\n"
+-		           "iptables -t nat -N " RFW_CHAIN_MASQ " 2>/dev/null; "
+-		           "RFWH iptables -t nat -F " RFW_CHAIN_MASQ "\n"
++	if (c->nat && *c->nat)	/* REAPER-FW-NOTEAR: declared in the nat commit (RFWC), never emptied while hooked */
++		fprintf(f, "RFWC iptables -t nat " RFW_CHAIN_NAT "\n"
++		           "RFWC iptables -t nat " RFW_CHAIN_HC "\n"
++		           "RFWC iptables -t nat " RFW_CHAIN_MASQ "\n"
+ 		           /* 2026-10-07 IPv6 (A5): the ip6tables twins */
+-		           "ip6tables -t nat -N " RFW_CHAIN_NAT " 2>/dev/null; "
+-		           "RFWH ip6tables -t nat -F " RFW_CHAIN_NAT "\n"
+-		           "ip6tables -t nat -N " RFW_CHAIN_HC " 2>/dev/null; RFWH ip6tables -t nat -F " RFW_CHAIN_HC "\n"
+-		           "ip6tables -t nat -N " RFW_CHAIN_MASQ " 2>/dev/null; "
+-		           "RFWH ip6tables -t nat -F " RFW_CHAIN_MASQ "\n\n");
++		           "RFWC ip6tables -t nat " RFW_CHAIN_NAT "\n"
++		           "RFWC ip6tables -t nat " RFW_CHAIN_HC "\n"
++		           "RFWC ip6tables -t nat " RFW_CHAIN_MASQ "\n\n");
+ 	/* 2026-11-01: a Service Intercept rewrites a service for every LAN source; an AiMesh node is a LAN
+ 	 * source but infrastructure, so it leaves the nat chain first */
+ 	if (c->nat && *c->nat)
+-		fprintf(f, "RFWR iptables -t nat -A " RFW_CHAIN_NAT " -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n"
+-		           "RFWR ip6tables -t nat -A " RFW_CHAIN_NAT " -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n\n");
++		/* REAPER-NODE-MAINLAN (review 2026-12-10 C-2): on the main bridge only - see the filter chains below */
++		fprintf(f, "RFWR iptables -t nat -A " RFW_CHAIN_NAT " -i \"$LANIF\" -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n"
++		           "RFWR ip6tables -t nat -A " RFW_CHAIN_NAT " -i \"$LANIF\" -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n\n");
+ 
+ 	for (d = RFW_D_IN; d <= RFW_D_OUT; d++) {
+ 		int v6;
+ 		for (v6 = 0; v6 <= 1; v6++) {
+ 			const char *ipt = v6 ? "ip6tables" : "iptables";
+ 			const char *ch  = rfw_chain_of(d);
+-			fprintf(f, "%s -N %s 2>/dev/null; RFWH %s -F %s\n", ipt, ch, ipt, ch);
++			fprintf(f, "RFWC %s %s\n", ipt, ch);	/* REAPER-FW-NOTEAR: declared in its commit */
+ 			rfw_emit_head(f, v6, d);
++			/* REAPER-NODE-MAINLAN (review 2026-12-10 C-2): the node set holds MACs, and a MAC is whatever the sender
++			 * writes into its frames. The RETURN stood for every interface: a device on a guest or IoT network that
++			 * copied a node's MAC left the engine - every rule, egress default and zone policy. A node manages
++			 * itself over the main network, so the exemption now names the main bridge ($LANIF, checked above). */
+ 			if (d != RFW_D_OUT)	/* 2026-11-01: AiMesh nodes skip the engine (OUTPUT has no source MAC) */
+-				fprintf(f, "RFWR %s -A %s -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n", ipt, ch);
++				fprintf(f, "RFWR %s -A %s -i \"$LANIF\" -m set --match-set " REAPER_AIMESH_SET " src -j RETURN\n", ipt, ch);
+ 			rfw_emit_rules(f, c, v6, d);
+ 			if (d == RFW_D_FWD) {
+ 				/* precedence: explicit rules, then the per-device egress
+@@ -2937,13 +2985,19 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	/* Phase 3: hook the nat chain only after it is fully populated, so a
+ 	 * PREROUTING jump never exists while the chain is half-built. */
+ 	if (c->nat && *c->nat)
+-		fprintf(f, "RFWH iptables -t nat -I PREROUTING -j " RFW_CHAIN_NAT "\n"
++		/* REAPER-FW-NOTEAR: each jump that is there now is deleted and the new one put in, in the same commit
++		 * (RFWD before each line): the end state of "delete all, then insert" with no moment without a jump */
++		fprintf(f, "RFWD iptables nat PREROUTING -j " RFW_CHAIN_NAT "\n"
++		           "RFWH iptables -t nat -I PREROUTING -j " RFW_CHAIN_NAT "\n"
++		           "RFWD ip6tables nat PREROUTING -j " RFW_CHAIN_NAT "\n"
+ 		           "RFWH ip6tables -t nat -I PREROUTING -j " RFW_CHAIN_NAT "\n"
+ 		           /* POSTROUTING is APPENDED, not inserted: the return-path
+ 		            * MASQUERADE must run after the stock WAN masquerade has had
+ 		            * its say, and it only matches traffic already aimed at an
+ 		            * intercept target, so it cannot shadow anything. */
++		           "RFWD iptables nat POSTROUTING -j " RFW_CHAIN_MASQ "\n"
+ 		           "RFWH iptables -t nat -A POSTROUTING -j " RFW_CHAIN_MASQ "\n"
++		           "RFWD ip6tables nat POSTROUTING -j " RFW_CHAIN_MASQ "\n"
+ 		           "RFWH ip6tables -t nat -A POSTROUTING -j " RFW_CHAIN_MASQ "\n"
+ 		           /* 2026-09-17: the gate. Closed (one RETURN at its head) while
+ 		            * rdnshc has the watched resolver demoted; hcgate.sh toggles it
+@@ -2952,21 +3006,22 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 		            * closure too - rdnshc writes a face marker only when it changes, so a
+ 		            * ruleset apply that reopened the chain would leave that family's DNAT
+ 		            * aimed at the silent face until the next flip. */
+-		           "{ [ -e " RFW_HC_STATE " ] || [ -e " RFW_HC_DOWN4 " ]; } && iptables -t nat -nL " RFW_CHAIN_HC " >/dev/null 2>&1 && RFWR iptables -t nat -I " RFW_CHAIN_HC " 1 -j RETURN\n"
+-		           "{ [ -e " RFW_HC_STATE " ] || [ -e " RFW_HC_DOWN6 " ]; } && ip6tables -t nat -nL " RFW_CHAIN_HC " >/dev/null 2>&1 && RFWR ip6tables -t nat -I " RFW_CHAIN_HC " 1 -j RETURN\n\n");
++		           /* REAPER-FW-NOTEAR: batched, the chain is declared in this very commit (it need not exist yet) */
++		           "{ [ -e " RFW_HC_STATE " ] || [ -e " RFW_HC_DOWN4 " ]; } && { [ \"$RFWB\" != 0 ] || iptables -t nat -nL " RFW_CHAIN_HC " >/dev/null 2>&1; } && RFWR iptables -t nat -I " RFW_CHAIN_HC " 1 -j RETURN\n"
++		           "{ [ -e " RFW_HC_STATE " ] || [ -e " RFW_HC_DOWN6 " ]; } && { [ \"$RFWB\" != 0 ] || ip6tables -t nat -nL " RFW_CHAIN_HC " >/dev/null 2>&1; } && RFWR ip6tables -t nat -I " RFW_CHAIN_HC " 1 -j RETURN\n\n");
+ 
+ 	/* reaper 2026-11-18 (review C-E2) REAPER-FW-BATCH-COMMIT: load what RFWR / RFWH queued - one commit per
+ 	 * tool and table, so a chain goes from empty to complete in one step instead of filling rule by rule.
+ 	 * Before the set sweep (the rules are in when unused sets go) and before hook.sh points the base chains
+ 	 * here. A refusal re-runs this script rule by rule; the teardown at its top clears whatever a first
+-	 * commit had already loaded. */
++	 * commit had already loaded. 2026-12-11 REAPER-FW-NOTEAR: the chains RFWC declared head each payload. */
+ 	fprintf(f,
+ 	  "if [ \"$RFWB\" != 0 ]; then\n"
+ 	  "  _qok=1; _qe='an argument the restore format cannot carry'; [ -e \"$RFWBD.bad\" ] && _qok=0\n"
+ 	  "  for _qk in iptables.filter ip6tables.filter iptables.nat ip6tables.nat; do\n"
+-	  "    [ \"$_qok\" = 1 ] && [ -s \"$RFWBD.$_qk\" ] || continue\n"
++	  "    [ \"$_qok\" = 1 ] && { [ -s \"$RFWBD.$_qk\" ] || [ -s \"$RFWBD.$_qk.h\" ]; } || continue\n"
+ 	  "    case \"$_qk\" in ip6tables.*) _qb=ip6tables;; *) _qb=iptables;; esac\n"
+-	  "    _qe=\"$({ echo \"*${_qk#*.}\"; cat \"$RFWBD.$_qk\"; echo COMMIT; } | $_qb-restore --noflush 2>&1)\" || _qok=0\n"
++	  "    _qe=\"$({ echo \"*${_qk#*.}\"; cat \"$RFWBD.$_qk.h\" \"$RFWBD.$_qk\" 2>/dev/null; echo COMMIT; } | $_qb-restore --noflush 2>&1)\" || _qok=0\n"
+ 	  "  done\n"
+ 	  "  rm -f \"$RFWBD\".*\n"
+ 	  "  if [ \"$_qok\" != 1 ]; then\n"
+@@ -2976,6 +3031,13 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  "  fi\n"
+ 	  "fi\n\n");
+ 
++	/* REAPER-FW-NOTEAR: a rule set without a nat line declares no nat chain, so the nat chains of an earlier one
++	 * (an intercept or forward since removed) are taken down here, AFTER the commit - jumps out first. Before the
++	 * set sweep, so a set they named is no longer referenced. On the rule-by-rule re-run they are already gone. */
++	if (!(c->nat && *c->nat))
++		fputs("# no nat line in this rule set: the nat chains of an earlier one go, unhooked first (REAPER-FW-NOTEAR)\n"
++		      RFW_SH_NAT_TEARDOWN, f);
++
+ 	/* ---- sweep sets belonging to objects that no longer exist ----
+ 	 * after the chains are rebuilt, so nothing still in use is destroyed. */
+ 	fprintf(f,
+@@ -3281,6 +3343,10 @@ static void rfw_gen_rollback(void)
+ 	 * 2. The rebuild runs under the firewall lock (reaper_lockrun lists this path), like every other writer
+ 	 *    of these chains; the cron watcher used to run it beside a firewall restart. */
+ 	fprintf(f, "rmdir " RFW_ARMED " 2>/dev/null || { logger -t reaper_fw 'commit-confirm: nothing is awaiting confirmation - revert skipped'; exit 0; }\n");
++	/* REAPER-FW-DEADLINE (review 2026-12-10 C-8): the "reverted" alert leaves from HERE, after this script took the
++	 * arm token - the watcher used to queue it before it ran this script, so a Keep that won the race still sent
++	 * "reverted". RCC_EV is set by the watcher alone (rc/reaper_cc.h); a revert asked from the page sends none. */
++	fprintf(f, "case \"$RCC_EV\" in ''|*[!a-z-]*) ;; *) [ -x /usr/sbin/rnotify.sh ] && ( /usr/sbin/rnotify.sh emit \"$RCC_EV\" 'the confirm time ran out' >/dev/null 2>&1 & );; esac\n");
+ 	fprintf(f, "rm -rf " REAPER_FW_DRAFT_DIR "\n");
+ 	fprintf(f,
+ 	  "reaper_lockrun " RFW_ROLLBACK ".rules >/dev/null 2>&1 || {\n"
+@@ -3712,6 +3778,25 @@ void start_reaper_fw(void)
+ 	nvram_set("reaper_fw_active", applied ? "1" : "0");
+ }
+ 
++/* REAPER-FW-DEADLINE (review 2026-12-10 C-8): the deadline of the arm, written and CHECKED. The watcher reads "armed
++ * and no readable deadline" as "nothing to do" (rc/reaper_cc.h), so a deadline that was not written - /tmp full is
++ * enough, and then fopen() can still succeed while the write fails - left the candidate armed for ever. 1 = the
++ * file holds the time. */
++static int rfw_write_deadline(int secs)
++{
++	FILE *f = fopen(RFW_DEADLINE, "w");
++	int ok;
++
++	if (!f)
++		return 0;
++	ok = fprintf(f, "%ld", (long)time(NULL) + secs) > 0;
++	if (fclose(f) != 0)
++		ok = 0;
++	if (!ok)
++		unlink(RFW_DEADLINE);
++	return ok;
++}
++
+ /* Apply the DRAFT (staged files under /tmp/reaper_fw/draft/, not yet confirmed)
+  * and arm the revert. */
+ void reaper_fw_apply(void)
+@@ -3719,7 +3804,6 @@ void reaper_fw_apply(void)
+ 	rfw_cfg_t c;
+ 	char why[192] = "";
+ 	int lock, secs;
+-	FILE *f;
+ 
+ 	if (!rfw_cfg_load(&c, 0)) return;
+ 	if (!rfw_preflight(&c, why, sizeof(why))) {
+@@ -3751,9 +3835,14 @@ void reaper_fw_apply(void)
+ 	rfw_gen_cc();
+ 
+ 	secs = rfw_confirm_secs();
+-	if ((f = fopen(RFW_DEADLINE, "w")) != NULL) {
+-		fprintf(f, "%ld", (long)time(NULL) + secs);
+-		fclose(f);
++	/* REAPER-FW-DEADLINE: no deadline, no apply. Nothing of the candidate is live yet, so giving the arm token
++	 * back is the whole undo (Policy Routing stamps after its work and rolls back instead, rc/reaper_pbr.c). */
++	if (!rfw_write_deadline(secs)) {
++		rmdir(RFW_ARMED);
++		logmessage("reaper_fw", "apply REFUSED: the confirm deadline could not be written (is /tmp full?) - nothing was changed");
++		nvram_set("reaper_fw_err", "the confirm deadline could not be written - nothing was changed");
++		rfw_cfg_free(&c);
++		return;
+ 	}
+ 	eval("cru", "a", "reaper_fw_cc", "* * * * * sh " RFW_CC);
+ 
+diff --git a/release/src/router/rc/reaper_guest.c b/release/src/router/rc/reaper_guest.c
+index 44abbb4bc70..cb0259854b1 100644
+--- a/release/src/router/rc/reaper_guest.c
++++ b/release/src/router/rc/reaper_guest.c
+@@ -113,6 +113,7 @@ struct rg_net {
+ 	int ndev;
+ 	char devlan[IFNAMSIZ];	/* the main LAN bridge those devices sit on (lan_ifname) */
+ 	int mdns;		/* device discovery on: udp 5353 may reach the router's reflector */
++	int ntp;		/* the NTP intercept covers this network: udp 123 may reach the router's time server */
+ 	struct { char a[IFNAMSIZ]; char b[IFNAMSIZ]; } zp[RG_ZP_MAX];	/* zone paths: new connections from a into b */
+ 	int nzp;
+ };
+@@ -580,7 +581,16 @@ static void rg_iface(FILE *f, const struct rg_net *g, const char *X, int v6, int
+ 	int vpn_only = g->killsw && g->vpnif[0];
+ 
+ 	/* ---- to the router ---- */
+-	fprintf(f, "%s -A REAPER_GUI -i %s -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n", T, X);
++	/* REAPER-GUEST-CTDIR (review 2026-12-10 C-1): only the ANSWERS to what the router itself opened pass as
++	 * "established" (--ctdir REPLY). This rule used to return every established packet, so a connection a guest got
++	 * through to a router service in any moment without this chain (a rebuild, a boot race) was kept for as long as
++	 * the guest held it. Now each packet a guest sends on a connection it opened is judged by the port rules below,
++	 * like the first one was: they match by interface, protocol, port, local address and the DNAT state, all of which
++	 * are the same for every packet of a flow, so DNS, DHCP, the portal ports and the redirected ports lose nothing.
++	 * The second rule keeps ICMP errors that belong to a tracked connection (path MTU, unreachable): they open
++	 * nothing. Same match the Policy Routing chain uses (rc/reaper_pbr.c); reaper_fwsim models it. */
++	fprintf(f, "%s -A REAPER_GUI -i %s -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j RETURN\n", T, X);
++	fprintf(f, "%s -A REAPER_GUI -i %s -p %s -m conntrack --ctstate RELATED -j RETURN\n", T, X, v6 ? "ipv6-icmp" : "icmp");
+ 	/* REAPER-GUEST-DNATPORTS (review 2026-11-30 C-6): a connection the router redirected to itself passes only when
+ 	 * a guest needs it - DNS (port 53: DNS Director's rule for the network, the guests' own DNS redirect; Gatekeeper's
+ 	 * sinkhole port for a held device) and Gatekeeper's waiting room (port 80, and only what was asked for on port 80).
+@@ -613,6 +623,12 @@ static void rg_iface(FILE *f, const struct rg_net *g, const char *X, int v6, int
+ 		 * IPv4 only: avahi runs use-ipv6=no */
+ 		if (!v6 && !g->portal && g->mdns)
+ 			fprintf(f, "%s -A REAPER_GUI -i %s -p udp --dport 5353 -j RETURN\n", T, X);
++		/* REAPER-NTP-ALLNETS (field report 2026-12-13, owner 2026-12-13): "Intercept NTP client requests" on - the
++		 * router answers this network's time requests itself (the nat redirect of rc/firewall_sdn.c), so a request
++		 * must reach the router's time server: udp/123, the address of this interface only. IPv4 only (NTP over
++		 * IPv6 is refused on the way out and the device falls back). Never a portal. */
++		if (!v6 && !g->portal && g->ntp)
++			fprintf(f, "%s -A REAPER_GUI -i %s -p udp --dport 123 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN\n", T, X);
+ 	}
+ 	/* REAPER-GUEST-NONODE-GUI (review 2026-11-30 C-1, owner 2026-12-01): no AiMesh node exemption on a guest
+ 	 * interface. The node set (reaper_aimesh) holds MACs only, and a MAC is whatever the sender puts in its frames:
+@@ -741,6 +757,44 @@ static void rg_iface(FILE *f, const struct rg_net *g, const char *X, int v6, int
+ 			fprintf(f, "%s -A REAPER_GUA -i %s -o %s -d %s -m conntrack --ctstate NEW -j ACCEPT\n", T, X, g->devlan, g->dev4[k]);
+ }
+ 
++/* reaper 2026-12-11 (review 2026-12-10 C-7) REAPER-GUEST-NAT-NOTEAR: the guests' DNS redirect (nat REAPER_GUN) was
++ * created, flushed, unhooked (-D PREROUTING), hooked again (-I PREROUTING 1) and refilled one iptables call per rule:
++ * for those calls a portal guest's lookup to a hand-set resolver was not redirected, on every firewall restart. It is
++ * now ONE nat commit: the chain declared (`:REAPER_GUN - [0:0]` - created, or emptied and refilled in the same step),
++ * each jump that is in PREROUTING now deleted and the jump put back at the head, and the rules - the end state of the
++ * old lines, with no moment between. A refused load falls back to the old calls (the same single -D), once, with a
++ * log line. reaper_guest_nat_reassert() runs the lines of this script that name REAPER_GUN (`grep REAPER_GUN`) after a nat
++ * restore, so EVERY line of this part names the chain and the part needs nothing else of the script but R. An
++ * interface name outside [A-Za-z0-9._-] is left out of both (it would not survive the quoting). */
++static int rg_nat_ifok(const char *s)
++{
++	return s[0] && strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == strlen(s);
++}
++
++static void rg_write_nat(FILE *f, const struct rg_net *g, int n)
++{
++	int i, p;
++
++	fputs("RGN_OK=0; _gn=$(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -x -F -e '-A PREROUTING -j REAPER_GUN'); "
++	      "{ echo '*nat'; echo ':REAPER_GUN - [0:0]'; "
++	      "while [ \"${_gn:-0}\" -gt 0 ]; do echo '-D PREROUTING -j REAPER_GUN'; _gn=$((_gn-1)); done; "
++	      "echo '-I PREROUTING 1 -j REAPER_GUN'", f);
++	for (i = 0; i < n; i++)	/* 2026-11-13: to the address of the tunnel it arrived on = the guest resolver */
++		if (g[i].portal && rg_nat_ifok(g[i].ifname))
++			for (p = 0; p < 2; p++)
++				fprintf(f, "; echo '-A REAPER_GUN -i %s -p %s --dport 53 -j REDIRECT --to-ports 53'",
++					g[i].ifname, p ? "tcp" : "udp");
++	fputs("; echo COMMIT; } | iptables-restore --noflush 2>/dev/null && RGN_OK=1\n"
++	      "[ \"$RGN_OK\" = 1 ] || { logger -t reaper 'guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule'; "
++	      "iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN; "
++	      "iptables -t nat -D PREROUTING -j REAPER_GUN 2>/dev/null; R iptables -t nat -I PREROUTING 1 -j REAPER_GUN; }\n", f);
++	for (i = 0; i < n; i++)
++		if (g[i].portal && rg_nat_ifok(g[i].ifname))
++			for (p = 0; p < 2; p++)
++				fprintf(f, "[ \"$RGN_OK\" = 1 ] || R iptables -t nat -A REAPER_GUN -i %s -p %s --dport 53 -j REDIRECT --to-ports 53\n",
++					g[i].ifname, p ? "tcp" : "udp");
++}
++
+ /* the whole apply script for n guest networks (n == 0: tear the layer down) */
+ static void rg_write(FILE *f, const struct rg_net *g, int n, char wan4[][IFNAMSIZ], int nw4, const char *wan6,
+ 		     const char *hook_run)
+@@ -786,10 +840,8 @@ static void rg_write(FILE *f, const struct rg_net *g, int n, char wan4[][IFNAMSI
+ 	      "[ \"$RGB\" = 1 ] || for T in iptables ip6tables; do\n"
+ 	      "  for C in REAPER_GUI REAPER_GUF REAPER_GUA; do $T -N $C 2>/dev/null; $T -F $C; done\n"
+ 	      "done\n"
+-	      "# 2026-11-13 (owner): a portal guest's DNS goes to the guest network's own resolver, wherever it was sent\n"
+-	      "iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN\n"
+-	      "iptables -t nat -D PREROUTING -j REAPER_GUN 2>/dev/null\n"
+-	      "R iptables -t nat -I PREROUTING 1 -j REAPER_GUN\n", f);
++	      "# 2026-11-13 (owner): a portal guest's DNS goes to the guest network's own resolver, wherever it was sent\n", f);
++	rg_write_nat(f, g, n);	/* REAPER-GUEST-NAT-NOTEAR: one nat commit (see the function) */
+ 	for (i = 0; i < n; i++) {
+ 		fprintf(f, "# network %d: %s%s%s%s%s\n", g[i].sdn_idx, g[i].ifname,
+ 			g[i].portal ? " (portal, bridge " : "", g[i].portal ? g[i].brname : "", g[i].portal ? ")" : "",
+@@ -815,10 +867,7 @@ static void rg_write(FILE *f, const struct rg_net *g, int n, char wan4[][IFNAMSI
+ 			fputs("#   device discovery (mDNS) with the main network: the picked service types only\n", f);
+ 		for (k = 0; !g[i].portal && k < g[i].nzp && k < RG_ZP_MAX; k++)
+ 			fprintf(f, "#   a zone policy opens a one-way path from %s into %s\n", g[i].zp[k].a, g[i].zp[k].b);
+-		if (g[i].portal) {	/* 2026-11-13: to the address of the tunnel it arrived on = the guest resolver */
+-			fprintf(f, "R iptables -t nat -A REAPER_GUN -i %s -p udp --dport 53 -j REDIRECT --to-ports 53\n", g[i].ifname);
+-			fprintf(f, "R iptables -t nat -A REAPER_GUN -i %s -p tcp --dport 53 -j REDIRECT --to-ports 53\n", g[i].ifname);
+-		}
++		/* a portal's DNS redirect (REAPER_GUN): in the one nat load at the head (rg_write_nat, REAPER-GUEST-NAT-NOTEAR) */
+ 		for (v6 = 0; v6 < 2; v6++) {
+ 			rg_iface(f, &g[i], g[i].ifname, v6, 0, wan4, nw4, wan6);
+ 			if (strcmp(g[i].brname, g[i].ifname) != 0 && g[i].brname[0])
+@@ -1020,6 +1069,10 @@ void reaper_guest_gen(void)
+ 				rg_vpnif(m->sdn_t.vpnc_idx, g[n].vpnif, sizeof(g[n].vpnif));
+ 				g[n].portal = portal;
+ 				g[n].killsw = m->sdn_t.killsw_sw ? 1 : 0;
++#ifdef RTCONFIG_NTPD
++				/* REAPER-NTP-ALLNETS: the same test the redirect (rc/firewall_sdn.c) and the time server use */
++				g[n].ntp = (!portal && m->sdn_t.cp_idx <= 0 && reaper_ntp_wide()) ? 1 : 0;
++#endif
+ 				/* 2026-11-13 (owner): main LAN only. reaper 2026-11-16: and only when Main Network itself is ticked -
+ 				 * a portal paired with any other network used to open the main LAN to its guests */
+ 				if (portal && rg_main_access(acc, m->sdn_t.sdn_idx, refs, nref, lanif)) {
+@@ -1338,7 +1391,8 @@ void reaper_mdns_ifaces(char *deny, size_t dn, char *refl, size_t rn, char *why,
+ 	}
+ }
+ 
+-/* 2026-11-14 (found on the router, _r1): start_nat_rules() replaces the WHOLE nat table (iptables-restore), and the
++/* 2026-12-11 (REAPER-GUEST-NAT-NOTEAR): those lines are one nat commit now, with the old calls as its fallback.
++ * 2026-11-14 (found on the router, _r1): start_nat_rules() replaces the WHOLE nat table (iptables-restore), and the
+  * guests' DNS redirect - REAPER_GUN and its PREROUTING hook - goes with it. start_chilli() and start_CP() call it right
+  * AFTER their own firewall restart (whose tail had just installed the redirect), and wanduck calls it on a WAN change,
+  * so a portal lost the redirect the moment it started: a guest with a hand-set resolver went around the guest DNS.
+diff --git a/release/src/router/rc/reaper_hook.c b/release/src/router/rc/reaper_hook.c
+index 791beba23d6..ac97fa73e37 100644
+--- a/release/src/router/rc/reaper_hook.c
++++ b/release/src/router/rc/reaper_hook.c
+@@ -90,7 +90,11 @@ void reaper_hook_gen(void)
+ 	  "  done\n"
+ 	  "  echo $_p\n"
+ 	  "}\n"
+-	  "for T in iptables ip6tables; do\n"
++	  /* REAPER-HOOK-ATOMIC (review 2026-12-10 C-1): the rule-by-rule load of one family ($1), as every version
++	   * before this one ran it for both. It empties a live front chain and takes the base-chain jump out before
++	   * it puts both back, so it is now only the fallback of the one-commit load further down. */
++	  "_hook_legacy() {\n"
++	  "  T=\"$1\"\n"
+ 	  "  for P in INPUT:" REAPER_HOOK_IN " FORWARD:" REAPER_HOOK_FWD " OUTPUT:" REAPER_HOOK_OUT "; do\n"
+ 	  "    H=\"${P%%:*}\"; C=\"${P##*:}\"\n"
+ 	  "    $T -N \"$C\" 2>/dev/null; $T -F \"$C\" 2>/dev/null\n"
+@@ -100,6 +104,8 @@ void reaper_hook_gen(void)
+ 	  /* 2026-11-12: guest isolation (rc/reaper_guest.c) - deny-only, right after Warden */
+ 	  "        $T -nL REAPER_GUI >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_GUI\n"
+ 	  "        if $T -nL REAPER_GKI >/dev/null 2>&1; then for I in $GKIFS; do $T -A \"$C\" -i \"$I\" -j REAPER_GKI; done; fi\n"
++	  /* REAPER-PBR-DNSGUARD: Policy Routing's lookup guard - deny-only, before the one layer that can ACCEPT */
++	  "        $T -nL REAPER_PBRD >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_PBRD\n"
+ 	  "        $T -nL REAPER_FWI >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_FWI\n"
+ 	  "        ;;\n"
+ 	  "      FORWARD)\n"
+@@ -122,7 +128,85 @@ void reaper_hook_gen(void)
+ 	  "    while $T -D \"$H\" -j \"$C\" 2>/dev/null; do :; done\n"
+ 	  "    $T -I \"$H\" \"$_pos\" -j \"$C\" 2>/dev/null || $T -I \"$H\" 1 -j \"$C\" 2>/dev/null || logger -t reaper \"hook: $T -I $H -j $C FAILED\"\n"
+ 	  "  done\n"
++	  "}\n"
++	  /* REAPER-HOOK-ATOMIC (review 2026-12-10 C-1). Every layer apply ends with this script, and it used to empty
++	   * each front chain, refill it one tool call per jump, then delete the base-chain jump and insert it again:
++	   * for those calls a packet met INPUT / FORWARD with a part of the Reaper layers, or with none. Now ONE
++	   * iptables-restore --noflush per family carries everything that has to change (a chain named in such a
++	   * load is emptied and refilled inside the commit; -D and -I lines for the base chain ride in the same
++	   * commit), so a packet meets the old jumps or the new ones. What already is as wanted is not named: a
++	   * run that changes nothing writes nothing. One table read (iptables -S into a file of the private
++	   * directory) feeds the chain-exists tests and _front_pos (through _hp_S, which answers `-S <chain>` from
++	   * that file). This iptables (1.4.x) has no lock: a refused load is tried once more from a fresh read,
++	   * then the rule-by-rule path runs, with one log line. */
++	  "# one commit per family: see rc/reaper_hook.c REAPER-HOOK-ATOMIC\n"
++	  "_nl='\n"
++	  "'\n"
++	  "_af=\"" REAPER_HOOK_DIR "/hook.t.$$\"\n"
++	  "_hp_S() { awk -v c=\"$2\" '($1 == \"-P\" || $1 == \"-N\" || $1 == \"-A\") && $2 == c' \"$_af\" 2>/dev/null; }\n"
++	  "_has() { case \"$_chs\" in *\" $1 \"*) return 0;; esac; return 1; }\n"
++	  "_hook_payload() {\n"
++	  "  T=\"$1\"\n"
++	  "  $T -S > \"$_af\" 2>/dev/null || return 1\n"
++	  "  grep -q -- '^-P INPUT ' \"$_af\" 2>/dev/null || return 1\n"
++	  "  _chs=\" $(sed -n 's/^-N \\([A-Za-z0-9_.-]*\\)$/\\1/p' \"$_af\" | tr '\\n' ' ')\"\n"
++	  "  _w=\"\"\n"
++	  "  for P in INPUT:" REAPER_HOOK_IN " FORWARD:" REAPER_HOOK_FWD " OUTPUT:" REAPER_HOOK_OUT "; do\n"
++	  "    H=\"${P%%:*}\"; C=\"${P##*:}\"; _wc=\"\"\n"
++	  "    case \"$H\" in\n"
++	  "      INPUT)\n"
++	  "        _has REAPER_WARDEN && _wc=\"$_wc-A $C -j REAPER_WARDEN$_nl\"\n"
++	  "        _has REAPER_GUI && _wc=\"$_wc-A $C -j REAPER_GUI$_nl\"\n"
++	  "        if _has REAPER_GKI; then for I in $GKIFS; do _wc=\"$_wc-A $C -i $I -j REAPER_GKI$_nl\"; done; fi\n"
++	  "        _has REAPER_PBRD && _wc=\"$_wc-A $C -j REAPER_PBRD$_nl\"\n"
++	  "        _has REAPER_FWI && _wc=\"$_wc-A $C -j REAPER_FWI$_nl\"\n"
++	  "        ;;\n"
++	  "      FORWARD)\n"
++	  "        _has REAPER_WARDEN && _wc=\"$_wc-A $C -j REAPER_WARDEN$_nl\"\n"
++	  "        _has REAPER_GUF && _wc=\"$_wc-A $C -j REAPER_GUF$_nl\"\n"
++	  "        if _has REAPER_GKF; then for I in $GKIFS; do _wc=\"$_wc-A $C -i $I -j REAPER_GKF$_nl\"; done; fi\n"
++	  "        _has REAPER_FWF && _wc=\"$_wc-A $C -j REAPER_FWF$_nl\"\n"
++	  "        _has REAPER_GUA && _wc=\"$_wc-A $C -j REAPER_GUA$_nl\"\n"
++	  "        ;;\n"
++	  "      OUTPUT)\n"
++	  "        _has RW_SELF && _wc=\"$_wc-A $C -j RW_SELF$_nl\"\n"
++	  "        _has REAPER_FWO && _wc=\"$_wc-A $C -j REAPER_FWO$_nl\"\n"
++	  "        ;;\n"
++	  "    esac\n"
++	  "    # the front chain: named in the load only when its jumps differ from the live ones (a named chain is\n"
++	  "    # emptied and refilled inside the commit)\n"
++	  "    _hv=$(_hp_S -S \"$C\" | grep -- '^-A ')\n"
++	  "    if _has \"$C\" && [ \"$_hv\" = \"${_wc%$_nl}\" ]; then :; else _w=\"$_w:$C - [0:0]$_nl$_wc\"; fi\n"
++	  "    # the base-chain jump: left alone when the one jump sits where _front_pos wants it; else the old jump(s)\n"
++	  "    # go and the new one comes in the same commit\n"
++	  "    _bj=$(_hp_S -S \"$H\" | grep -- '^-A ')\n"
++	  "    _cnt=$(printf '%s\\n' \"$_bj\" | grep -c -x -F -- \"-A $H -j $C\")\n"
++	  "    _cur=$(printf '%s\\n' \"$_bj\" | grep -n -x -F -- \"-A $H -j $C\" | head -1 | cut -d: -f1)\n"
++	  "    _pos=$(_front_pos _hp_S \"$H\" \"$C\")\n"
++	  "    if [ \"$_cnt\" = 1 ] && [ \"$_cur\" = \"$_pos\" ]; then :; else\n"
++	  "      _k=0; while [ \"$_k\" -lt \"$_cnt\" ]; do _w=\"$_w-D $H -j $C$_nl\"; _k=$((_k+1)); done\n"
++	  "      _w=\"$_w-I $H $_pos -j $C$_nl\"\n"
++	  "    fi\n"
++	  "  done\n"
++	  "  [ -n \"$_w\" ] || return 0\n"
++	  "  printf '*filter\\n%sCOMMIT\\n' \"$_w\"\n"
++	  "}\n"
++	  "for T in iptables ip6tables; do\n"
++	  "  _ok=0; _try=0\n"
++	  "  while [ \"$_try\" -lt 2 ]; do\n"
++	  "    _try=$((_try+1))\n"
++	  "    if _pl=$(_hook_payload \"$T\"); then\n"
++	  "      if [ -z \"$_pl\" ]; then _ok=1; break; fi\n"
++	  "      if printf '%s\\n' \"$_pl\" | $T-restore --noflush 2>/dev/null; then _ok=1; break; fi\n"
++	  "    fi\n"
++	  "    usleep 50000 2>/dev/null\n"
++	  "  done\n"
++	  "  if [ \"$_ok\" != 1 ]; then\n"
++	  "    $T -S INPUT >/dev/null 2>&1 && logger -t reaper \"hook: $T front chains were not loaded in one step - rule by rule\"\n"
++	  "    _hook_legacy \"$T\"\n"
++	  "  fi\n"
+ 	  "done\n"
++	  "rm -f \"$_af\"\n"
+ 	  "exit 0\n", f);
+ 	fclose(f);
+ 	chmod(REAPER_HOOK_SH ".tmp", 0700);
+diff --git a/release/src/router/rc/reaper_hook.h b/release/src/router/rc/reaper_hook.h
+index 9d37bcf234e..c1ff5c5c2b3 100644
+--- a/release/src/router/rc/reaper_hook.h
++++ b/release/src/router/rc/reaper_hook.h
+@@ -25,6 +25,7 @@
+  *   OUTPUT  -> REAPER_HOOK_O
+  * and inside each front chain the layers are appended in the invariant order
+  *   Warden (REAPER_WARDEN / RW_SELF)  ->  Gatekeeper (REAPER_GKI/GKF, per -i)
++ *   ->  Policy Routing's lookup guard (REAPER_PBRD, INPUT only; REAPER-PBR-DNSGUARD)
+  *   ->  rules engine (REAPER_FWI/FWF/FWO)
+  * i.e. every deny-only layer before the one allow-capable layer. A layer's
+  * RETURN now lands back in the front chain and continues to the next layer;
+diff --git a/release/src/router/rc/rwarden.c b/release/src/router/rc/rwarden.c
+index 662c391ba88..1e1d2e4ee66 100644
+--- a/release/src/router/rc/rwarden.c
++++ b/release/src/router/rc/rwarden.c
+@@ -78,6 +78,8 @@
+ #include <pwd.h>	/* 2026-10-20: rw_hits_dir - dnsmasq's run user */
+ #include <signal.h>	/* 2026-10-25: rw_nx_rebuild_bg - is the detached rebuild still running */
+ 
++#define WALLGUARD_PSL_NO_FUNCS
++#include "../wallguard/wallguard_psl.h"	/* REAPER-SRC-SUFFIX: the suffixes Wallguard narrows, for Dreadwatch */
+ #include "rc.h"
+ #include <shared.h>
+ #include "reaper_nv.h"
+@@ -517,10 +519,11 @@ static void rw_emit_ban_conntrack(FILE *f)
+ 	free(list);
+ }
+ 
+-/* The Warden teardown, ONE text with two runners (batch B, 2026-11-05): apply.sh carries it (on the
+- * restart_firewall path it is the only teardown) and rw_teardown_rules() hands the same string to one sh for
+- * stop / disable / shutdown. It used to be written twice - here as 36 doSystem() calls, one shell each, and
+- * again in rw_gen_apply() - with a comment asking that the two be kept in step by hand.
++/* The Warden teardown, ONE text (batch B, 2026-11-05): rw_teardown_rules() hands it to one sh for
++ * stop / disable / shutdown / a deferred apply. It used to be written twice - here as 36 doSystem() calls, one
++ * shell each, and again in rw_gen_apply() - with a comment asking that the two be kept in step by hand.
++ * 2026-12-11 (review 2026-12-10 C-7, REAPER-WARDEN-NOTEAR): apply.sh no longer runs it before its rebuild; see
++ * rw_gen_apply().
+  * Order: the entry chains are unhooked first (REAPER_WARDEN references RW_OUT and RW_DROP; RW_SELF
+  * references RW_SDROP), then the referencing chains, then the drop targets - else -X fails on a
+  * still-referenced chain. Both stacks. v2.6.2: jumps live in the shared front chains (reaper_hook.h); the
+@@ -950,9 +953,15 @@ static void rw_gen_apply(void)
+ 	 * So the slow part now runs first, and the chain is torn down and rebuilt in
+ 	 * the few milliseconds it actually needs. fold.sh (top of the script) still
+ 	 * banks the counters before any of it. */
+-	/* ---- teardown ---- both stacks (dispatch chain before its RW_DROP dep); the text is RW_SH_TEARDOWN,
+-	 * the same one rw_teardown_rules() runs (batch B) */
+-	fputs(RW_SH_TEARDOWN, f);
++	/* reaper 2026-12-11 (review 2026-12-10 C-7) REAPER-WARDEN-NOTEAR: NO teardown here any more. RW_SH_TEARDOWN
++	 * stood here and unhooked, emptied and removed all six chains before the batched build below put them back:
++	 * on every re-apply (a page Apply, a feed update, rwatch's heal) Warden was out of the front chains from the
++	 * teardown to hook.sh. Every chain this build has is declared (`:X - [0:0]`) in its stack's restore payload,
++	 * and a declared chain is emptied and refilled INSIDE the commit, with the jumps into it left in place - so a
++	 * packet meets the old rules or the new ones. The chains this build no longer has (direction "out" or "the
++	 * router's own traffic" switched off) are removed AFTER the commit (below RW_SH_BATCH_COMMIT): jump out of the
++	 * front chain first, then -F, -X. The teardown text stays for stop / disable / a deferred apply
++	 * (rw_teardown_rules), and the refused-payload replay in _rw_commit still runs -N; -F per chain, then per rule. */
+ 	/* 2026-09-28: collect the build below into one restore payload per stack.
+ 	 * fputs, not fprintf: the shim carries literal '%' characters. */
+ 	fputs(RW_SH_BATCH_BEGIN, f);
+@@ -1050,7 +1059,7 @@ static void rw_gen_apply(void)
+ 	if (do_self)
+ 		rw_emit_self_chain(f, "iptables", 0);
+ 	fprintf(f,
+-	  "iptables -N REAPER_WARDEN\n"
++	  "iptables -N REAPER_WARDEN; iptables -F REAPER_WARDEN\n"	/* REAPER-WARDEN-NOTEAR: no teardown empties it first */
+ 	  "iptables -A REAPER_WARDEN -i lo -j RETURN\n"
+ 	  "iptables -A REAPER_WARDEN -p udp --sport 67:68 --dport 67:68 -j RETURN\n"
+ 	  "iptables -A REAPER_WARDEN -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n");
+@@ -1091,7 +1100,7 @@ static void rw_gen_apply(void)
+ 	if (do_self)
+ 		rw_emit_self_chain(f, "ip6tables", 1);
+ 	fprintf(f,
+-	  "ip6tables -N REAPER_WARDEN\n"
++	  "ip6tables -N REAPER_WARDEN; ip6tables -F REAPER_WARDEN\n"
+ 	  "ip6tables -A REAPER_WARDEN -i lo -j RETURN\n"
+ 	  "ip6tables -A REAPER_WARDEN -p udp --sport 546:547 --dport 546:547 -j RETURN\n"
+ 	  "ip6tables -A REAPER_WARDEN -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n");
+@@ -1116,6 +1125,24 @@ static void rw_gen_apply(void)
+ 	/* 2026-09-28: commit both payloads, then put the per-rule wrappers back
+ 	 * before anything that must act immediately (hook.sh's inserts). */
+ 	fputs(RW_SH_BATCH_COMMIT, f);
++	/* REAPER-WARDEN-NOTEAR: the chains this build did not declare - RW_SELF / RW_SDROP with "the router's own
++	 * traffic" off, RW_OUT / RW_ODROP with direction "in" - are left over from an earlier build. The commit above
++	 * already rebuilt everything that referenced them (REAPER_WARDEN no longer jumps to RW_OUT), so they go now:
++	 * RW_SELF's jump out of the OUTPUT front chain first (and a pre-v2.6.2 direct one), then -F, then -X. Before
++	 * hook.sh, so it never sees them. Nothing is emitted when both are on. */
++	if (!do_self || !do_out) {
++		fputs("# chains this build no longer has: unhooked first, then emptied and removed (REAPER-WARDEN-NOTEAR)\n"
++		      "for T in iptables ip6tables; do\n", f);
++		if (!do_self)
++			fputs("  while $T -D " REAPER_HOOK_OUT " -j RW_SELF 2>/dev/null; do :; done\n"
++			      "  while $T -D OUTPUT -j RW_SELF 2>/dev/null; do :; done\n"
++			      "  $T -F RW_SELF 2>/dev/null; $T -X RW_SELF 2>/dev/null\n"
++			      "  $T -F RW_SDROP 2>/dev/null; $T -X RW_SDROP 2>/dev/null\n", f);
++		if (!do_out)
++			fputs("  $T -F RW_OUT 2>/dev/null; $T -X RW_OUT 2>/dev/null\n"
++			      "  $T -F RW_ODROP 2>/dev/null; $T -X RW_ODROP 2>/dev/null\n", f);
++		fputs("done\n", f);
++	}
+ 	fprintf(f, REAPER_HOOK_RUN);	/* v2.6.2: register both stacks in the front chains */
+ 	/* Offloaded/established flows bypass the freshly-hooked chain in the HW
+ 	 * accelerator, so a peer banned via rw_ban keeps its existing flows until
+@@ -1238,7 +1265,11 @@ static void rw_gen_update(int warden)
+ 	  "  $CURLG \"$2\" -o $TMP 2>/dev/null && [ -s $TMP ] || return 1\n"
+ 	  "  GEO_PLAIN=\"$GEO_PLAIN $3\"\n"
+ 	  "}\n"
++	  /* review 2026-12-13: a list rw_geo_ok refused (too wide) was downloaded fine - it said so itself; the lines
++	   * below would add "fetch FAILED" and count a failed download */
++	  "_gwide=0\n"
+ 	  "geo_fail() {\n"
++	  "  if [ \"$_gwide\" = 1 ]; then _gwide=0; return 0; fi\n"
+ 	  "  [ \"$GT\" = 1 ] || { GEO_SKIP=$((GEO_SKIP+1)); return 0; }\n"
+ 	  "  GEO_FAIL=$((GEO_FAIL+1))\n"
+ 	  "  NE=$(ipset -t list $3 2>/dev/null | sed -n 's/.*Number of entries: //p')\n"
+@@ -1273,20 +1304,46 @@ static void rw_gen_update(int warden)
+ 	  "# REAPER-WARDEN-WIDE (review 2026-11-30 F-7): a range is dropped when it OVERLAPS a reserved range, not only when\n"
+ 	  "# its text starts inside one (192.0.0.0/8 holds 192.168.0.0/16, 100.0.0.0/8 the carrier-NAT range), and nothing wider\n"
+ 	  "# than /8 (IPv4) or /16 (IPv6) is taken: no feed and no country lists half of the Internet as one range.\n"
+-	  "# (no ^ in these awk programs: busybox awk has it only with CONFIG_FEATURE_AWK_LIBM; p[] is a doubling table)\n"
+-	  "rw_f4() { awk -F'[./]' 'BEGIN { p[0] = 1; for (i = 1; i <= 32; i++) p[i] = p[i - 1] * 2\n"
++	  "# REAPER-WARDEN-OCTAL (review 2026-12-10 F-10): a number written with a leading zero is refused. awk reads 012 as\n"
++	  "# twelve, ipset (the C library) reads it as octal = ten: an entry 012.x was judged as 12.x and loaded as 10.x,\n"
++	  "# around the reserved-range test above. The same for the length (/024 is /20 to ipset).\n"
++	  "# (no ^ operator in these awk programs: busybox awk has it only with CONFIG_FEATURE_AWK_LIBM; p[] is a doubling table)\n"
++	  "# REAPER-GEO-WIDE4 (2026-12-11): rw_f4 [shortest prefix taken, default 8]. A threat feed keeps 8. A country list\n"
++	  "# passes 4: the aggregated list of one large country holds /6 and /7 ranges, and the floor of 8 left a sixth\n"
++	  "# of that country out of its set in silence. What stops a list that is too wide is the sum of its entries.\n"
++	  "rw_f4() { awk -F'[./]' -v m=\"${1:-8}\" 'BEGIN { p[0] = 1; for (i = 1; i <= 32; i++) p[i] = p[i - 1] * 2\n"
+ 	  "  n = split(\"0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/3\", r, \" \")\n"
+ 	  "  for (i = 1; i <= n; i++) { split(r[i], q, \"[./]\"); rs[i] = ((q[1] * 256 + q[2]) * 256 + q[3]) * 256 + q[4]; re[i] = rs[i] + p[32 - q[5]] - 1 } }\n"
+-	  "  { l = ($5 == \"\") ? 32 : $5 + 0; if ($1 > 255 || $2 > 255 || $3 > 255 || $4 > 255 || l < 8 || l > 32) next\n"
++	  "  { if ($1 ~ /^0[0-9]/ || $2 ~ /^0[0-9]/ || $3 ~ /^0[0-9]/ || $4 ~ /^0[0-9]/ || $5 ~ /^0[0-9]/) next\n"
++	  "    l = ($5 == \"\") ? 32 : $5 + 0; if ($1 > 255 || $2 > 255 || $3 > 255 || $4 > 255 || l < m + 0 || l > 32) next\n"
+ 	  "    a = (($1 * 256 + $2) * 256 + $3) * 256 + $4; z = p[32 - l]; s = int(a / z) * z; e = s + z - 1\n"
+ 	  "    for (i = 1; i <= n; i++) if (s <= re[i] && e >= rs[i]) next\n"
+ 	  "    print }'; }\n"
+-	  "rw_f6() { grep -viE '^(::|0{1,4}:|fe[89ab]|f[cd]|ff)' | awk -F/ '{ if ($2 != \"\" && $2 + 0 < 16) next; print }'; }\n"
+-	  "# do the entries in these files add up to more than a threat list can honestly hold? IPv4: over 2^28 addresses\n"
+-	  "# (1/16 of all of them; the widest shipped feed is about 2^24); IPv6: over 2^56 /64s\n"
+-	  "rw_wide() { cat \"$@\" 2>/dev/null | awk -F/ 'BEGIN { p[0] = 1; for (i = 1; i <= 64; i++) p[i] = p[i - 1] * 2 }\n"
++	  "# REAPER-WARDEN-WIDE2 (review 2026-12-10 C-3): rw_f6 [shortest prefix taken, default 16]. A threat feed passes 29:\n"
++	  "# about a hundred /16 ranges hold every routed IPv6 address and passed the old limits. A country list keeps 16.\n"
++	  "rw_f6() { grep -viE '^(::|0{1,4}:|fe[89ab]|f[cd]|ff)' | awk -F/ -v m=\"${1:-16}\" '{ if ($2 ~ /^0[0-9]/) next; if ($2 != \"\" && $2 + 0 < m + 0) next; print }'; }\n"
++	  "# do the entries in these files add up to more than such a list can honestly hold?\n"
++	  "# rw_wide_n <a> <b> files: over 2^a IPv4 addresses, or over 2^b IPv6 /64s\n"
++	  "rw_wide_n() { _w4=$1; _w6=$2; shift 2; cat \"$@\" 2>/dev/null | awk -F/ -v a=\"$_w4\" -v b=\"$_w6\" 'BEGIN { p[0] = 1; for (i = 1; i <= 64; i++) p[i] = p[i - 1] * 2 }\n"
+ 	  "  { if ($1 ~ /:/) { l = ($2 == \"\") ? 128 : $2 + 0; if (l <= 64) w6 += p[64 - l] } else { l = ($2 == \"\") ? 32 : $2 + 0; if (l <= 32) w4 += p[32 - l] } }\n"
+-	  "  END { exit !(w4 > p[28] || w6 > p[56]) }'; }\n");
++	  "  END { exit !(w4 > p[a + 0] || w6 > p[b + 0]) }'; }\n"
++	  "# a threat list: 2^28 IPv4 addresses (1/16 of all of them; the widest shipped feed is about 2^24), 2^44 /64s (a /20)\n"
++	  "rw_wide() { rw_wide_n 28 44 \"$@\"; }\n"
++	  "# one feed's filtered entries ($TMP.f) join the merged file $1 unless that feed alone is too wide: one wrong or\n"
++	  "# hostile feed is left out and named ($2), the others still update\n"
++	  "rw_take() { if rw_wide $TMP.f; then logger -t rwarden \"threat feed $2: its entries alone add up to more than a threat list can hold - this feed is left out\"\n"
++	  "  else cat $TMP.f >> \"$1\"; fi; rm -f $TMP.f; }\n"
++	  "# a country list ($TMP, as fetched): 2^31 IPv4 addresses (the rules engine's limit for a fetched country list,\n"
++	  "# rc/reaper_fw.c REAPER-FW-LISTS-WIDE) and 2^53 /64s (two /12 blocks; every routed IPv6 address together is about\n"
++	  "# 2^55, so the engine's 2^60 would let all of it through). rw_geo_ok <4|6> <country>: 1 = too wide, not loaded\n"
++	  "rw_geo_ok() {\n"
++	  "  if [ \"$1\" = 4 ]; then grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 4 > $TMP.g\n"
++	  "    _gw=$(grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-3]$' $TMP | wc -l)\n"
++	  "    [ \"$_gw\" -gt 0 ] && logger -t rwarden \"country list $2: $_gw range(s) wider than /4 are not taken - the rest of the list is used\"\n"
++	  "  else grep -oiE '([0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(/[0-9]{1,3})?' $TMP | rw_f6 > $TMP.g; fi\n"
++	  "  if rw_wide_n 31 53 $TMP.g; then rm -f $TMP.g; logger -t rwarden \"country list $2 (IPv$1): its entries add up to more than a country list can hold - NOT loaded\"; _gwide=1; return 1; fi\n"
++	  "  rm -f $TMP.g; return 0\n"
++	  "}\n");
+ 	if (!warden)
+ 		goto domains;
+ 	fprintf(f,
+@@ -1303,17 +1360,17 @@ static void rw_gen_update(int warden)
+ 			if (!fd) continue;
+ 			fprintf(f,
+ 			  "if $CURL '%s' -o $TMP 2>/dev/null; then\n"
+-			  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 >> $NEW\n"
++			  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 > $TMP.f; rw_take $NEW \"%s\"\n"
+ 			  "  OK=1\n"
+ 			  "else\n"
+ 			  "  logger -t rwarden \"threat feed fetch FAILED: %s\"\n"
+-			  "fi\n", fd->url, fd->url);
++			  "fi\n", fd->url, tok, fd->url);
+ 			if (fd->url6)
+ 				fprintf(f,
+ 				  "if $CURL '%s' -o $TMP 2>/dev/null; then\n"
+-				  "  grep -oiE '([0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(/[0-9]{1,3})?' $TMP | rw_f6 >> $NEW6\n"
++				  "  grep -oiE '([0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(/[0-9]{1,3})?' $TMP | rw_f6 29 > $TMP.f; rw_take $NEW6 \"%s (IPv6)\"\n"
+ 				  "  OK=1\n"
+-				  "fi\n", fd->url6);
++				  "fi\n", fd->url6, tok);
+ 		}
+ 		free(list);
+ 	}
+@@ -1361,29 +1418,29 @@ static void rw_gen_update(int warden)
+ 			if (strstr(u4, "$APIkey")) {
+ 				fprintf(f,
+ 				  "if %s; then\n"
+-				  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 >> $NEW\n"
++				  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 > $TMP.f; rw_take $NEW \"%s\"\n"
+ 				  "  OK=1\n"
+ 				  "elif [ $? = 99 ]; then\n"
+ 				  "  logger -t rwarden \"custom feed has no API key saved, not fetched: %s\"\n"
+ 				  "else\n"
+ 				  "  logger -t rwarden \"custom feed fetch FAILED: %s\"\n"
+-				  "fi\n", fx, nm, nm);
++				  "fi\n", fx, nm, nm, nm);
+ 			} else {
+ 				fprintf(f,
+ 				  "if %s; then\n"
+-				  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 >> $NEW\n"
++				  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 > $TMP.f; rw_take $NEW \"%s\"\n"
+ 				  "  OK=1\n"
+ 				  "else\n"
+ 				  "  logger -t rwarden \"custom feed fetch FAILED: %s\"\n"
+-				  "fi\n", fx, nm);
++				  "fi\n", fx, nm, nm);
+ 			}
+ 			if (rw_field(tok, 2, u6, sizeof(u6)) && *u6 && rw_valid_feedurl(u6)) {
+ 				rw_cfeed_fetch(fx, sizeof(fx), u6, nrec);
+ 				fprintf(f,
+ 				  "if %s; then\n"
+-				  "  grep -oiE '([0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(/[0-9]{1,3})?' $TMP | rw_f6 >> $NEW6\n"
++				  "  grep -oiE '([0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(/[0-9]{1,3})?' $TMP | rw_f6 29 > $TMP.f; rw_take $NEW6 \"%s (IPv6)\"\n"
+ 				  "  OK=1\n"
+-				  "fi\n", fx);
++				  "fi\n", fx, nm);
+ 			}
+ 		}
+ 		free(list);
+@@ -1457,18 +1514,18 @@ static void rw_gen_update(int warden)
+ 			fprintf(f,
+ 			  "ipset create rw_g_%s hash:net maxelem " RW_GEO_MAXELEM_S " -exist\n"
+ 			  "if geo_get \"https://www.ipdeny.com/ipblocks/data/aggregated/%s-aggregated.zone\" "
+-			  "\"https://www.ipdeny.com/ipblocks/data/countries/%s.zone\" %s; then\n"
++			  "\"https://www.ipdeny.com/ipblocks/data/countries/%s.zone\" %s && rw_geo_ok 4 %s; then\n"
+ 			  "  ipset create rw_g_%s_t hash:net maxelem " RW_GEO_MAXELEM_S " -exist; ipset flush rw_g_%s_t\n"
+-			  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 | sed 's/^/add rw_g_%s_t /' > $TMP.rst\n"
++			  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 4 | sed 's/^/add rw_g_%s_t /' > $TMP.rst\n"
+ 			  "  if ! ipset restore -! < $TMP.rst 2>/dev/null; then\n"
+ 			  "    logger -t rwarden \"geo v4 batch restore hit a bad entry (%s) - per-entry fallback\"\n"
+ 			  "    ipset flush rw_g_%s_t\n"
+-			  "    grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 | while read n; do ipset add rw_g_%s_t $n -exist; done\n"
++			  "    grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 4 | while read n; do ipset add rw_g_%s_t $n -exist; done\n"
+ 			  "  fi\n"
+ 			  "  ipset swap rw_g_%s_t rw_g_%s; ipset destroy rw_g_%s_t\n"
+ 			  "  OK=1\n"
+ 				  "else geo_fail v4 %s rw_g_%s; fi\n",
+-			  cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc);
++			  cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc);
+ 			/* IPv6 (same batch + fallback shape). reaper v2.6.1: a few
+ 			 * countries have NO v6 zone upstream (ipdeny 404s for kp), which
+ 			 * logged "geo v6 fetch FAILED ... keeping last-good" on every
+@@ -1483,7 +1540,7 @@ static void rw_gen_update(int warden)
+ 			fprintf(f,
+ 			  "ipset create rw_g6_%s hash:net family inet6 maxelem " RW_GEO_MAXELEM_S " -exist\n"
+ 			  "if geo_get \"https://www.ipdeny.com/ipv6/ipaddresses/aggregated/%s-aggregated.zone\" "
+-			  "\"https://www.ipdeny.com/ipv6/ipaddresses/blocks/%s.zone\" \"%s(v6)\"; then\n"
++			  "\"https://www.ipdeny.com/ipv6/ipaddresses/blocks/%s.zone\" \"%s(v6)\" && rw_geo_ok 6 %s; then\n"
+ 			  "  ipset create rw_g6_%s_t hash:net family inet6 maxelem " RW_GEO_MAXELEM_S " -exist; ipset flush rw_g6_%s_t\n"
+ 			  "  grep -oiE '([0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(/[0-9]{1,3})?' $TMP | rw_f6 | sed 's/^/add rw_g6_%s_t /' > $TMP.rst\n"
+ 			  "  if ! ipset restore -! < $TMP.rst 2>/dev/null; then\n"
+@@ -1494,7 +1551,7 @@ static void rw_gen_update(int warden)
+ 			  "  ipset swap rw_g6_%s_t rw_g6_%s; ipset destroy rw_g6_%s_t\n"
+ 			  "  OK=1\n"
+ 				  "else geo_fail v6 %s rw_g6_%s; fi\n",
+-			  cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc);
++			  cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc);
+ 		}
+ 		free(list);
+ 		/* One closing line per run that a user can act on. The per-fetch lines
+@@ -1623,9 +1680,28 @@ domains:
+ 	  "    tr ' ,<>' '\\n' < $RW_DNSA 2>/dev/null\n"
+ 	  "    sed -n 's|^custom[1-8] https://\\([^/:?#]*\\).*|\\1|p' $TMP.cs 2>/dev/null\n"
+ 	  "    # REAPER-SRC-LISTTYPE (owner 2026-12-09): the names of your Allow sources that are ticked\n"
+-	  "    for _i in $DALW; do case \"$DF\" in *\" $_i \"*) [ -s $RW_DNSC.$_i.last ] && head -n $RW_DALW_CAP $RW_DNSC.$_i.last ;; esac; done\n"
+-	  "  } | tr 'A-Z' 'a-z' | grep -E '^[a-z0-9]([a-z0-9-]{0,62}\\.)*[a-z][a-z0-9-]{0,62}$' | sort -u > $TMP.ex\n"
+-	  "  awk 'FILENAME==ARGV[1] { x[$1]=1; next } { d=$1; if (d in x) next; n=split(d, p, \".\"); s=\"\"; for (i=n; i>1; i--) { s=(s==\"\" ? p[i] : p[i] \".\" s); if (s in x) next } print }' $TMP.ex -\n"
++	  "    # REAPER-SRC-SUFFIX (review 2026-12-10, C-4): a name of an Allow source that is a public suffix (co.uk,\n"
++	  "    # github.io - wallguard/wallguard_psl.h, the table Wallguard uses) is exempt by itself, marked =, not with the\n"
++	  "    # names under it. The operator's own never-block list above is the operator's choice and is not narrowed.\n"
++	  "    for _i in $DALW; do case \"$DF\" in *\" $_i \"*) [ -s $RW_DNSC.$_i.last ] && head -n $RW_DALW_CAP $RW_DNSC.$_i.last ;; esac; done | tr 'A-Z' 'a-z' |\n"
++	  "      awk -v reg='" WALLGUARD_PSL_REG "' -v host='" WALLGUARD_PSL_HOST "' 'BEGIN { n = split(reg, a, \" \"); for (i = 1; i <= n; i++) R[a[i]] = 1; n = split(host, a, \" \"); for (i = 1; i <= n; i++) H[a[i]] = 1 }\n"
++	  "        { d = $1; m = split(d, q, \".\"); if ((d in H) || (m == 2 && length(q[2]) == 2 && (q[1] in R))) print \"=\" d; else print d }'\n"
++	  "  } | tr 'A-Z' 'a-z' | grep -E '^=?[a-z0-9]([a-z0-9-]{0,62}\\.)*[a-z][a-z0-9-]{0,62}$' | sort -u > $TMP.ex\n"
++	  "  awk 'FILENAME==ARGV[1] { if (substr($1, 1, 1) == \"=\") e[substr($1, 2)] = 1; else x[$1] = 1; next } { d=$1; if ((d in x) || (d in e)) next; n=split(d, p, \".\"); s=\"\"; for (i=n; i>1; i--) { s=(s==\"\" ? p[i] : p[i] \".\" s); if (s in x) next } print }' $TMP.ex -\n"
++	  "}\n"
++	  "# REAPER-SRC-ORIGIN (review 2026-12-10, C-4): a fetched feed's kept download names its kind (a = an Allow source,\n"
++	  "# c = one that blocks) and address in <slot>.src. A slot whose type or address changed while its next fetch failed\n"
++	  "# kept the old copy and read it under the NEW type - a block list became never-block names. Such a copy is removed\n"
++	  "# before anything reads it; one without .src (kept by v4.0.1 or older) only when the slot is now an Allow source.\n"
++	  "rw_dorigin() {\n"
++	  "  case \"$DALW\" in *\" $1 \"*) _dsk=\"a $2\" ;; *) _dsk=\"c $2\" ;; esac\n"
++	  "  [ -f $RW_DNSC.$1.last ] || return 0\n"
++	  "  _dso=$(cat $RW_DNSC.$1.src 2>/dev/null)\n"
++	  "  [ \"$_dso\" = \"$_dsk\" ] && return 0\n"
++	  "  [ -z \"$_dso\" ] && [ \"${_dsk%% *}\" = c ] && return 0\n"
++	  "  rm -f $RW_DNSC.$1.last $RW_DNSC.$1.src\n"
++	  "  logger -t rwarden \"threat domains: $1 - the kept download was made for another type or address of this source and is not used\"\n"
++	  "  return 0\n"
+ 	  "}\n"
+ 	  "# one feed: fetch and parse into its own .last file, which a failed fetch keeps (so one\n"
+ 	  "# feed's outage never shrinks the list to the other feed); prints the names it contributed.\n"
+@@ -1637,11 +1713,11 @@ domains:
+ 	  "    _sid=\"$(date -r \"$2\" +%s 2>/dev/null) $(wc -c < \"$2\" 2>/dev/null | tr -d ' ')\"\n"
+ 	  "    if [ ! -s $RW_DNSC.$1.last ] || [ \"$_sid\" != \"$(cat $RW_DNSC.$1.src 2>/dev/null)\" ]; then rw_dom < \"$2\" > $RW_DNSC.$1.last 2>/dev/null; echo \"$_sid\" > $RW_DNSC.$1.src; fi\n"
+ 	  "    echo ok > $TMP.st.$1\n"
+-	  "  elif _why=$(rw_dsrc \"$1\" \"$2\" \"$3\"); then\n"
++	  "  elif rw_dorigin \"$1\" \"$2\"; _why=$(rw_dsrc \"$1\" \"$2\" \"$3\"); then\n"
+ 	  "    # a list that parses to nothing (an error page served as 200, a format change) keeps the\n"
+ 	  "    # previous download instead of emptying the feed\n"
+ 	  "    rw_dom < $TMP > $TMP.p\n"
+-	  "    if [ -s $TMP.p ]; then mv -f $TMP.p $RW_DNSC.$1.last; echo ok > $TMP.st.$1\n"
++	  "    if [ -s $TMP.p ]; then mv -f $TMP.p $RW_DNSC.$1.last; echo \"$_dsk\" > $RW_DNSC.$1.src; echo ok > $TMP.st.$1\n"
+ 	  "    else rm -f $TMP.p; logger -t rwarden \"threat domains: $1 downloaded but held no usable names - $( [ -s $RW_DNSC.$1.last ] && echo 'keeping the previous download' || echo 'no previous download')\"; echo failed > $TMP.st.$1; fi\n"
+ 	  "  else _r=$?; logger -t rwarden \"threat domains: $1 fetch FAILED ($_why) - $( [ -s $RW_DNSC.$1.last ] && echo 'keeping the previous download' || echo 'no previous download')\"; if [ \"$_r\" = 99 ]; then echo key > $TMP.st.$1; else echo failed > $TMP.st.$1; fi; fi\n"
+ 	  "  if [ -f $RW_DNSC.$1.last ]; then wc -l < $RW_DNSC.$1.last | tr -d ' '; else echo 0; fi\n"
+@@ -1691,7 +1767,7 @@ domains:
+ 	  "    esac\n"
+ 	  "    DS=$((DS+${_n:-0})); case \"$DF\" in *\" $_id \"*) DSUM=\"$DSUM${DSUM:+, }$_id ${_n:-0}\";; esac\n"
+ 	  "  done < $TMP.cs\n"
+-	  "  for _i in $RW_DCUST; do case \" $DCUST \" in *\" $_i \"*) ;; *) rm -f $RW_DNSC.$_i.last ;; esac; done\n"
++	  "  for _i in $RW_DCUST; do case \" $DCUST \" in *\" $_i \"*) ;; *) rm -f $RW_DNSC.$_i.last $RW_DNSC.$_i.src ;; esac; done\n"
+ 	  "  if [ \"$DS\" -gt 0 ]; then\n"
+ 	  "    # 2026-10-22: \"<name> <list>\" in priority order; each name counts once, under the first list\n"
+ 	  "    # that has it. The limit used to cut the merged list ALPHABETICALLY: Threatview growing to 550k\n"
+@@ -2335,7 +2411,7 @@ void stop_rwarden(void)
+ }
+ 
+ /* stop_rwarden()'s body. teardown = 0 (batch B, 2026-11-05) is start_rwarden() about to run apply.sh at
+- * once: that script removes the same chains itself (RW_SH_TEARDOWN) right before it rebuilds them, so the C
++ * once: that script rebuilds the same chains itself (in place since 2026-12-11, REAPER-WARDEN-NOTEAR), so the C
+  * teardown here was the second of two per arm - and it left the box with no Warden chain for the whole set
+  * create and cache replay in between. Every other caller (disable, shutdown, a deferred or failed apply)
+  * still tears down here. */
+@@ -2570,6 +2646,15 @@ static void rw_seed_allow(void)
+ #define RW_LISTSRC_NAMES "ripe.net hackertarget.com"
+ #define RW_SEED_MARK_LISTSRC_DNS REAPER_RW_DIR "/.seed_listsrc_dns"
+ 
++/* REAPER-REVIEW-SEEDS-CONST (review 2026-12-10, D-8): every entry a seed of this firmware can add, per list -
++ * the only entries the Security Review adopts as "the firmware's own" (rc/rwatch.c writes them into its
++ * script). which: 0 = the Warden allow list, 1 = Dreadwatch's never-block list. A new seed joins here. */
++const char *rwarden_seed_tokens(int which)
++{
++	return which == 0 ? RW_GEO_HOST_IP " " RW_ABUSECH_IPS " " RW_LE_IPS " " RW_LISTSRC_IPS
++	                  : RW_DNSALLOW_SEED " " RW_LISTSRC_NAMES;
++}
++
+ void rwarden_listsrc_seed(void)
+ {
+ 	if (!f_exists(REAPER_RW_DIR "/.committed"))
+@@ -2776,9 +2861,10 @@ void start_rwarden(void)
+ 	if (nvram_match("rwarden_dir", "out"))
+ 		nvram_set("rwarden_dir", "both");
+ 	/* batch B (2026-11-05): ONE teardown per arm. When apply.sh runs below at once - routing on, Warden on, a
+-	 * firewall build since boot: the same tests that lead there - its own RW_SH_TEARDOWN removes the chains
+-	 * right before the rebuild, so the stop keeps them (and Warden stays armed through the set create and the
+-	 * cache replay). A deferred or failed apply tears down below instead: the state stop-then-apply left. */
++	 * firewall build since boot: the same tests that lead there - it rebuilds the chains in place (2026-12-11,
++	 * REAPER-WARDEN-NOTEAR: no teardown before the rebuild), so the stop keeps them (and Warden stays armed through
++	 * the set create, the cache replay and the commit). A deferred or failed apply tears down below instead: the
++	 * state stop-then-apply left. */
+ 	arm_now = is_routing_enabled() && nvram_match("rwarden_enable", "1") && f_exists(REAPER_FW_BUILT_MARK);
+ 	rw_stop(!arm_now);
+ 	rw_dns_sync();		/* 2026-10-19: before the early returns - it handles the off case itself */
+@@ -2823,12 +2909,23 @@ void start_rwarden(void)
+ 	/* apply.sh exits non-zero when the LAN is not up yet (cold boot): expected,
+ 	 * not an error - the firewall hook re-runs the same script and arms the
+ 	 * moment the LAN appears (the Gatekeeper cold-boot deferral pattern). */
+-	else if (warden && (!reaper_script_ok(RW_APPLY) || system("sh " RW_APPLY) != 0)) {
++	else if (warden) {
++		/* REAPER-RW-LOCK (review 2026-12-13): under the firewall lock, as every other writer of these tables is
++		 * (start_firewall and its tail, Gatekeeper, the rules engine, guest isolation, Policy Routing). This run
++		 * had none: at boot it could overlap the WAN-up firewall build, and on this iptables (no xtables lock, a
++		 * commit replaces the whole table) one writer can drop the other's rules or front-chain jump. Never
++		 * reached from inside start_firewall() (callers: start_services, the rwarden service), so no second lock
++		 * in one process; the firewall's tail runs the same script under the same lock. */
++		int wlock = file_lock("firewall");
++		int wbad = !reaper_script_ok(RW_APPLY) || system("sh " RW_APPLY) != 0;
++
+ 		/* batch B: apply.sh defers BEFORE its teardown, so the chains rw_stop(0) kept are still up -
+ 		 * remove them, as the old stop-then-apply had */
+-		if (arm_now)
++		if (wbad && arm_now)
+ 			rw_teardown_rules();
+-		logmessage("rwarden", "LAN not ready at boot - protection deferred, re-arms on firewall hook");
++		file_unlock(wlock);
++		if (wbad)
++			logmessage("rwarden", "LAN not ready at boot - protection deferred, re-arms on firewall hook");
+ 	}
+ 	/* schedule feed refresh (default daily 04:30) unless user set rwarden_sched.
+ 	 * cru convention (rc/wireguard.c): schedule + command are ONE quoted arg. */
+diff --git a/release/src/router/reaper_fwsim/reaper_fwsim.c b/release/src/router/reaper_fwsim/reaper_fwsim.c
+index 30e0b402c5b..ba033896ca2 100644
+--- a/release/src/router/reaper_fwsim/reaper_fwsim.c
++++ b/release/src/router/reaper_fwsim/reaper_fwsim.c
+@@ -47,7 +47,7 @@
+ #include <shared.h>
+ #endif
+ 
+-#define FWSIM_VER	"1.16"
++#define FWSIM_VER	"1.17"
+ /* v1.16 (image 2, 2026-11-19): the opt-in paths across guest isolation - a guest network reaches its chosen
+  * main-network devices (G5), device discovery (G6), and Firewall > Zone policies may open one-way paths from the main
+  * network into isolated guest networks (F2 judged, plus a reverse-DROP companion). REAPER-FWSIM-GUESTCROSS below. */
+@@ -1032,6 +1032,14 @@ static int ifmatch(const char *spec, int neg, const char *actual)
+ static int in_range(int v, int lo, int hi) { return v >= lo && v <= hi; }
+ 
+ /* 1 = matches, 0 = does not */
++/* REAPER-FWSIM-SETMAC (review 2026-12-10 C-11): a set match `src` is also asked with the packet's MAC when the
++ * witness carries one. The AiMesh node set (reaper_aimesh) is hash:mac: asked with the address alone it never
++ * matched, so the walker showed an engine, Gatekeeper or Policy Routing rule as enforced for a node MAC that the
++ * kernel returns before. A set of addresses never holds a MAC and a MAC set never an address (ipset refuses the
++ * other form), so asking both forms cannot make a wrong match. */
++static int mac_in_set(const char *set, const char *mac);
++static int mac_shape(const char *s, size_t n);
++
+ static int rule_match(const struct rule *r, const struct pkt *p)
+ {
+ 	int m, k;
+@@ -1054,7 +1062,12 @@ static int rule_match(const struct rule *r, const struct pkt *p)
+ 	}
+ 	if (r->has_tf) { m = ((p->tflags & r->tf_mask) == (r->tf_comp & r->tf_mask)); if (p->proto != 6) m = 0; if (r->tf_neg ? m : !m) return 0; }
+ 	if (r->has_mac) { m = p->mac[0] && !strcasecmp(r->mac, p->mac); if (r->mac_neg ? m : !m) return 0; }
+-	if (r->has_set) { m = set_test(r->set, r->set_dir == 2 ? &p->dst : &p->src); if (r->set_neg ? m : !m) return 0; }
++	if (r->has_set) {
++		m = set_test(r->set, r->set_dir == 2 ? &p->dst : &p->src);
++		if (!m && r->set_dir != 2 && p->mac[0] && mac_shape(p->mac, strlen(p->mac)))
++			m = mac_in_set(r->set, p->mac);	/* REAPER-FWSIM-SETMAC */
++		if (r->set_neg ? m : !m) return 0;
++	}
+ 	if (r->has_ct) { m = (r->ct & p->ct) != 0; if (r->ct_neg ? m : !m) return 0; }
+ 	if (r->ctdir) { m = (r->ctdir == 1); if (r->ctdir_neg ? m : !m) return 0; }
+ 	if (r->has_codp) { m = in_range(p->natted ? p->odport : p->dport, r->codp_lo, r->codp_hi); if (r->codp_neg ? m : !m) return 0; }
+@@ -1604,8 +1617,10 @@ static void eval_all(void)
+ /* shape rows: id|feature|fam|shape|<predicate>|||||expect              */
+ /* ------------------------------------------------------------------ */
+ struct subst { const char *key; char val[64]; };
+-static struct subst subs[16]; static int nsubs = 0;
+-static void sub_set(const char *k, const char *v) { if (nsubs < 16) { subs[nsubs].key = k; snprintf(subs[nsubs].val, sizeof(subs[0].val), "%s", v ? v : ""); nsubs++; } }
++/* v1.17: 24 slots. The table held 16 and was exactly full; a seventeenth placeholder ($WAN6DST) was dropped in
++ * silence and took the last one set ($NAT) with it - every NAT row read "n/a". The host suite caught it. */
++static struct subst subs[24]; static int nsubs = 0;
++static void sub_set(const char *k, const char *v) { if (nsubs < 24) { subs[nsubs].key = k; snprintf(subs[nsubs].val, sizeof(subs[0].val), "%s", v ? v : ""); nsubs++; } }
+ static const char *sub_get(const char *k) { int i; for (i = 0; i < nsubs; i++) if (!strcmp(subs[i].key, k)) return subs[i].val; return NULL; }
+ 
+ /* $NAME substitution; returns -1 (and names the placeholder) when one has no value */
+@@ -1774,6 +1789,30 @@ static const char *wandst_pick(void)
+ 	snprintf(why, 120, "every candidate destination is in a destination set - WAN-bound rows witness to %s", c4[0]);
+ 	return c4[0];
+ }
++/* v1.17 (field report 2026-12-13, REAPER-FWSIM-V6DST): the IPv6 twin. A1v6 aimed at one fixed resolver address on
++ * tcp/443; with the Encrypted DNS block on, that address sits in the DoH set and "LAN host reaches the WAN over
++ * IPv6" read Unsuccessful on a router whose IPv6 worked - the picture the IPv4 rows were cured of on 2026-11-06.
++ * The old address stays first, so a box that does not block it keeps its witness text; then the other public
++ * resolvers, then two documentation addresses (a threat feed may hold the first range, hardly the second). */
++static char wan6dst_why[120];
++static const char *wandst6_pick(void)
++{
++	static const char *c6[] = { "2606:4700:4700::1111", "2620:fe::fe", "2001:4860:4860::8888", "2001:db8:ffff::9", "3fff:0:ffff::9" };
++	const int nc = (int)(sizeof(c6) / sizeof(c6[0]));
++	int ci;
++	struct addr a;
++
++	wan6dst_why[0] = 0;
++	for (ci = 0; ci < nc; ci++) {
++		if (addr_parse(c6[ci], 6, &a) != 0) continue;
++		if (!set_claims(&fw6, 2, &a)) {
++			if (ci) snprintf(wan6dst_why, 120, "%s is in a destination set - IPv6 WAN-bound rows witness to %s", c6[0], c6[ci]);
++			return c6[ci];
++		}
++	}
++	snprintf(wan6dst_why, 120, "every candidate IPv6 destination is in a destination set - IPv6 WAN-bound rows witness to %s", c6[0]);
++	return c6[0];
++}
+ /* The admin access restriction also gates WAN web/SSH: the first enabled v4
+  * entry OUTSIDE the LAN is the only WAN address the admin allowed. */
+ static int acc_wan_pick(const struct addr *lan4, char *out, size_t ol)
+@@ -2168,6 +2207,7 @@ static void gen_witnesses(void)
+ 	/* placeholders for the static file */
+ 	sub_set("LANIF", lan_ifname); sub_set("WANIF", wan_ifname); sub_set("WAN6IF", wan6_ifname);
+ 	sub_set("WANSRC", wansrc); sub_set("WAN6SRC", wansrc_pick(6)); sub_set("WANDST", wandst);
++	sub_set("WAN6DST", wandst6_pick());
+ 	used_from_nv();
+ 	if (lan4) {
+ 		char was[48];
+@@ -3310,13 +3350,14 @@ static void write_json(const char *path, int skeleton)
+ 	 * (owner, 2026-09-16) - it informs, it never declares a failure and
+ 	 * nothing acts on it. Consumers key off this field. */
+ 	fprintf(f, "{\"ok\":1,\"ver\":\"%s\",\"mode\":\"advisory\",\"ts\":%ld,\"uptime\":%ld,\"family\":%d,\"skeleton\":%d,\"v4\":%d,\"v6\":%d,"
+-		   "\"wansrc\":\"%s\",\"wansrc_note\":\"%s\",\"wan6src\":\"%s\",\"wan6src_note\":\"%s\",\"lanhost\":\"%s\",\"lanhost_note\":\"%s\",\"wandst\":\"%s\",\"wandst_note\":\"%s\","
++		   "\"wansrc\":\"%s\",\"wansrc_note\":\"%s\",\"wan6src\":\"%s\",\"wan6src_note\":\"%s\",\"lanhost\":\"%s\",\"lanhost_note\":\"%s\",\"wandst\":\"%s\",\"wandst_note\":\"%s\",\"wan6dst\":\"%s\",\"wan6dst_note\":\"%s\","
+ 		   "\"summary\":{\"total\":%d,\"green\":%d,\"red\":%d,\"held\":%d,\"depends\":%d,\"na\":%d},\"witnesses\":[",
+ 		FWSIM_VER, (long)time(NULL), up, opt_family, skeleton, fw4.loaded, fw6.loaded,
+ 		sub_get("WANSRC") ? sub_get("WANSRC") : "", wansrc_why,
+ 		sub_get("WAN6SRC") ? sub_get("WAN6SRC") : "", wan6src_why,
+ 		sub_get("LANHOST") ? sub_get("LANHOST") : "", lanhost_why,
+ 		sub_get("WANDST") ? sub_get("WANDST") : "", wandst_why,
++		sub_get("WAN6DST") ? sub_get("WAN6DST") : "", wan6dst_why,
+ 		nwit, green, red, held, dep, na);
+ 	for (i = 0; i < nwit; i++) {
+ 		struct witness *w = &wit[i]; char wtxt[400];
+@@ -3390,7 +3431,18 @@ static void ifaces_from_nv(void)
+ 	 * v4 interface and still expect a 6in4 box to be walked over its tunnel. */
+ 	{
+ 		static char w6buf[20]; const char *svc = nv_get("ipv6_service"), *ifn6 = NULL;
+-		if (!strcmp(svc, "6in4") || !strcmp(svc, "6to4") || !strcmp(svc, "6rd")) { snprintf(w6buf, sizeof(w6buf), "v6tun%d", u); ifn6 = w6buf; }
++		/* v1.17 (2026-12-13, REAPER-FWSIM-V6UNIT): IPv6 lives on WAN unit 0 whichever unit is primary. This firmware
++		 * is built without the per-WAN IPv6 option, so shared/rtstate.c wan_primary_ifunit_ipv6() answers 0 and stock
++		 * writes its v6 WAN rules against get_wan6_ifname(0). With the second WAN primary the v6 rows used to be
++		 * walked over that WAN's interface: a false red on the way out, and the WAN-side drop rows judged on an
++		 * interface no v6 rule names. Only that case changes; a box with unit 0 primary is walked as before. */
++		if (u == 1 && svc[0] && strcmp(svc, "disabled")) {
++			const char *p0 = nv_get("wan0_proto");
++			int ppp0 = !strcmp(p0, "pppoe") || !strcmp(p0, "pptp") || !strcmp(p0, "l2tp");
++			if (!strcmp(svc, "6in4") || !strcmp(svc, "6to4") || !strcmp(svc, "6rd")) { snprintf(w6buf, sizeof(w6buf), "v6tun0"); ifn6 = w6buf; }
++			else ifn6 = nv_get(ppp0 && nv_is("ipv6_ifdev", "ppp") ? "wan0_pppoe_ifname" : "wan0_ifname");
++		}
++		else if (!strcmp(svc, "6in4") || !strcmp(svc, "6to4") || !strcmp(svc, "6rd")) { snprintf(w6buf, sizeof(w6buf), "v6tun%d", u); ifn6 = w6buf; }
+ 		else if (ppp && svc[0] && strcmp(svc, "disabled") && !nv_is("ipv6_ifdev", "ppp")) ifn6 = nv_get(u ? "wan1_ifname" : "wan0_ifname");
+ 		if (ifn6 && ifn6[0]) { if (ifn6 != w6buf) { snprintf(w6buf, sizeof(w6buf), "%s", ifn6); } wan6_ifname = w6buf; }
+ 		else wan6_ifname = wan_ifname;
+diff --git a/release/src/router/reaper_fwsim/witness.static b/release/src/router/reaper_fwsim/witness.static
+index 8d291d0945c..16a5e9b15ff 100644
+--- a/release/src/router/reaper_fwsim/witness.static
++++ b/release/src/router/reaper_fwsim/witness.static
+@@ -35,7 +35,9 @@ H7b|Invalid-state packets to the router are dropped|4|$WANIF|$WANSRC|$WANIP|tcp|
+ # $WAN6IF is the IPv6 WAN face (walker v1.9, 2026-10-08): the same device as
+ # $WANIF on a native box, v6tun<unit> on a 6in4/6to4/6rd one - stock writes its
+ # v6 WAN rules against that device, so a WAN-side v6 witness must arrive on it.
+-A1v6|LAN host reaches the WAN over IPv6|6|$LANIF|$LAN6HOST|2606:4700:4700::1111|tcp|443|NEW|ACCEPT||$LANMAC
++# $WAN6DST (walker v1.17, 2026-12-13): picked like $WANDST - the first candidate no IPv6 destination set claims.
++# It was one fixed resolver address, which the Encrypted DNS block refuses on tcp/443.
++A1v6|LAN host reaches the WAN over IPv6|6|$LANIF|$LAN6HOST|$WAN6DST|tcp|443|NEW|ACCEPT||$LANMAC
+ A3v6|LAN host resolves DNS at the router over IPv6|6|$LANIF|$LAN6HOST|$RTR6|udp|53|NEW|RESOLVED||$LANMAC
+ A4v6|Unsolicited WAN IPv6 traffic never reaches a LAN host|6|$WAN6IF|$WAN6SRC|$LAN6HOST|tcp|445|NEW|DROP
+ A6v6|WAN IPv6 management is closed|6|$WAN6IF|$WAN6SRC|$WAN6IP|tcp|80|NEW|DROP
+-- 
+2.25.1
+

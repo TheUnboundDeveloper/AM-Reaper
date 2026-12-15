@@ -33,7 +33,8 @@ WANT = {
     "adaptiveqos_rog.asp": "Reaper_QoS.asp",
     "advanced_applist_content.asp": "Reaper_USBApps.asp", "advanced_aidisk_webdav.asp": "Reaper_USBApps.asp",
     "apps_test.asp": "Reaper_USBApps.asp", "getsharelink.asp": "Reaper_USBApps.asp",
-    "advanced_notification_content.asp": "Main_ReaperDash.asp", "advanced_privacy.asp": "Main_ReaperDash.asp",
+    "advanced_notification_content.asp": "Reaper_Firewall.asp?t=alerts",   # 2026-12-09 (REAPER-ALERTS): Reaper has alerts now
+    "advanced_privacy.asp": "Main_ReaperDash.asp",
     "advanced_web_account_binding.asp": "Main_ReaperDash.asp", "aiprotection_group.asp": "Main_ReaperDash.asp",
     "aiprotection_homeprotection.asp": "Main_ReaperDash.asp", "gameboost_rog.asp": "Main_ReaperDash.asp",
     "gamedashboard.asp": "Main_ReaperDash.asp", "gearaccelerator.asp": "Main_ReaperDash.asp",

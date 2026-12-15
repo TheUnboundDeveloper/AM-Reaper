@@ -119,8 +119,10 @@ if os.path.isfile(os.path.join(R, "rc/reaper_legacy_blobs_shim.c")):
           and re.search(r"\nvoid init_switch\(\)\n\{\n\tint model = get_model\(\);\n\n(?:\t/\*.*?\*/\n)?\tinit_switch_pre\(\);\n", ib, re.S) is not None)
     check("no late init_switch_pre() after start_services() (init.c)",
           "move init_switch_pre() here" not in ini and not any(o in ini for o in old))
-    check("CVE-2026-19386 config-upload route served for the BQ16 Pro and the BQ16",
-          "#if !defined(RTCONFIG_REAPER_LEGACY_BLOBS) || defined(BQ16_PRO) || defined(BQ16)\t" in web)
+    # 2026-12-11 (REAPER-STOCKDOORS): the config-upload route is gone on every model, so the model guard went with it
+    check("CVE-2026-19386 config-upload route: served on no model (no row, no model guard left)",
+          '{ "upload_config_sync.cgi*"' not in web
+          and "#if !defined(RTCONFIG_REAPER_LEGACY_BLOBS) || defined(BQ16_PRO) || defined(BQ16)\t" not in web)
     check("legacy licence set (1077 / 1079 / 1080): copied for no model",
           "cp $TARGETS_DIR/pakl/legacy-39256/" not in bfs and '[ "$BUILD_NAME" = "BQ16" ]' not in bfs and "*1296*.bin" not in bfs)
     check("both BQ16s still build the compatibility layer (39442 lacks five of its functions)",

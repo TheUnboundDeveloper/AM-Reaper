@@ -16,7 +16,20 @@ ACCEPTs, the tear-down when no guest network is left, the vpnc_idx parser, and w
 between those two only, both still isolated). Then pins the
 wiring: hook.sh, the firewall tail, the sdn / sdn_del handlers, the build, and (where the Network page has a Kill
 Switch) the default-on for a new VPN binding. Exit 0 pass, 1 fail, 77 skipped (no gcc, or no router tree - argv[1]
-or REAPER_ROUTER_SRC = .../release/src/router)."""
+or REAPER_ROUTER_SRC = .../release/src/router).
+
+2026-12-11 (review 2026-12-10, REAPER-GUEST-CTDIR and REAPER-NODE-MAINLAN). The first rule of the chain to the router
+let every packet of an existing connection through, so a connection a guest got to a router service in a moment
+without the chain was kept. It now passes only the answers to what the router itself opened (--ctdir REPLY), and a
+second rule keeps ICMP errors of a tracked connection: the three exact rule lists below carry the two rules. New at
+the end: the generated rules are put into a table and walked with the firmware's rule walker - the flows a guest
+needs pass as a first and as a later packet, a kept connection to a router service is dropped, and a device on a
+guest bridge that carries an AiMesh node's MAC is held by Gatekeeper, the rules engine and Policy Routing like any
+other device there (their node exemption names the main bridge).
+
+2026-12-11 (review 2026-12-10 C-7, REAPER-GUEST-NAT-NOTEAR): a portal's DNS redirect (nat REAPER_GUN) is one nat
+load - the chain declared, the jumps in PREROUTING deleted and the jump put back at the head, the redirects - with the
+old per-call lines as its fallback. The three redirect checks read both."""
 import os, re, shutil, subprocess, sys, tempfile
 
 def skip(msg):
@@ -255,7 +268,21 @@ try:
         if fam == 6: L = [l for l in L if l.startswith("R ip6tables ")]
         return L
     def nat(txt):
-        return [l for l in txt.splitlines() if l.startswith("R iptables -t nat ")]
+        # 2026-12-11 (REAPER-GUEST-NAT-NOTEAR): the per-call nat lines are the FALLBACK of the one nat load now, each
+        # behind `[ "$RGN_OK" = 1 ] ||` - read without that guard they are the old list
+        G = '[ "$RGN_OK" = 1 ] || '
+        out = []
+        for l in txt.splitlines():
+            if not l.startswith(G):
+                continue
+            body = l[len(G):]
+            parts = [x.strip() for x in body.strip("{} ").split(";")] if body.startswith("{") else [body]
+            out += [x for x in parts if x.startswith("R iptables -t nat ")]
+        return out
+    def natload(txt):
+        # the lines of the one nat load, in order (the `echo '...'` pieces of its line)
+        L = [l for l in txt.splitlines() if l.startswith("RGN_OK=0; ")]
+        return re.findall(r"echo '([^']*)'", L[0]) + ["COMMIT"] if len(L) == 1 else None
     def guigf(txt):
         # reaper 2026-11-19: REAPER_GUI / REAPER_GUF stay deny-only; the layer's one ACCEPT is REAPER_GUA (chosen devices)
         return [l for l in txt.splitlines() if " REAPER_GUI " in l or " REAPER_GUF " in l]
@@ -391,7 +418,9 @@ try:
                 '-j NFLOG --nflog-group 43 --nflog-prefix "REAPER-GUEST-NODEMAC:"; else %s -j LOG --log-prefix "REAPER-GUEST-NODEMAC:" '
                 '--log-level 5; fi' % (c, c))
     check("guest network, to the router (v4): established flows, redirected DNS / waiting room only, DHCP, DNS to its own gateway only, then the node-MAC count, then DROP",
-          r4[:11] == ["R iptables -A REAPER_GUI -i br56 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+          # 2026-12-11: established = the answers to what the router opened (REPLY), then ICMP errors of a tracked flow
+          r4[:12] == ["R iptables -A REAPER_GUI -i br56 -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j RETURN",
+                      "R iptables -A REAPER_GUI -i br56 -p icmp -m conntrack --ctstate RELATED -j RETURN",
                       "R iptables -A REAPER_GUI -i br56 -p udp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
                       "R iptables -A REAPER_GUI -i br56 -p tcp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
                       "R iptables -A REAPER_GUI -i br56 -p udp --dport 5300 -m conntrack --ctstate DNAT -j RETURN",
@@ -401,7 +430,13 @@ try:
                       "R iptables -A REAPER_GUI -i br56 -p udp --dport 53 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN",
                       "R iptables -A REAPER_GUI -i br56 -p tcp --dport 53 -m addrtype --dst-type LOCAL --limit-iface-in -j RETURN",
                       "R iptables -A REAPER_GUI -i br56 " + NM,
-                      "R iptables -A REAPER_GUI -i br56 -j DROP"], r4[:11])
+                      "R iptables -A REAPER_GUI -i br56 -j DROP"], r4[:12])
+    check("guest network, to the router (v6): the same two first rules, with ipv6-icmp",
+          r6[:2] == ["R ip6tables -A REAPER_GUI -i br56 -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j RETURN",
+                     "R ip6tables -A REAPER_GUI -i br56 -p ipv6-icmp -m conntrack --ctstate RELATED -j RETURN"], r6[:3])
+    check("no rule to the router passes a packet only because its connection exists (every set, both families)",
+          not [l for s_ in (1, 2, 3, 4, 5, 8, 9, 10, 46) for l in gen(s_).splitlines()
+               if " -A REAPER_GUI " in l and "ESTABLISHED" in l and "--ctdir REPLY" not in l])
     check("C-6: no rule of the layer lets 'anything redirected' through any more (both families, every set)",
           not [l for s in (1, 2, 3, 4, 5) for l in rules(gen(s)) if "DNAT" in l and "--dport" not in l])
     check("C-6: IPv6 of a plain guest network - the same redirect ports (Gatekeeper's IPv6 waiting room is a REDIRECT to port 80)",
@@ -412,7 +447,7 @@ try:
           re.search(r'#define GK_SINK_PORT "(\d+)"', gk) and re.search(r'#define RG_GK_SINK_PORT "(\d+)"', gsrc)
           and re.search(r'#define GK_SINK_PORT "(\d+)"', gk).group(1) == re.search(r'#define RG_GK_SINK_PORT "(\d+)"', gsrc).group(1))
     check("guest network, through the router (v4): its own bridge, the WAN - nothing else out (no AiMesh exemption, C-1); established and port forwards in",
-          r4[11:] == ["R iptables -A REAPER_GUF -i br56 -o br56 -j RETURN",
+          r4[12:] == ["R iptables -A REAPER_GUF -i br56 -o br56 -j RETURN",
                      "R iptables -A REAPER_GUF -i br56 -p udp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
                      "R iptables -A REAPER_GUF -i br56 -p tcp --dport 53 -m conntrack --ctstate DNAT -j RETURN",
                      "R iptables -A REAPER_GUF -i br56 -o eth0 -j RETURN",
@@ -420,7 +455,7 @@ try:
                      "R iptables -A REAPER_GUF -i br56 -j DROP",
                      "R iptables -A REAPER_GUF -o br56 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
                      "R iptables -A REAPER_GUF -o br56 -i eth0 -j RETURN",
-                     "R iptables -A REAPER_GUF -o br56 -j DROP"], r4[11:])
+                     "R iptables -A REAPER_GUF -o br56 -j DROP"], r4[12:])
     check("guest network, IPv6: neighbour discovery / MLD and DHCPv6 kept, DNS only to its own addresses, out by the IPv6 WAN only",
           all(("--icmpv6-type %d -j RETURN" % k) in "\n".join(r6) for k in (133, 134, 135, 136, 130, 131, 132, 143))
           and "R ip6tables -A REAPER_GUI -i br56 -p udp --dport 547 -j RETURN" in r6
@@ -511,7 +546,8 @@ try:
           and not [l for l in r4 if "-i tun22 -o br" in l])
     br55 = [l for l in r4 if " br55 " in l]
     check("portal bridge (v4): no DHCP / DNS / portal ports for the kernel (chilli reads it raw), nothing forwarded",
-          br55 == ["R iptables -A REAPER_GUI -i br55 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+          br55 == ["R iptables -A REAPER_GUI -i br55 -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j RETURN",	# 2026-12-11
+                   "R iptables -A REAPER_GUI -i br55 -p icmp -m conntrack --ctstate RELATED -j RETURN",
                    "R iptables -A REAPER_GUI -i br55 " + NM,
                    "R iptables -A REAPER_GUI -i br55 -j DROP",
                    "R iptables -A REAPER_GUF -i br55 " + NM,
@@ -548,19 +584,29 @@ try:
 
     # 2026-11-13 (owner): a portal guest's DNS is the guest resolver's; Access Intranet on a portal = the main LAN only
     t2 = gen(2); r4 = rules(t2, 4)
+    # 2026-12-11 (REAPER-GUEST-NAT-NOTEAR): the redirect is ONE nat load (chain declared, old jumps deleted, the jump at
+    # the head, the rules) and the old per-call lines are its fallback - both must carry the same redirects
     check("portal: every port-53 query is redirected to the guest resolver on the tunnel it arrived on (UDP and TCP)",
           nat(t2) == ["R iptables -t nat -I PREROUTING 1 -j REAPER_GUN",
                       "R iptables -t nat -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53",
-                      "R iptables -t nat -A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53"], nat(t2))
+                      "R iptables -t nat -A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53"]
+          and natload(t2) == ["*nat", ":REAPER_GUN - [0:0]", "-D PREROUTING -j REAPER_GUN", "-I PREROUTING 1 -j REAPER_GUN",
+                              "-A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53",
+                              "-A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53", "COMMIT"],
+          (nat(t2), natload(t2)))
     check("...through a chain hooked first in nat PREROUTING, re-hooked (not doubled) on every apply",
-          "iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN" in t2
+          "grep -c -x -F -e '-A PREROUTING -j REAPER_GUN'" in t2
+          and "while [ \"${_gn:-0}\" -gt 0 ]; do echo '-D PREROUTING -j REAPER_GUN'" in t2
+          and "| iptables-restore --noflush 2>/dev/null && RGN_OK=1" in t2
+          and "iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN" in t2
           and t2.index("iptables -t nat -D PREROUTING -j REAPER_GUN") < t2.index("R iptables -t nat -I PREROUTING 1 -j REAPER_GUN")
-          and t2.index("R iptables -t nat -I PREROUTING 1 -j REAPER_GUN") < t2.index("REAPER_GUN -i tun22"), t2[:600])
+          and t2.index("R iptables -t nat -I PREROUTING 1 -j REAPER_GUN") < t2.index("|| R iptables -t nat -A REAPER_GUN -i tun22"), t2[:900])
     check("portal: DNS over TLS / QUIC (853) is dropped before anything is let out",
           r4.index("R iptables -A REAPER_GUF -i tun22 -p tcp --dport 853 -j DROP") < r4.index("R iptables -A REAPER_GUF -i tun22 -o eth0 -j RETURN")
           and "R iptables -A REAPER_GUF -i tun22 -p udp --dport 853 -j DROP" in r4)
     check("plain guest networks: no redirect, no 853 drop (DNS Director's own DNSFILTER covers bridges)",
-          "REAPER_GUN -i" not in t1 and "--dport 853" not in t1 and nat(t1) == ["R iptables -t nat -I PREROUTING 1 -j REAPER_GUN"])
+          "REAPER_GUN -i" not in t1 and "--dport 853" not in t1 and nat(t1) == ["R iptables -t nat -I PREROUTING 1 -j REAPER_GUN"]
+          and natload(t1) == ["*nat", ":REAPER_GUN - [0:0]", "-D PREROUTING -j REAPER_GUN", "-I PREROUTING 1 -j REAPER_GUN", "COMMIT"])
     t8 = gen(8); r4 = rules(t8, 4); r6 = rules(t8, 6)
     check("portal + Access Intranet: out to the main LAN (br0) as well as the WAN, after the 853 drop",
           [l for l in r4 if l.startswith("R iptables -A REAPER_GUF -i tun22 -o")] ==
@@ -874,6 +920,200 @@ try:
     check("the rule-by-rule load creates and empties REAPER_GUA too; the batch names it in each family's commit",
           "for C in REAPER_GUI REAPER_GUF REAPER_GUA; do $T -N $C 2>/dev/null; $T -F $C; done" in t1
           and "echo ':REAPER_GUF - [0:0]'; echo ':REAPER_GUA - [0:0]'; cat" in t1)
+
+    # ---------------------------------------------------------------- 2026-12-11: the generated rules, walked
+    # The rules of a plain guest network (br56, device discovery on) and of a Free Wi-Fi portal (tun22 on bridge br55), as
+    # the generator writes them, inside a table whose stock part is a model of what the firmware builds around them
+    # (the Reaper part is not a model). The firmware's own rule walker (reaper_fwsim, built on the host) takes one
+    # packet per row through it. A redirected flow carries the DNAT state and its address after the redirect.
+    WALKER = os.path.join(SRC, "reaper_fwsim", "reaper_fwsim.c")
+    WSTATIC = os.path.join(SRC, "reaper_fwsim", "witness.static")
+    wexe = os.path.join(tmp, "fwsim"); wok = False
+    if os.path.isfile(WALKER) and os.path.isfile(WSTATIC):
+        try:
+            r = subprocess.run([CC, "-std=gnu99", "-w", "-DFWSIM_HOST", "-o", wexe, WALKER], capture_output=True, text=True, timeout=180)
+            wok = r.returncode == 0
+            check("walk: the rule walker builds on the host", wok, r.stderr[-600:])
+        except subprocess.TimeoutExpired:
+            check("walk: the rule walker builds on the host", False, "timeout")
+    else:
+        print("note: this tree has no reaper_fwsim - the generated rules were not walked")
+    if wok:
+        import json
+        NODE, KNOWN = "00:00:5E:00:53:AA", "00:00:5E:00:53:10"
+        def loaded(txt, fam):
+            """the filter rules as the kernel gets them: what the script queues, the tool's name taken off"""
+            pre = "R ip6tables " if fam == 6 else "R iptables "
+            return [l[len(pre):] for l in txt.splitlines() if l.startswith(pre + "-A ")]
+        t46w, t2w = gen(46), gen(2)
+        g4, g6 = loaded(t46w, 4) + loaded(t2w, 4), loaded(t46w, 6) + loaded(t2w, 6)
+        def save4(guest, hook_f=("-A REAPER_HOOK_F -j REAPER_GUF", "-A REAPER_HOOK_F -j REAPER_FWF"), extra=(), mangle=()):
+            return "\n".join(
+                ["*mangle", ":PREROUTING ACCEPT [0:0]", ":INPUT ACCEPT [0:0]", ":FORWARD ACCEPT [0:0]", ":OUTPUT ACCEPT [0:0]", ":POSTROUTING ACCEPT [0:0]"]
+                + list(mangle) + ["COMMIT",
+                 "*nat", ":PREROUTING ACCEPT [0:0]", ":INPUT ACCEPT [0:0]", ":OUTPUT ACCEPT [0:0]", ":POSTROUTING ACCEPT [0:0]",
+                 "-A POSTROUTING -o eth0 -j MASQUERADE", "COMMIT",
+                 "*filter", ":INPUT ACCEPT [0:0]", ":FORWARD DROP [0:0]", ":OUTPUT ACCEPT [0:0]",
+                 ":REAPER_HOOK - [0:0]", ":REAPER_HOOK_F - [0:0]", ":REAPER_GUI - [0:0]", ":REAPER_GUF - [0:0]", ":REAPER_GUA - [0:0]",
+                 ":REAPER_GKF - [0:0]", ":REAPER_FWI - [0:0]", ":REAPER_FWF - [0:0]", ":SDN_FI - [0:0]", ":SDN_FF - [0:0]",
+                 "-A INPUT -j REAPER_HOOK",
+                 "-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT",
+                 "-A INPUT -m state --state INVALID -j DROP",
+                 "-A INPUT -i br0 -m state --state NEW -j ACCEPT",
+                 "-A INPUT -i lo -m state --state NEW -j ACCEPT",
+                 "-A INPUT -j SDN_FI",
+                 "-A INPUT -j DROP",
+                 "-A SDN_FI -i br56 -p udp -m multiport --dports 53,67,68 -j ACCEPT",
+                 "-A SDN_FI -i br56 -p tcp -m tcp --dport 53 -j ACCEPT",
+                 "-A SDN_FI -i br56 -d 192.168.50.1/32 -j DROP",
+                 "-A SDN_FI -i br56 -m state --state NEW -j ACCEPT",
+                 "-A SDN_FI -i tun22 -m state --state NEW -j ACCEPT",
+                 "-A FORWARD -j REAPER_HOOK_F",
+                 "-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT",
+                 "-A FORWARD -j SDN_FF",
+                 "-A FORWARD -i br0 -j ACCEPT",
+                 "-A FORWARD -j DROP",
+                 "-A SDN_FF -i br56 -o eth0 -j ACCEPT",
+                 "-A SDN_FF -i br0 -o eth0 -j ACCEPT",
+                 "-A REAPER_HOOK -j REAPER_GUI", "-A REAPER_HOOK -j REAPER_FWI"]
+                + list(hook_f) + list(extra) + list(guest) + ["COMMIT", ""])
+        def save6(guest):
+            return "\n".join(
+                ["*filter", ":INPUT ACCEPT [0:0]", ":FORWARD DROP [0:0]", ":OUTPUT ACCEPT [0:0]",
+                 ":REAPER_HOOK - [0:0]", ":REAPER_HOOK_F - [0:0]", ":REAPER_GUI - [0:0]", ":REAPER_GUF - [0:0]", ":REAPER_GUA - [0:0]",
+                 ":SDN_FI - [0:0]", ":SDN_FF - [0:0]",
+                 "-A INPUT -j REAPER_HOOK",
+                 "-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT",
+                 "-A INPUT -i br0 -m state --state NEW -j ACCEPT",
+                 "-A INPUT -j SDN_FI",
+                 "-A INPUT -j DROP",
+                 "-A SDN_FI -i br56 -p udp -m multiport --dports 53,547 -j ACCEPT",
+                 "-A SDN_FI -i br56 -m state --state NEW -j ACCEPT",
+                 "-A SDN_FI -i tun22 -m state --state NEW -j ACCEPT",
+                 "-A FORWARD -j REAPER_HOOK_F",
+                 "-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT",
+                 "-A FORWARD -j SDN_FF",
+                 "-A FORWARD -i br0 -j ACCEPT",
+                 "-A FORWARD -j DROP",
+                 "-A SDN_FF -i br56 -o eth0 -j ACCEPT",
+                 "-A REAPER_HOOK -j REAPER_GUI", "-A REAPER_HOOK_F -j REAPER_GUF"]
+                + list(guest) + ["COMMIT", ""])
+        WADDR = ("1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n"
+                 "2: eth0    inet 203.0.113.5/24 brd 203.0.113.255 scope global eth0\\       valid_lft forever preferred_lft forever\n"
+                 "3: br0    inet 192.168.50.1/24 brd 192.168.50.255 scope global br0\\       valid_lft forever preferred_lft forever\n"
+                 "4: br56    inet 192.168.53.1/24 brd 192.168.53.255 scope global br56\\       valid_lft forever preferred_lft forever\n"
+                 "5: tun22    inet 192.168.52.1/24 scope global tun22\\       valid_lft forever preferred_lft forever\n"
+                 "2: eth0    inet6 2001:db8:1::5/64 scope global \\       valid_lft forever preferred_lft forever\n"
+                 "3: br0    inet6 2001:db8:50::1/64 scope global \\       valid_lft forever preferred_lft forever\n"
+                 "4: br56    inet6 2001:db8:56::1/64 scope global \\       valid_lft forever preferred_lft forever\n")
+        WNV = ("sw_mode=1\nlan_ifname=br0\nlan_ipaddr=192.168.50.1\nwan0_ifname=eth0\nwan0_proto=dhcp\nwan0_ipaddr=203.0.113.5\nwan0_nat_x=1\n"
+               "sshd_enable=1\nsshd_port=22\ngk_enable=0\nrwarden_enable=0\nreaper_fw_enable=1\n")
+        def walk(tag, s4, s6, rows, members="reaper_aimesh %s\n" % NODE):
+            f = {}
+            for n, t in (("v4", s4), ("v6", s6), ("addr", WADDR), ("members", members), ("nv", WNV), ("wit", "\n".join(rows) + "\n")):
+                f[n] = os.path.join(tmp, tag + "." + n)
+                with open(f[n], "w", newline="\n") as fh: fh.write(t)
+            js = os.path.join(tmp, tag + ".json")
+            try:
+                subprocess.run([wexe, "--save4", f["v4"], "--save6", f["v6"], "--addr", f["addr"], "--members", f["members"], "--nv", f["nv"],
+                                "--static", WSTATIC, "--lan", "br0", "--wan", "eth0", "--witness", f["wit"], "--json", js],
+                               capture_output=True, text=True, timeout=60)
+                return dict((x["id"], x) for x in json.load(open(js))["witnesses"])
+            except (subprocess.TimeoutExpired, OSError, ValueError, KeyError):
+                return {}
+        G, R = "192.168.53.50", "192.168.53.1"		# a guest device and its gateway (the router's address on br56)
+        G6, R6 = "2001:db8:56::50", "2001:db8:56::1"
+        P, PR = "192.168.52.50", "192.168.52.1"		# a portal guest and the portal's gateway
+        # id|what|family|in|source|destination|protocol|port|connection state|expected
+        NEEDED = [
+            "L1|DNS over UDP to the gateway, first packet|4|br56|%s|%s|udp|53|NEW|ACCEPT" % (G, R),
+            "L2|DNS over UDP to the gateway, later packet|4|br56|%s|%s|udp|53|ESTABLISHED|ACCEPT" % (G, R),
+            "L3|DNS over TCP to the gateway, later packet|4|br56|%s|%s|tcp|53|ESTABLISHED|ACCEPT" % (G, R),
+            "L4|DHCP renew, later packet|4|br56|%s|%s|udp|67|ESTABLISHED|ACCEPT" % (G, R),
+            "L5|DNS the router redirected to itself, later packet|4|br56|%s|192.168.50.1|udp|53|ESTABLISHED,DNAT|ACCEPT" % G,
+            "L6|Gatekeeper's DNS port for a held device (redirected), later packet|4|br56|%s|%s|udp|5300|ESTABLISHED,DNAT|ACCEPT" % (G, R),
+            "L7|Gatekeeper's waiting room, port 80 asked as 80 (redirected), later packet|4|br56|%s|192.168.50.1|tcp|80|ESTABLISHED,DNAT|ACCEPT" % G,
+            "L8|device discovery (mDNS) to the reflector, later packet|4|br56|%s|224.0.0.251|udp|5353|ESTABLISHED|ACCEPT" % G,
+            "L9|DNS over IPv6, later packet|6|br56|%s|%s|udp|53|ESTABLISHED|ACCEPT" % (G6, R6),
+            "L10|DHCPv6, later packet|6|br56|%s|%s|udp|547|ESTABLISHED|ACCEPT" % (G6, R6),
+            "L11|DNS redirected over IPv6, later packet|6|br56|%s|2001:db8:50::1|udp|53|ESTABLISHED,DNAT|ACCEPT" % G6,
+            "L12|portal sign-in port 3990, later packet|4|tun22|%s|%s|tcp|3990|ESTABLISHED|ACCEPT" % (P, PR),
+            "L13|portal page port 8083, later packet|4|tun22|%s|%s|tcp|8083|ESTABLISHED|ACCEPT" % (P, PR),
+            "L14|a portal guest's DNS, later packet|4|tun22|%s|%s|udp|53|ESTABLISHED|ACCEPT" % (P, PR),
+        ]
+        KEPT = [
+            "N1|a guest's SSH connection to the router that already exists|4|br56|%s|%s|tcp|22|ESTABLISHED|DROP" % (G, R),
+            "N2|the same over IPv6|6|br56|%s|%s|tcp|22|ESTABLISHED|DROP" % (G6, R6),
+            "N3|the router's web port through a redirect, existing connection|4|br56|%s|192.168.50.1|tcp|443|ESTABLISHED,DNAT|DROP" % G,
+            "N4|a portal guest's existing SSH connection|4|tun22|%s|%s|tcp|22|ESTABLISHED|DROP" % (P, PR),
+            "N5|an existing connection on the portal's bridge|4|br55|%s|%s|tcp|22|ESTABLISHED|DROP" % (P, PR),
+            "N6|a first packet to the router's SSH port|4|br56|%s|%s|tcp|22|NEW|DROP" % (G, R),
+        ]
+        W = walk("full", save4(g4), save6(g6), NEEDED + KEPT)
+        badL = [(k, W.get(k, {}).get("verdict"), W.get(k, {}).get("rule")) for k in ("L%d" % n for n in range(1, 15))
+                if not (W.get(k) and W[k]["state"] == "green" and W[k]["verdict"] == "ACCEPT")]
+        check("walk: the 14 flows a guest needs from the router pass - DNS, DHCP, redirected DNS, the waiting room, discovery, the portal ports; first and later packets, IPv4 and IPv6",
+              len(W) >= 20 and not badL, badL or sorted(W))
+        badN = [(k, W.get(k, {}).get("verdict"), W.get(k, {}).get("rule")) for k in ("N%d" % n for n in range(1, 7))
+                if not (W.get(k) and W[k]["state"] == "green" and W[k]["verdict"] == "DROP" and "filter/REAPER_GUI#" in W[k]["rule"] and W[k]["rule"].endswith("-j DROP"))]
+        check("walk: a connection to a router service that no port rule covers is dropped by the guest chain on its later packets as on its first (SSH, the web port through a redirect; plain, portal, portal bridge, IPv6)",
+              len(W) >= 20 and not badN, badN)
+        Wm = walk("mut", save4([l.replace(" --ctdir REPLY", "") for l in g4]), save6([l.replace(" --ctdir REPLY", "") for l in g6]), NEEDED + KEPT)
+        check("walk, self-test: with `--ctdir REPLY` taken out of the first rule the kept connections are accepted again (red), the first packet stays dropped",
+              all(Wm.get(k) and Wm[k]["state"] == "red" and Wm[k]["verdict"] == "ACCEPT" for k in ("N1", "N2", "N3", "N4"))
+              and Wm.get("N6") and Wm["N6"]["verdict"] == "DROP", [(k, Wm.get(k, {}).get("verdict")) for k in ("N1", "N2", "N3", "N4", "N5", "N6")])
+
+        # ---- a node's MAC on a guest bridge: Gatekeeper, the rules engine and Policy Routing treat it as any device there
+        # The three node rules are taken from the generators' own text (main bridge br0, the node's MAC or the node set).
+        gks, fws, pbs = read("rc/gatekeeper.c"), read("rc/reaper_fw.c"), read("rc/reaper_pbr.c")
+        gkr = gks[gks.find("static void gk_emit_relist(FILE *f)"):gks.find("#endif /* RTCONFIG_CFGSYNC */")]
+        m_gk = re.search(r'"  \$T -A (REAPER_GKF [^"\n]*%s) -j RETURN\\n"', gkr)
+        # (the engine writes other RETURN lines with the same fprintf shape, the loopback one first: take the node's)
+        m_fw = re.search(r'fprintf\(f, "RFWR %s -A %s ((?:[^"\\\n]|\\.)*" REAPER_AIMESH_SET "(?:[^"\\\n]|\\.)*) -j RETURN\\n", ipt, ch\);', fws)
+        m_pb = re.search(r'"  pbr_add \$T -t mangle -A \$C ((?:[^"\\\n]|\\.|" REAPER_AIMESH_SET ")*src) -j RETURN\\n"', pbs)
+        check("node on a guest bridge: the three node rules are found in the generators", bool(m_gk and m_fw and m_pb), (bool(m_gk), bool(m_fw), bool(m_pb)))
+        if m_gk and m_fw and m_pb:
+            def shell_text(t, lan):
+                return t.replace('" REAPER_AIMESH_SET "', "reaper_aimesh").replace('\\"$LANIF\\"', lan).replace('\\"$PBRLAN\\"', lan).replace("$LANIF", lan)
+            GKR = "-A " + shell_text(m_gk.group(1), "br0").replace("%s", NODE) + " -j RETURN"
+            FWR = "-A REAPER_FWF " + shell_text(m_fw.group(1), "br0") + " -j RETURN"
+            PBRR = "-A REAPER_PBR " + shell_text(m_pb.group(1), "br0") + " -j RETURN"
+            check("node on a guest bridge: each of the three rules names the main bridge",
+                  GKR == "-A REAPER_GKF -i br0 -m mac --mac-source %s -j RETURN" % NODE
+                  and FWR == "-A REAPER_FWF -i br0 -m set --match-set reaper_aimesh src -j RETURN"
+                  and PBRR == "-A REAPER_PBR -i br0 -m set --match-set reaper_aimesh src -j RETURN", (GKR, FWR, PBRR))
+            MASK = "0xf0000"
+            def tables(gkr_, fwr_, pbrr_):
+                mg = [":REAPER_PBR - [0:0]", "-A PREROUTING -j REAPER_PBR", "-A REAPER_PBR -m conntrack --ctdir REPLY -j RETURN", pbrr_,
+                      "-A REAPER_PBR -m mark --mark 0x0/%s -j MARK --set-xmark 0x60000/%s" % (MASK, MASK),
+                      "-A REAPER_PBR -j CONNMARK --save-mark --nfmask %s --ctmask %s" % (MASK, MASK)]
+                eng = save4(g4, extra=[fwr_, "-A REAPER_FWF -o eth0 -p tcp -m tcp --dport 25 -j DROP"], mangle=mg)
+                gkt = save4(g4, hook_f=("-A REAPER_HOOK_F -j REAPER_GUF", "-A REAPER_HOOK_F -i br0 -j REAPER_GKF", "-A REAPER_HOOK_F -i br56 -j REAPER_GKF",
+                                        "-A REAPER_HOOK_F -j REAPER_FWF"),
+                            extra=[gkr_, "-A REAPER_GKF -m mac --mac-source %s -j RETURN" % KNOWN, "-A REAPER_GKF -j DROP"])
+                return eng, gkt
+            ROWS_E = ["E1|rules engine: a node's MAC on the guest bridge meets the engine's DROP|4|br56|%s|203.0.113.80|tcp|25|NEW|DROP||%s" % (G, NODE),
+                      "E2|rules engine: a node on the main bridge leaves the engine first|4|br0|192.168.50.60|203.0.113.80|tcp|25|NEW|ACCEPT||%s" % NODE,
+                      "E3|rules engine: another guest device meets the DROP|4|br56|%s|203.0.113.80|tcp|25|NEW|DROP||%s" % (G, KNOWN),
+                      "P1|Policy Routing: a node's MAC on the guest bridge is marked like any device|4|br56|%s|203.0.113.80|tcp|443|NEW|MARK:0x60000/%s||%s" % (G, MASK, NODE),
+                      "P2|Policy Routing: a node on the main bridge is not policy-routed|4|br0|192.168.50.60|203.0.113.80|tcp|443|NEW|MARK:0x0/%s||%s" % (MASK, NODE),
+                      "P3|Policy Routing: another device on the main bridge is marked|4|br0|192.168.50.61|203.0.113.80|tcp|443|NEW|MARK:0x60000/%s||%s" % (MASK, KNOWN)]
+            ROWS_K = ["K1|Gatekeeper: a node's MAC on the guest bridge is held like any unknown device|4|br56|%s|203.0.113.80|tcp|443|NEW|DROP||%s" % (G, NODE),
+                      "K2|Gatekeeper: a node on the main bridge is never held|4|br0|192.168.50.60|203.0.113.80|tcp|443|NEW|ACCEPT||%s" % NODE,
+                      "K3|Gatekeeper: an approved device on the guest bridge passes|4|br56|%s|203.0.113.80|tcp|443|NEW|ACCEPT||%s" % (G, KNOWN)]
+            eng, gkt = tables(GKR, FWR, PBRR)
+            We, Wk = walk("eng", eng, save6(g6), ROWS_E), walk("gk", gkt, save6(g6), ROWS_K)
+            bad = [(k, d.get(k, {}).get("state"), d.get(k, {}).get("verdict"), d.get(k, {}).get("rule")) for d, ks in ((We, ("E1", "E2", "E3", "P1", "P2", "P3")), (Wk, ("K1", "K2", "K3")))
+                   for k in ks if not (d.get(k) and d[k]["state"] == "green")]
+            check("node on a guest bridge: the rules engine's DROP, Gatekeeper's hold and Policy Routing's mark all apply to it; on the main bridge the node keeps its exemption from all three",
+                  not bad and We.get("E1", {}).get("rule", "").startswith("filter/REAPER_FWF#2") and Wk.get("K1", {}).get("rule", "").startswith("filter/REAPER_GKF#3"), bad)
+            # the rules as they were (no interface): the three guest-bridge rows turn red - these rows tell the two forms apart
+            eng0, gkt0 = tables(GKR.replace(" -i br0", ""), FWR.replace(" -i br0", ""), PBRR.replace(" -i br0", ""))
+            We0, Wk0 = walk("eng0", eng0, save6(g6), ROWS_E), walk("gk0", gkt0, save6(g6), ROWS_K)
+            check("node on a guest bridge, self-test: with the interface taken out of the three node rules a copied node MAC passes the engine and Gatekeeper and is not marked (red)",
+                  all(d.get(k) and d[k]["state"] == "red" for d, k in ((We0, "E1"), (We0, "P1"), (Wk0, "K1")))
+                  and We0.get("E1", {}).get("verdict") == "ACCEPT" and Wk0.get("K1", {}).get("verdict") == "ACCEPT",
+                  [(k, d.get(k, {}).get("state"), d.get(k, {}).get("verdict")) for d, k in ((We0, "E1"), (We0, "P1"), (Wk0, "K1"))])
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

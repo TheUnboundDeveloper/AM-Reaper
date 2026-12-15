@@ -1,0 +1,86 @@
+From 8c1e2a03676e2ae982ef0d96c79aa74c2149bc1b Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Thu, 10 Dec 2026 16:06:25 -0500
+Subject: [PATCH] platform: GT-BE98 upload checks and Aura flags, RT-BE86U 64
+ MB cma, radio crash power cycle
+
+- target.mak, GT-BE98: FW_CHK_BOARDID=y DOWNGRADE_CHECK=y, as stock 3006.102.39448 builds it
+  (board-id check on web upload and on the bootloader rescue page, plus the downgrade check), and
+  AURALED=y AURALED_NIGHT=y, which ASUS's GT-BE98 block sets and this block had lost.
+- u-boot bcmbca-dtsetup.c, RT-BE86U: cma=64M, as stock 3006.102.39444 (was 48M). Only an
+  RT-BE86U build compiles that block.
+- targets/buildFS: install Broadcom's wifi_dsps.sh helper that every stock image carries, so
+  "wlconf <if> power_down / power_up" works again: debug_monitor power-cycles a radio after a
+  radio firmware crash, and eco standby (erp_monitor) can power radios down on EU / UK units.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../arch/arm/mach-bcmbca/bcmbca-dtsetup.c              | 10 ++++++----
+ release/src-rt-5.04behnd.4916/targets/buildFS          | 10 ++++++++++
+ release/src-rt/target.mak                              |  9 +++++++++
+ 3 files changed, 25 insertions(+), 4 deletions(-)
+
+diff --git a/release/src-rt-5.04behnd.4916/bootloaders/u-boot-2019.07/arch/arm/mach-bcmbca/bcmbca-dtsetup.c b/release/src-rt-5.04behnd.4916/bootloaders/u-boot-2019.07/arch/arm/mach-bcmbca/bcmbca-dtsetup.c
+index dffc30a03cf..56235cd2c88 100644
+--- a/release/src-rt-5.04behnd.4916/bootloaders/u-boot-2019.07/arch/arm/mach-bcmbca/bcmbca-dtsetup.c
++++ b/release/src-rt-5.04behnd.4916/bootloaders/u-boot-2019.07/arch/arm/mach-bcmbca/bcmbca-dtsetup.c
+@@ -652,12 +652,14 @@ static void set_reserved_memory(void *dtb_ptr, bd_t *bd)
+ #endif
+ 
+ #ifdef RTBE86U
++	/* reaper 2026-12-07 (owner, REAPER-BE86U-CMA64): 64M as stock 3006.102.39444 passes (was 48M,
++	 * as 39436). Room for the packet buffers in the reserved area. */
+ 	snprintf(cma_str, sizeof(cma_str), "%s", env_get("bootargs_append"));
+-	if (strcmp(cma_str, "cma=48M") == 0){
+-		printf("RT-BE86U: cma=48M\n");
++	if (strcmp(cma_str, "cma=64M") == 0){
++		printf("RT-BE86U: cma=64M\n");
+ 	} else {
+-		printf("RT-BE86U overwrites: cma=48M\n");
+-		env_set("bootargs_append","cma=48M");
++		printf("RT-BE86U overwrites: cma=64M\n");
++		env_set("bootargs_append","cma=64M");
+ 	}
+ 
+ 	env_set_ulong("dhd0", 0);
+diff --git a/release/src-rt-5.04behnd.4916/targets/buildFS b/release/src-rt-5.04behnd.4916/targets/buildFS
+index efb8fb9b167..65b017c0e79 100755
+--- a/release/src-rt-5.04behnd.4916/targets/buildFS
++++ b/release/src-rt-5.04behnd.4916/targets/buildFS
+@@ -912,3 +912,13 @@ rm -f $R_FS/sbin/test_disk1 $R_FS/usr/sbin/hub-ctrl $R_FS/usr/bin/uniconv $R_FS/
+ # when an administrative RADIUS user is set; rc writes the portal's configuration itself, and neither chilli,
+ # rc nor httpd names the program.
+ rm -f $R_FS/usr/sbin/chilli_radconfig
++# ---- Reaper (2026-12-07, driver check of the published images) REAPER-WIFI-DSPS: Broadcom's radio power-cycle
++# helper. wlconf's power_down / power_up run it, for debug_monitor (recovery after a radio firmware crash) and for
++# rc's eco standby on EU models; every stock image of the eight models ships it. This tree's Wi-Fi Makefile
++# installs only WlGetDriverStats.sh from the same folder, so without the file a crashed radio was recovered by
++# unloading the whole Wi-Fi driver. The file is Broadcom's own, unchanged. reaper_verify's marker fails the build
++# when it is not staged.
++R_DSPS=$BRCMDRIVERS_DIR/broadcom/net/wl/impl${BCM_WLIMPL}/main/components/apps/utils/wifi_dsps.sh
++if [ -f "$R_DSPS" ]; then
++	install -m 755 "$R_DSPS" $R_FS/usr/sbin/wifi_dsps.sh
++fi
+diff --git a/release/src-rt/target.mak b/release/src-rt/target.mak
+index fcc7933872d..aa9c8709cb0 100644
+--- a/release/src-rt/target.mak
++++ b/release/src-rt/target.mak
+@@ -587,6 +587,15 @@ export GT-BE98 += BUILD_NAME="GT-BE98" EXT_PHY="BCM84880" NVSIZE="192" DHDAP=y D
+ 		NFS=n SNMPD=y TOR=y UPNPIGD2=y NANO=y NTPD=y DNSPRIVACY=y IPSET=y VPN_FUSION_MERLIN=y
+ 
+ export GT-BE98 += SAMBA4=y SAMBA3=
++# reaper 2026-12-07 (owner, driver check follow-up, REAPER-GTBE98-UPLOADCHK): stock 3006.102.39448 builds the
++# GT-BE98 with both firmware-upload checks: the board-id check (web upload and the bootloader's rescue page)
++# and the downgrade check. This block had neither since the 3006.102.8 line. Both functions are in the
++# model's own closed objects (router and bootloader), and every published Reaper image passes both checks.
++export GT-BE98 += FW_CHK_BOARDID=y DOWNGRADE_CHECK=y
++# reaper 2026-12-08 (owner, REAPER-AURA-TAB): the Aura RGB lighting flags. ASUS's GT-BE98 block (GPL 102_39448) sets
++# AURALED=y AURALED_NIGHT=y, as on the GT-BE98 Pro; this block had lost them, so the Aura code built only where it is
++# keyed on the model name. Stock 39393 / 39448 images ship the lighting page on this model.
++export GT-BE98 += AURALED=y AURALED_NIGHT=y
+ # reaper 2026-11-16: no REAPER_LEGACY_BLOBS here - the GT-BE98's closed objects were re-imported at the
+ # ASUS GPL 102_40585 level (its bootloader objects stay at 102_39274), so it builds without the
+ # compatibility layer.
+-- 
+2.25.1
+

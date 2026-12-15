@@ -42,6 +42,7 @@ upstream tree and that ship in the built image, with the license each carries:
 | **Samba** | 4.15.13a (from upstream 3.6.25) | patches `0225`, `0234` (CVE-2025-9640 backport) | **GPL v3** ([`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)) — the SMB3 file server (RT-BE96U). A **GPLv3** component in the image; complete corresponding source + the GPL v3 § 6 "Installation Information" are provided per [`docs/SOURCE-AVAILABILITY.md`](docs/SOURCE-AVAILABILITY.md) § 5 (buildable + flashable source: `patches/` + [`build-scripts/`](build-scripts/)). |
 | **OpenSSH** `sftp-server` | 9.8p1 (sftp-server target only) | patch `0222` | BSD / ISC ([`LICENSES/OpenSSH.txt`](LICENSES/OpenSSH.txt)) |
 | **net-snmp** | 5.9.4 (from upstream 5.7.2) | patch `0223` | Net-SNMP license, BSD-style ([`LICENSES/Net-SNMP.txt`](LICENSES/Net-SNMP.txt)) |
+| **SQLite** | 3.55.0 (from upstream 3.42.0) | v4.1.0 | Public domain (the dedication at the head of `sqlite3.c`) |
 | **avahi** | 0.8 (CVE-backport into the upstream avahi) | patch `0071` | LGPL v2.1-or-later ([`LICENSES/LGPL-2.1.txt`](LICENSES/LGPL-2.1.txt)) |
 
 Each package's own in-tree license text is present in the reconstructed source
@@ -61,7 +62,7 @@ with their own license files in-tree.
 The wider upstream tree contains many additional open-source packages under a mix
 of licenses: **GPL v2** (busybox, dnsmasq, iptables, hostapd, …), **GPL v3** (GNU
 **wget**, GNU **nano**), **LGPL v2.1** (**glib**, **avahi**, **libdaemon**, …), and
-**Apache-2.0** (**OpenSSL 3.5.9** — the TLS/crypto library since the OpenSSL 3.5 rung; carried
+**Apache-2.0** (**OpenSSL 3.5.10** — the TLS/crypto library since the OpenSSL 3.5 rung; carried
 exactly as Asuswrt-Merlin ships it, no Reaper source changes, built with `--api=1.1.1`; the small
 `openssl11-compat` forwarding shim that lets the closed ASUS binaries keep their OpenSSL 1.1 ABI is
 upstream Asuswrt-Merlin code by RSDNTWK, GPL v2 like the rest of the base), and BSD/MIT

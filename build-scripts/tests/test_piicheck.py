@@ -66,20 +66,28 @@ for rule, body in cases.items():
     check("generic detector '%s' fires on a real-looking value" % rule, rc == 1 and ('%s:' % rule) in out, out)
 
 # 3. a patch: generic rules read only ADDED lines of Reaper-owned files
-patch = ('From: x\nSubject: y\n\n'
-         'diff --git a/release/src/router/tor/src/test/x.c b/release/src/router/tor/src/test/x.c\n'
-         '+ vendored 84.17.40.12 3c:22:fb:12:34:56\n'
-         'diff --git a/release/src/router/rc/reaper_x.c b/release/src/router/rc/reaper_x.c\n'
-         '- removed 84.17.40.13\n'
-         ' context 84.17.40.14\n')
+# (2026-12-11: the gate also asks git itself what a patch changes, so these are whole mails with whole hunks - the
+#  short forms used here before were no patch git could read)
+MAIL = ('From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\nFrom: x <x@example.com>\n'
+        'Subject: [PATCH] y\n\n---\n x | 1 +\n 1 file changed, 1 insertion(+)\n\n')
+END = '-- \n2.25.1\n\n'
+def blk(path, lines):
+    lines = [' kept'] + list(lines)
+    old = sum(1 for l in lines if l[0] in ' -'); new = sum(1 for l in lines if l[0] in ' +')
+    return ('diff --git a/%s b/%s\nindex 1111111..2222222 100644\n--- a/%s\n+++ b/%s\n@@ -1,%d +1,%d @@\n'
+            % (path, path, path, path, old, new)) + ''.join(l + '\n' for l in lines)
+def mkpatch(own=(), more=''):
+    return (MAIL + blk('release/src/router/tor/src/test/x.c', ['+ vendored 84.17.40.12 3c:22:fb:12:34:56'])
+            + blk('release/src/router/rc/reaper_x.c', ['- removed 84.17.40.13', ' context 84.17.40.14'] + list(own)) + more + END)
+patch = mkpatch()
 rc, out = run({'0001-x.patch': patch})
 check("patch: vendored adds, removed and context lines do not trip generic rules", rc == 0, out)
-rc, out = run({'0002-x.patch': patch + '+ added 84.17.40.15\n'})
+rc, out = run({'0002-x.patch': mkpatch(['+ added 84.17.40.15'])})
 check("patch: an added line in a Reaper-owned file trips them", rc == 1 and 'ipv4:' in out, out)
 
 # 4. the deny-list: from the environment, on EVERY line (removed lines too), never printed
 secret = 'zq-owner-token-77'
-rc, out = run({'0003-x.patch': patch + '- old ' + secret + '\n'}, env_deny='# comment\n' + secret + '\n')
+rc, out = run({'0003-x.patch': mkpatch(['- old ' + secret])}, env_deny='# comment\n' + secret + '\n')
 check("deny-list from PII_DENYLIST catches a removed patch line", rc == 1 and 'DENY:' in out, out)
 check("deny-list value never appears in the output", secret not in out and secret[:6] not in out, out)
 rc, out = run({'a.txt': 'nothing here\n'}, env_deny='', extra=['--require-denylist'])
@@ -100,13 +108,12 @@ check("the same text outside a .md file is still flagged", rc == 1 and 'ipv4:' i
 # 5. private-key material: any added line of any patch (vendored too), and any plain file;
 #    the header is assembled here so this test file never holds one itself
 pem = '-----BEGIN ' + 'RSA PRIVATE KEY-----'
-vend = 'diff --git a/release/src/router/pkg/tests/k.pem b/release/src/router/pkg/tests/k.pem\n'
-rc, out = run({'0004-x.patch': patch + vend + '+' + pem + '\n+MIIEowIBAAKCAQEA\n'})
+VEND = 'release/src/router/pkg/tests/k.pem'
+rc, out = run({'0004-x.patch': mkpatch(more=blk(VEND, ['+' + pem, '+MIIEowIBAAKCAQEA']))})
 check("patch: a private key added under a vendored path trips 'pemkey'", rc == 1 and 'pemkey:' in out, out)
-rc, out = run({'0005-x.patch': patch + vend + '-' + pem + '\n-MIIEowIBAAKCAQEA\n'})
+rc, out = run({'0005-x.patch': mkpatch(more=blk(VEND, ['-' + pem, '-MIIEowIBAAKCAQEA']))})
 check("patch: a private key being removed does not", rc == 0, out)
-rc, out = run({'0006-x.patch': patch + 'diff --git a/release/src/router/d/k.c b/release/src/router/d/k.c\n'
-                                '+\tif (!strcmp(buffer, "' + pem + '\\n"))\n'})
+rc, out = run({'0006-x.patch': mkpatch(more=blk('release/src/router/d/k.c', ['+\tif (!strcmp(buffer, "' + pem + '\\n"))']))})
 check("patch: source that merely quotes the header does not", rc == 0, out)
 rc, out = run({'k.txt': pem + '\nMIIEowIBAAKCAQEA\n'})
 check("a plain file holding a private key trips 'pemkey'", rc == 1 and 'pemkey:' in out, out)

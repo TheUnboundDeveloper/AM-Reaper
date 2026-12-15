@@ -12,6 +12,7 @@ folder, stubs nvram and finding(), and runs it under sh and busybox ash (when pr
 covers every case.
 """
 import os, re, shutil, subprocess, sys, tempfile
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("REAPER_ROUTER_SRC", "")
 P = os.path.join(SRC, "others", "reaper_diag") if SRC else ""
@@ -23,7 +24,7 @@ def check(name, cond, detail=""):
     print(("ok   " if cond else "FAIL ") + name)
     if not cond: fails.append(name + (" - " + str(detail)[:500] if detail else ""))
 
-check("the report is v1.3.56",'VER="REAPER-DIAG v1.3.62"' in d)
+check("the report is v1.3.56",diag_ver.ver_line(d) in d)
 i, j = d.find('sec "13. ADDONS / JFFS"'), d.find('echo "  entware:')
 check("section 13 found", 0 < i < j, (i, j))
 sec = d[i:j]

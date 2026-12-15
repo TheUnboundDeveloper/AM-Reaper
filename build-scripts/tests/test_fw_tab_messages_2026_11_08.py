@@ -150,8 +150,10 @@ check("auto refresh: the stored choices are restored immediately before initTab(
 check("auto refresh: kept on the router through the page's own request; the timers and the tab switch are as they were",
       'var RFW_AUTO_NV={reaper_fw_st_auto:<% nvram_get_js("reaper_fw_st_auto"); %>,reaper_fw_wt_auto:<% nvram_get_js("reaper_fw_wt_auto"); %>};' in fw
       and "function startWitAuto(){stopWitAuto();if($('wt_auto').classList.contains('on'))wtTimer=setInterval(function(){loadWit(false);},15000);}" in fw
-      and "function startAuto(){if($('st_auto').classList.contains('on')&&!stTimer)stTimer=setInterval(loadStatus,10000);if($('st_auto').classList.contains('on')&&!rvTimer)rvTimer=setInterval(rvLoad,30000);}" in fw
-      and "if(t==='status'){loadStatus();rvLoad();rvLoadRules();rvLoadLog();startAuto();}else{stopAuto();}" in fw
+      # 2026-12-09 (REAPER-ALERTS): the Security Review card moved to the Alerts tab - its refresh left the Status
+      # tab's timer and switch; the Alerts tab runs it (test_alerts_20261209.py)
+      and "function startAuto(){if($('st_auto').classList.contains('on')&&!stTimer)stTimer=setInterval(loadStatus,10000);}" in fw
+      and "if(t==='status'){loadStatus();startAuto();}else{stopAuto();}" in fw
       and "if(t==='witness'){loadWit(false);startWitAuto();}else{stopWitAuto();}" in fw)
 check("auto refresh: the switches still start off in the markup (the stored choice turns them on)",
       '<span class="tg" id="st_auto"></span>' in fw and '<span class="tg" id="wt_auto"></span>' in fw)

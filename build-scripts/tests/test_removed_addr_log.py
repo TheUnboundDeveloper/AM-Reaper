@@ -9,7 +9,9 @@ The owner's conditions: the answer stays the 404 any unknown name gets; the line
 address, never the query string or the body; nobody on the LAN can flood the log (one line per name per boot);
 and it must not become a way to tell a signed-in client from a signed-out one.
 REAPER-UNUSED-CUT8 (stage 5 follow-up, owner 2026-11-27) appended two more at the end: update.cgi* and
-rog_first_qos.cgi* (55 names).
+rog_first_qos.cgi* (55 names). REAPER-STOCKDOORS / -STOCKDOORS2 (2026-12-11) appended thirteen: the seven stock
+addresses that exported or restored settings on a signed-in session alone, and six more that no page asked for
+(68 names).
 
 WHAT IT DOES. Static: the table and the function are in httpd/httpd.c under the tag, with the delete-me note; the
 one call sits first in handle_request()'s no-handler branch (after the handler loop, where no login check ran), is
@@ -62,7 +64,12 @@ BC = ["set_iperf3_svr.cgi", "set_iperf3_cli.cgi", "get_iperf3_state.cgi", "splas
       "auto_guestnetwork.cgi", "wl_apply.cgi*", "set_wl_band.cgi*", "mld_enable.cgi*", "clean_ddns.cgi*"]
 # REAPER-UNUSED-CUT8 (stage 5 follow-up, owner 2026-11-27): appended after batch C
 CUT8 = ["update.cgi*", "rog_first_qos.cgi*"]
-WANT = OLD + [(p, p.rstrip("*")) for p in B1 + B2 + BC + CUT8]
+# REAPER-STOCKDOORS, then REAPER-STOCKDOORS2 (2026-12-11): appended after REAPER-UNUSED-CUT8
+SD = ["**.CFG", "save_all_profile.cgi*", "backup_cfg_cntrl.cgi*", "upload_cfg_cntrl.cgi*", "upload_config_sync.cgi*",
+      "upload_blacklist_config.cgi*", "start_config_sync.cgi*"]
+SD2 = ["uploadIconFile.tar", "modemlog.txt*", "change_lang.cgi*", "change_location.cgi*", "get_ipsec_profile.cgi*",
+       "clean_offline_clientlist.cgi"]
+WANT = OLD + [(p, p.rstrip("*")) for p in B1 + B2 + BC + CUT8] + [("**.CFG", "Settings_RT-BE96U.CFG")] + [(p, p.rstrip("*")) for p in SD[1:] + SD2]
 
 # ------------------------------------------------------------------------------------------------ static
 a = hc.find("/* REAPER-REMOVED-LOG (v3.8.4)")
@@ -89,12 +96,12 @@ check("httpd.c holds no removed address as one string literal (the image check '
 check("update.cgi is in no string literal of httpd.c except inside the longer removed name dns_block_list_insert_or_update.cgi",
       not [l for l in lits if "update.cgi" in l and "dns_block_list_insert_or_" not in l])
 missing = [p for p, _ in WANT if p not in table]
-check("the table holds the 2 addresses of 2026-11-17, the 3 of 2026-11-20, the 34 + 14 of v3.8.4 and the 2 of REAPER-UNUSED-CUT8 (55)",
-      not missing and len(table) == len(set(table)) == 55,
+check("the table holds the 2 addresses of 2026-11-17, the 3 of 2026-11-20, the 34 + 14 of v3.8.4, the 2 of REAPER-UNUSED-CUT8 and the 7 + 6 of 2026-12-11 (68)",
+      not missing and len(table) == len(set(table)) == 68,
       "missing %s, %d entries" % (missing, len(table)))
 check("hooks are not in the table (addresses only)", not [t for t in table if "." not in t])
-check("batch C and then REAPER-UNUSED-CUT8 sit at the END of the table (a name's position is its byte in the seen-file: older positions did not move)",
-      table[:39] == [p for p, _ in OLD] + B1 + B2 and table[39:53] == BC and table[53:] == CUT8, table[50:])
+check("batch C, REAPER-UNUSED-CUT8 and then the thirteen of 2026-12-11 sit at the END of the table (a name's position is its byte in the seen-file: older positions did not move)",
+      table[:39] == [p for p, _ in OLD] + B1 + B2 and table[39:53] == BC and table[53:55] == CUT8 and table[55:] == SD + SD2, table[50:])
 
 mh = re.search(r"struct mime_handler mime_handlers\[\] =\s*\{(.*?)\n\};", web, re.S)
 def nocomment_c(text):
@@ -248,11 +255,11 @@ conc = [c for _, c in WANT]
 rc, o = run("all", *conc)
 lines = [l for l in o.split("\n") if l.startswith("LOG ")]
 named = set(re.findall(r"removed address (\S+) came", o))
-check("every one of the 55 addresses is recognised by a concrete request name; each line once though asked twice",
-      "N 55" in o and len(lines) == 55 and named == set(p for p, _ in WANT), "%d lines; missing %s" % (len(lines), sorted(set(p for p, _ in WANT) - named)))
+check("every one of the 68 addresses is recognised by a concrete request name; each line once though asked twice",
+      "N 68" in o and len(lines) == 68 and named == set(p for p, _ in WANT), "%d lines; missing %s" % (len(lines), sorted(set(p for p, _ in WANT) - named)))
 check("the line names the table's entry, never the requested text (backup_jffs_RT-BE96U.tar is logged as backup_jffs*.tar)",
       "backup_jffs*.tar" in o and "backup_jffs_RT-BE96U" not in o, o[:200])
-check("IPv6 client addresses are kept", o.count("came from fe80::1 ") == 55)
+check("IPv6 client addresses are kept", o.count("came from fe80::1 ") == 68)
 reboot()
 for nm in ("blocking.cgi?x=1", "sub/blocking.cgi", "blocking.cgix", "xblocking.cgi", "Blocking.cgi", "blocking.asp", "appGet.cgi", "", "set_family_group.cgi/../x"):
     rc, o = run("one", nm, "192.168.50.23")

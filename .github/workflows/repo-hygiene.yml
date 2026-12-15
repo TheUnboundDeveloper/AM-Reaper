@@ -18,9 +18,23 @@ jobs:
   hygiene:
     name: Patch series, PII, sizes, checksums
     runs-on: ubuntu-24.04  # pinned 2026-10-06: ubuntu-latest moves to 26.04 from 2026-10-19 (actions/runner-images#14748)
-    timeout-minutes: 20
+    # 40 since 2026-12-13 (was 20): the patch gates put every patch of the series to git itself
+    # (build-scripts/reaper_patchpaths.py, three processes a patch). Measured 2026-12-14 on Linux: 17 s for one
+    # pass over 1,103 patches. From that day a clean answer is kept per patch for the length of this job
+    # (REAPER_RPP_CACHE below), so the series is put to git once a run. The limit stays at 40 until a run on a
+    # hosted runner has shown its real time; then it goes back to 20.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # REAPER-RPP-KEEP: the folder for the patch reader's kept answers, inside the job's own temp folder, which
+      # is empty when the job starts - no answer about a patch ever comes from outside this run, and never from
+      # a cache action. Set in a step: the runner's temp folder is not known where a job-level env is read.
+      - name: Folder for the patch reader's kept answers (this run only)
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/rpp"
+          echo "REAPER_RPP_CACHE=$RUNNER_TEMP/rpp" >> "$GITHUB_ENV"
 
       - name: Patch series is gapless and single-identity
         run: |

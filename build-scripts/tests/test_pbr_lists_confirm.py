@@ -52,8 +52,12 @@ check("...not behind the enable test (switching routing off at Keep also drops t
       i_sy < conf.find('if (nvram_match("reaper_pbr_enable", "1"))'), conf[i_sy - 80:i_sy + 80])
 check("...after the arm token is taken (a stray confirm returns before it)",
       conf.find("rmdir(PPBR_ARMED) != 0") < conf.find("return;") < i_sy)
-i_sc = roll.find('system("sh " PPBR_ROLLBACK')
+# 2026-12-07 (REAPER-PBR-DNS): rc runs the revert script through ppbr_rollback_run(), which rebuilds the exclusive-DNS
+# chains after it (test_pbr_exclusive_dns.py)
+i_sc = roll.find("ppbr_rollback_run(0);")
 check("the page's Revert runs the list check after the revert script", 0 < i_sc < roll.find("reaper_fw_lists_sync();"), roll)
+check("...and ppbr_rollback_run() is what runs that script",
+      'system("PBR_RC=1 sh " PPBR_ROLLBACK' in body(pbr, "static void ppbr_rollback_run(int locked)\n"))
 check("...and not when there is no revert script (it returns first)",
       roll.find("return;") < roll.find("reaper_fw_lists_sync();"))
 check("rc.h declares reaper_fw_lists_sync()", re.search(r"extern void reaper_fw_lists_sync\(void\);", rch) is not None)

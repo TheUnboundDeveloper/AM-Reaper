@@ -99,7 +99,9 @@ check("reaper_pbr.cgi routes action: ip rule + every table (v4/v6) + rt_tables, 
       and 'fw_emit_cmd(stream, "ip -6 rule show 2>/dev/null", 32768);' in web)
 check("data_arrays.c: UPnP + pinhole descriptions and IPv6 hostnames go through lease_js_escape (no str_escape_quotes left for them; "
       "the second IPv6 site went with ej_lan_ipv6_clients_array, REAPER-UNUSED-CUT8)",
-      da.count("lease_js_escape(desc2, sizeof(desc2), desc);") == 2 and da.count("lease_js_escape(host_esc, sizeof(host_esc), hostname);") == 1
+      da.count("lease_js_escape(desc2, sizeof(desc2), desc);") == 2
+      # 2026-12-14 REAPER-V6CL: the IPv6 row writer names its variable `host`, as the lease row writer does
+      and "lease_js_escape(host_esc, sizeof(host_esc), host);" in da[da.index("static int rv6cl_client_rows(webs_t wp)"):da.index("ej_lan_ipv6_network_array(int eid")]
       and "REAPER-UNUSED-CUT8: ej_lan_ipv6_clients_array() removed" in da
       and "str_escape_quotes(desc2" not in da)
 # 40585 base (merge stops 63/64): upstream serves every .css no_cache and do_file strips the query; the cache bust
@@ -118,7 +120,12 @@ _css8 = web.find('{ "**.css", "text/css", cache_object, NULL, do_file, NULL },')
 _old = 0 <= _rp < _css8
 check("httpd serves reaper/rp.css fresh: on 3006.102.10 **.css is no_cache and revalidates on a build-stamped ETag; "
       "on 3006.102.8 the reaper/rp.css 60 s row sits ahead of **.css", _new or _old, ("new", _new, "old", _old))
-check("data_arrays.c: a missing IPv6 client list still closes the array", "close the array - returning here left it open" in da)
+# 2026-12-14 REAPER-V6CL: the list is in memory, so there is no "file missing" return left between the array's
+# opening and its closing bracket - in either form of the hook
+check("data_arrays.c: the IPv6 client array is closed on every path",
+      'ret += websWrite(wp, "var ipv6clientarray = [");\n\tret += rv6cl_client_rows(wp);\n\tret += websWrite(wp, "[]];\\n");\n\treturn ret;' in da
+      and 'ret += websWrite(wp, "var ipv6clientarray = [");\n\t\tif (on)\n\t\t\tret += rv6cl_client_rows(wp);\n\t\tret += websWrite(wp, "[]];\\n");\n\t\treturn ret;' in da
+      and "return" not in da[da.index("static int rv6cl_client_rows(webs_t wp)"):da.index("\treturn ret;\n}", da.index("static int rv6cl_client_rows(webs_t wp)"))])
 check("web-broadcom-am.c: no-SCBSTATS stations keep the column count; one failed interface no longer drops the rest",
       'ret += websWrite(wp, "\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"");' in wb and "if (wl_ioctl(name_vif, WLC_GET_VAR, auth, mac_list_size))\n\t\t\t\tcontinue;" in wb)
 

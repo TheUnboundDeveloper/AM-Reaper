@@ -16,6 +16,15 @@ the build's reaper_verify markers and on metal.
 
 Exit 0 pass, 1 fail, 77 skipped (no router source tree - pass release/src/router as
 argv[1] or REAPER_ROUTER_SRC).
+
+2026-12-11 (review 2026-12-10, REAPER-NODE-MAINLAN): the AiMesh node's RETURN in Gatekeeper's nat
+chain names the main bridge (-i $LANIF). The pair check below counts the two sites by their own
+text now: an approved device's rule (no interface) and the node's rule (main bridge), each for both
+tables; and the nat load kept for a rebuilt nat table carries the per-bridge jump for the family it
+is written for.
+
+2026-12-11 (review 2026-12-10 C-7, REAPER-FW-NOTEAR): the rules engine declares its nat chains in the nat commit
+(RFWC) and moves the old jumps inside it (RFWD); the creation pairs read those lines, two new pairs cover the moves.
 """
 import os, re, sys
 
@@ -55,9 +64,17 @@ pair(g, "iptables -t nat -F REAPER_GKN", "ip6tables -t nat -F REAPER_GKN", "gate
 pair(g, '"iptables -t nat -N REAPER_GKN', '"ip6tables -t nat -N REAPER_GKN', "gatekeeper: REAPER_GKN creation")
 pair(g, "iptables -t nat -I PREROUTING 1 -i $I -j REAPER_GKN", "ip6tables -t nat -I PREROUTING 1 -i $I -j REAPER_GKN", "gatekeeper: per-bridge nat hook")
 has(g, "ip6tables -t nat -A REAPER_GKN -p tcp --dport 80 -j REDIRECT --to-ports 80", "gatekeeper: IPv6 captive REDIRECT present")
-if g.count("$T -t nat -A REAPER_GKN -m mac --mac-source %s -j RETURN; done") < 2:
+# 2026-12-11: two sites, two texts - the device rule as before, the AiMesh node rule on the main bridge only
+if (g.count("for T in iptables ip6tables; do $T -t nat -A REAPER_GKN -m mac --mac-source %s -j RETURN; done") < 1
+        or g.count("for T in iptables ip6tables; do $T -t nat -A REAPER_GKN -i $LANIF -m mac --mac-source %s -j RETURN; done") != 1):
     die("gatekeeper: the known-MAC RETURN into REAPER_GKN is not emitted for both tables at both sites")
-ok("gatekeeper: known-MAC nat RETURN loops over iptables and ip6tables (device rules + AiMesh relist)")
+ok("gatekeeper: known-MAC nat RETURN loops over iptables and ip6tables (device rules + AiMesh relist on the main bridge)")
+if re.search(r"ip6?tables -t nat -A REAPER_GKN -i \$LANIF -m mac", re.sub(r"for T in iptables ip6tables; do \$T -t nat -A REAPER_GKN -i \$LANIF", "", g)):
+    die("gatekeeper: a one-family AiMesh RETURN into REAPER_GKN remains")
+# the nat load that puts the chain back after the nat table was replaced: written once per family by the same
+# function (_gk_commit <4|6> <tool> nat), so the IPv6 file has the chain, its rules and its per-bridge jumps too
+has(g, 'for _i in $GKIFS; do echo \\"-I PREROUTING 1 -i $_i -j REAPER_GKN\\"; done; echo COMMIT; } > " GK_DIR "/nat$_s.rst.tmp', "gatekeeper: the kept nat load carries the per-bridge jump, per family ($_s)")
+has(g, '{ "iptables", GK_DIR "/nat4.rst" }, { "ip6tables", GK_DIR "/nat6.rst" }', "gatekeeper: the nat reassert knows both families' files")
 if "iptables -t nat -A REAPER_GKN -m mac --mac-source %s -j RETURN\\n\"" in g and "for T in iptables ip6tables; do $T -t nat -A REAPER_GKN" not in g:
     die("gatekeeper: a bare v4-only known-MAC RETURN into REAPER_GKN remains")
 has(read("gkd/gkd.c"), "ip6tables -t nat -nL REAPER_GKN", "gkd: chains_armed() asserts the IPv6 nat chain too")
@@ -101,11 +118,16 @@ has(sv, "is6 ? NULL : getenv(\"DNSMASQ_VENDOR_CLASS\")", "services: no vendor cl
 
 # ---- A5 rules engine ----
 f = read("rc/reaper_fw.c")
-pair(f, "iptables -t nat -N \" RFW_CHAIN_NAT", "ip6tables -t nat -N \" RFW_CHAIN_NAT", "reaper_fw: REAPER_FWN creation")
-pair(f, "iptables -t nat -N \" RFW_CHAIN_MASQ", "ip6tables -t nat -N \" RFW_CHAIN_MASQ", "reaper_fw: REAPER_FWM creation")
-pair(f, "iptables -t nat -N \" RFW_CHAIN_HC", "ip6tables -t nat -N \" RFW_CHAIN_HC", "reaper_fw: REAPER_FWHC creation")
+# 2026-12-11 (REAPER-FW-NOTEAR): the nat chains are declared in the nat commit (RFWC) instead of created and emptied
+# at once, and each existing jump is deleted inside that commit (RFWD) before the new one goes in - twins for both
+pair(f, "RFWC iptables -t nat \" RFW_CHAIN_NAT", "RFWC ip6tables -t nat \" RFW_CHAIN_NAT", "reaper_fw: REAPER_FWN creation (declared)")
+pair(f, "RFWC iptables -t nat \" RFW_CHAIN_MASQ", "RFWC ip6tables -t nat \" RFW_CHAIN_MASQ", "reaper_fw: REAPER_FWM creation (declared)")
+pair(f, "RFWC iptables -t nat \" RFW_CHAIN_HC", "RFWC ip6tables -t nat \" RFW_CHAIN_HC", "reaper_fw: REAPER_FWHC creation (declared)")
 pair(f, "iptables -t nat -I PREROUTING -j \" RFW_CHAIN_NAT", "ip6tables -t nat -I PREROUTING -j \" RFW_CHAIN_NAT", "reaper_fw: PREROUTING hook")
 pair(f, "iptables -t nat -A POSTROUTING -j \" RFW_CHAIN_MASQ", "ip6tables -t nat -A POSTROUTING -j \" RFW_CHAIN_MASQ", "reaper_fw: POSTROUTING hook")
+pair(f, "RFWD iptables nat PREROUTING -j \" RFW_CHAIN_NAT", "RFWD ip6tables nat PREROUTING -j \" RFW_CHAIN_NAT", "reaper_fw: the old PREROUTING jump moved inside the commit")
+pair(f, "RFWD iptables nat POSTROUTING -j \" RFW_CHAIN_MASQ", "RFWD ip6tables nat POSTROUTING -j \" RFW_CHAIN_MASQ", "reaper_fw: the old POSTROUTING jump moved inside the commit")
+pair(f, "&& { [ \\\"$RFWB\\\" != 0 ] || iptables -t nat -nL \" RFW_CHAIN_HC", "&& { [ \\\"$RFWB\\\" != 0 ] || ip6tables -t nat -nL \" RFW_CHAIN_HC", "reaper_fw: the gate closes a declared chain in both families")
 pair(f, "while iptables -t nat -D PREROUTING -j \" RFW_CHAIN_NAT", "while ip6tables -t nat -D PREROUTING -j \" RFW_CHAIN_NAT", "reaper_fw: PREROUTING teardown")
 pair(f, "while iptables -t nat -D POSTROUTING -j \" RFW_CHAIN_MASQ", "while ip6tables -t nat -D POSTROUTING -j \" RFW_CHAIN_MASQ", "reaper_fw: POSTROUTING teardown")
 pair(f, "iptables -t nat -F \" RFW_CHAIN_NAT", "ip6tables -t nat -F \" RFW_CHAIN_NAT", "reaper_fw: REAPER_FWN flush")

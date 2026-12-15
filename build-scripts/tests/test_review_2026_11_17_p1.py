@@ -15,6 +15,7 @@ statements in them; compiles the netlink verdict on the host and runs it over ev
 
 Exit 0 pass, 1 fail, 77 skipped (no router source tree: release/src/router as argv[1] or REAPER_ROUTER_SRC)."""
 import os, re, shutil, subprocess, sys, tempfile
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 
 def skip(msg):
@@ -598,8 +599,8 @@ int main(void)
 dgp = os.path.join(SRC, "others", "reaper_diag")
 if os.path.isfile(dgp):
     dg = rd(dgp)
-    check("diag: v1.3.60 in the script and on the page", 'VER="REAPER-DIAG v1.3.62"' in dg
-          and "REAPER-DIAG v1.3.62</span>" in rd(os.path.join(SRC, "www", "Reaper_Diag.asp")))
+    check("diag: v1.3.60 in the script and on the page", diag_ver.ver_line(dg) in dg
+          and diag_ver.page_span(dg) in rd(os.path.join(SRC, "www", "Reaper_Diag.asp")))
     check("diag: both process lists pass through the login-name rewrite",
           "top -bn1 2>/dev/null | head -12 | san_usercol | sed 's/^/  /'" in dg
           and "\nps w 2>/dev/null | san_usercol | sed 's/^/  /'\n" in dg and dg.count("san_usercol") == 4)

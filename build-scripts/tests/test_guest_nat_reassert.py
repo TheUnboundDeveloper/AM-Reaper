@@ -15,7 +15,13 @@ start_firewall, which holds it), nothing regenerated, no connection touched.
 WHAT IT DOES. Takes the shell command out of the C source, runs it on the host against a script shaped like the one the
 router generated (iptables replaced by a recorder) and checks exactly the nat lines ran, in order; also the teardown
 form (no guest network left) and a script without nat lines. Pins the call site and the prototype. Exit 0 pass, 1 fail,
-77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC = .../release/src/router - or no sh)."""
+77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC = .../release/src/router - or no sh).
+
+2026-12-11 (review 2026-12-10 C-7, REAPER-GUEST-NAT-NOTEAR): the nat part of the guest script is ONE nat load now (the
+chain declared, each jump still in PREROUTING deleted, the jump put back at the head, the redirects), with the old
+per-call lines as its fallback behind `[ "$RGN_OK" = 1 ] ||`. The script shape below follows (its fixed pieces are
+pinned against the source); the reassert must send exactly that load - with a -D line when a jump is still there -
+and, when the load is refused, the old calls in their old order. A recorder for iptables-restore joins the stand-ins."""
 import os, re, shutil, subprocess, sys, tempfile
 
 def skip(msg):
@@ -57,12 +63,11 @@ for T in iptables ip6tables; do
   for C in REAPER_GUI REAPER_GUF; do $T -N $C 2>/dev/null; $T -F $C; done
 done
 # 2026-11-13 (owner): a portal guest's DNS goes to the guest network's own resolver, wherever it was sent
-iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN
-iptables -t nat -D PREROUTING -j REAPER_GUN 2>/dev/null
-R iptables -t nat -I PREROUTING 1 -j REAPER_GUN
+RGN_OK=0; _gn=$(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -x -F -e '-A PREROUTING -j REAPER_GUN'); { echo '*nat'; echo ':REAPER_GUN - [0:0]'; while [ "${_gn:-0}" -gt 0 ]; do echo '-D PREROUTING -j REAPER_GUN'; _gn=$((_gn-1)); done; echo '-I PREROUTING 1 -j REAPER_GUN'; echo '-A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53'; echo '-A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53'; echo COMMIT; } | iptables-restore --noflush 2>/dev/null && RGN_OK=1
+[ "$RGN_OK" = 1 ] || { logger -t reaper 'guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule'; iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN; iptables -t nat -D PREROUTING -j REAPER_GUN 2>/dev/null; R iptables -t nat -I PREROUTING 1 -j REAPER_GUN; }
+[ "$RGN_OK" = 1 ] || R iptables -t nat -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53
+[ "$RGN_OK" = 1 ] || R iptables -t nat -A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53
 # network 4: tun22 (portal, bridge br55)
-R iptables -t nat -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53
-R iptables -t nat -A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53
 R iptables -A REAPER_GUI -i tun22 -j DROP
 R iptables -A REAPER_GUF -i tun22 -p tcp --dport 853 -j DROP
 [ "$RG_FAIL" = 0 ] || logger -t reaper "guest isolation: $RG_FAIL rule(s) refused"
@@ -77,27 +82,62 @@ exit 0
 '''
 NONAT = "#!/bin/sh\nR() { \"$@\"; }\nR iptables -A REAPER_GUI -i br54 -j DROP\n"
 
-def run(script):
+def run(script, jumps=0, refuse=False):
+    """jumps: copies of the PREROUTING jump the stand-in iptables lists; refuse: the restore stand-in refuses the load"""
     with tempfile.TemporaryDirectory() as td:
         ap = os.path.join(td, "apply.sh"); open(ap, "w", newline="\n").write(script)
         os.mkdir(os.path.join(td, "bin")); calls = os.path.join(td, "calls")
         for tool in ("iptables", "ip6tables", "logger"):
             p = os.path.join(td, "bin", tool)
-            open(p, "w", newline="\n").write('#!/bin/sh\necho "%s $*" >> "%s"\n' % (tool, calls)); os.chmod(p, 0o755)
+            # 2026-12-11: `-t nat -S PREROUTING` lists $FAKE_JUMPS jumps; a -D fails (no such rule) so a delete loop ends
+            open(p, "w", newline="\n").write('#!/bin/sh\necho "%s $*" >> "%s"\n'
+                                             'if [ "$*" = "-t nat -S PREROUTING" ]; then i=0; while [ "$i" -lt "${FAKE_JUMPS:-0}" ]; do '
+                                             'echo "-A PREROUTING -j REAPER_GUN"; i=$((i+1)); done; fi\n'
+                                             'case " $* " in *" -D "*) exit 1;; esac\nexit 0\n' % (tool, calls)); os.chmod(p, 0o755)
+        p = os.path.join(td, "bin", "iptables-restore")
+        open(p, "w", newline="\n").write('#!/bin/sh\necho "iptables-restore $*" >> "%s"\n'
+                                         'while IFS= read -r l; do echo "  < $l" >> "%s"; done\n'
+                                         '[ -n "$FAKE_REFUSE" ] && exit 1\nexit 0\n' % (calls, calls)); os.chmod(p, 0o755)
         cmd = unc(m.group(1)) + ap + unc(m.group(2))
-        env = dict(os.environ, PATH=os.path.join(td, "bin") + os.pathsep + os.environ.get("PATH", ""))
-        r = subprocess.run([SH, "-c", cmd], capture_output=True, text=True, env=env)
+        env = dict(os.environ, PATH=os.path.join(td, "bin") + os.pathsep + os.environ.get("PATH", ""), FAKE_JUMPS=str(jumps))
+        if refuse:
+            env["FAKE_REFUSE"] = "1"
+        r = subprocess.run([SH, "-c", cmd], capture_output=True, text=True, env=env, timeout=60)
         out = open(calls).read().strip().split("\n") if os.path.exists(calls) else []
         return r.returncode, [l for l in out if l], r.stderr
 
+LOAD = ["iptables-restore --noflush", "  < *nat", "  < :REAPER_GUN - [0:0]", "  < -I PREROUTING 1 -j REAPER_GUN",
+        "  < -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53",
+        "  < -A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53", "  < COMMIT"]
+gu = unc(g)
+check("the script shape here is the generator's (its fixed pieces are in rc/reaper_guest.c)",
+      all(x in gu for x in ("RGN_OK=0; _gn=$(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -x -F -e '-A PREROUTING -j REAPER_GUN'); ",
+                            "{ echo '*nat'; echo ':REAPER_GUN - [0:0]'; ",
+                            "while [ \"${_gn:-0}\" -gt 0 ]; do echo '-D PREROUTING -j REAPER_GUN'; _gn=$((_gn-1)); done; ",
+                            "echo '-I PREROUTING 1 -j REAPER_GUN'", "; echo '-A REAPER_GUN -i %s -p %s --dport 53 -j REDIRECT --to-ports 53'",
+                            "; echo COMMIT; } | iptables-restore --noflush 2>/dev/null && RGN_OK=1\\n",
+                            "[ \"$RGN_OK\" = 1 ] || { logger -t reaper 'guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule'; ",
+                            "iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN; ",
+                            "iptables -t nat -D PREROUTING -j REAPER_GUN 2>/dev/null; R iptables -t nat -I PREROUTING 1 -j REAPER_GUN; }\\n",
+                            "[ \"$RGN_OK\" = 1 ] || R iptables -t nat -A REAPER_GUN -i %s -p %s --dport 53 -j REDIRECT --to-ports 53\\n")))
+
 if m:
     rc, calls, err = run(ROUTER)
-    want = ["iptables -t nat -N REAPER_GUN", "iptables -t nat -F REAPER_GUN", "iptables -t nat -D PREROUTING -j REAPER_GUN",
-            "iptables -t nat -I PREROUTING 1 -j REAPER_GUN",
-            "iptables -t nat -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53",
-            "iptables -t nat -A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53"]
-    check("a portal's script: exactly the nat lines run again, in order - chain, hook, both redirects", calls == want, (calls, err))
+    # 2026-12-11 (REAPER-GUEST-NAT-NOTEAR): after a nat restore no jump is left; chain, hook and both redirects go in ONE load
+    want = ["iptables -t nat -S PREROUTING"] + LOAD
+    check("a portal's script: exactly the nat lines run again, in order - chain, hook, both redirects (one load)", calls == want, (calls, err))
     check("... and no filter rule, no ip6tables, no log line is touched", not any("REAPER_GUI" in c or "REAPER_GUF" in c or c.startswith(("ip6tables", "logger")) for c in calls))
+    rc, calls, err = run(ROUTER, jumps=1)
+    check("a jump still in PREROUTING (start_chilli / start_CP): deleted and put back at the head in the same load (not doubled)",
+          calls == ["iptables -t nat -S PREROUTING"] + LOAD[:3] + ["  < -D PREROUTING -j REAPER_GUN"] + LOAD[3:], (calls, err))
+    rc, calls, err = run(ROUTER, refuse=True)
+    check("the load refused: one log line, then the old calls in the old order - chain, hook, both redirects",
+          calls == ["iptables -t nat -S PREROUTING"] + LOAD +
+          ["logger -t reaper guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule",
+           "iptables -t nat -N REAPER_GUN", "iptables -t nat -F REAPER_GUN", "iptables -t nat -D PREROUTING -j REAPER_GUN",
+           "iptables -t nat -I PREROUTING 1 -j REAPER_GUN",
+           "iptables -t nat -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53",
+           "iptables -t nat -A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53"], (calls, err))
     rc, calls, err = run(GONE)
     check("no guest network left: only the nat teardown runs (the chain stays gone)",
           calls == ["iptables -t nat -D PREROUTING -j REAPER_GUN", "iptables -t nat -F REAPER_GUN", "iptables -t nat -X REAPER_GUN"], (calls, err))

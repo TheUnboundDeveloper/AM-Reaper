@@ -26,6 +26,7 @@ Exit 0 pass, 1 fail, 77 skipped (no gcc, or no router source tree - pass the tre
 release/src/router as argv[1] or REAPER_ROUTER_SRC).
 """
 import os, re, shutil, subprocess, sys, tempfile
+import diag_ver	# one source for the diag version: the script's own VER line (tooling item 14)
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -238,9 +239,9 @@ dg = rd("others/reaper_diag")
 check("diag: scratch files in the private directory; the report created fresh under noclobber",
       'SCR=/tmp/reaper' in dg and 'RAW="$SCR/.rdiag_raw.$$"' in dg and 'rm -f "$OUT"\nset -C\n{' in dg and 'set +C' in dg)
 check("diag v1.3.33+ reports the four protections and the directories",
-      'VER="REAPER-DIAG v1.3.62"' in dg and "protected_$k" in dg and "/tmp/rv6names:drwxr-xr-x" in dg and "*.bad.*" in dg)
+      diag_ver.ver_line(dg) in dg and "protected_$k" in dg and "/tmp/rv6names:drwxr-xr-x" in dg and "*.bad.*" in dg)
 check("diag page and marker follow the version",
-      "REAPER-DIAG v1.3.62</span>" in rd("www/Reaper_Diag.asp"))
+      diag_ver.page_span(dg) in rd("www/Reaper_Diag.asp"))
 shell = shutil.which("bash")
 if shell:
     for rel in ["rom/webs_scripts/reaper_webs_update.sh", "rom/webs_scripts/reaper_webs_upgrade.sh", "others/reaper_diag"]:

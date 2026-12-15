@@ -110,8 +110,10 @@ function oldParse(txt){
         same = []
         for g in GOOD:
             js = conv(g)
+            # 2026-12-09 REAPER-WLOG-NODECOLS: parse() returns d / c / f only again (the tracker member of _r5.._r7 is gone)
             prog = OLD + (pm.group(0) if pm else "") + (
-                "var a = oldParse(%s), b = parse(%s); console.log(JSON.stringify(a) === JSON.stringify(b) ? 'SAME' : 'DIFF ' + JSON.stringify(a) + ' || ' + JSON.stringify(b));"
+                "var a = oldParse(%s), b = parse(%s);"
+                " console.log(JSON.stringify(a) === JSON.stringify(b) && !('w' in b) ? 'SAME' : 'DIFF ' + JSON.stringify(a) + ' || ' + JSON.stringify(b));"
                 % (json.dumps(g.encode("latin-1").decode("utf-8")), json.dumps(js)))
             fd, jp = tempfile.mkstemp(suffix=".js"); os.close(fd); open(jp, "w", encoding="utf-8").write(prog)
             rr = subprocess.run([node, jp], capture_output=True, text=True); os.unlink(jp)

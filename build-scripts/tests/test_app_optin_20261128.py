@@ -72,8 +72,11 @@ check("...and nothing else sets the result", len(re.findall(r"\breaper_req_app\s
       and "\nint reaper_req_app = 0;" in hc and "extern int reaper_req_app;" in hh)
 uses_h = len(re.findall(r"\breaper_req_app\b", hcn))
 uses_w = len(re.findall(r"\breaper_req_app\b", wcn))
-check("the result is read at the five places and nowhere else (httpd.c: definition, assignment, 4 reads; web.c: 2 reads)",
-      uses_h == 6 and uses_w == 2, (uses_h, uses_w))
+# 2026-12-11 (REAPER-STOCKDOOR): a sixth place - a request that earned the opt-in keeps the stock Network / speed-test
+# documents its web view loads; a browser asking for them gets the Reaper page
+check("the result is read at the six places and nowhere else (httpd.c: definition, assignment, 5 reads; web.c: 2 reads)",
+      uses_h == 7 and uses_w == 2, (uses_h, uses_w))
+check("place 6: the page map is told whether this request earned the opt-in", "reaper_inject_app(reaper_req_app);" in hcn)
 check("place 1: the cross-site refusal",
       hc.count("if (!reaper_req_app && reaper_xsite_cgi_refused(url, file, method, sec_fetch_site, useragent, do_ssl)) {") == 1)
 check("place 2: the Referer rule of the page",

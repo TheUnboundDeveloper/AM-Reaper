@@ -126,10 +126,12 @@ qd = rd("www", "Reaper_QoSDiag.asp")
 check("QoS diagnostics: canvas colours come from the palette while the mode is on", qd.count("function cbv(") == 1 and 'c.x.strokeStyle=cbv("alert","#E10600")' in qd)
 
 # ---------------------------------------------------------------- the switch
-check("Accessibility tab right of Maintenance",
-      re.search(r'data-t="maint"><span class="cdot"></span><#RADM_75#></button>\n  <button type="button" class="win" data-t="a11y"><span class="cdot"></span><#RADM_82#></button>', sysp) is not None)
+# 2026-12-08 (REAPER-AURA-TAB): the Aura RGB tab sits between Maintenance and Accessibility (it hides itself on every
+# model without Aura lighting, so there Accessibility is still right of Maintenance)
+check("Accessibility tab last, right of Maintenance and the Aura RGB tab",
+      re.search(r'data-t="maint"><span class="cdot"></span><#RADM_75#></button>\n  <button type="button" class="win" data-t="aura"><span class="cdot"></span><#BoostKey_Aura_RGB#></button>\n  <button type="button" class="win" data-t="a11y"><span class="cdot"></span><#RADM_82#></button>\n</div>', sysp) is not None)
 check("the switch posts reaper_cbmode and the tab is in the tab list",
-      'id="t_reaper_cbmode"' in sysp and "c.reaper_cbmode = chk('t_reaper_cbmode')" in sysp and "'maint', 'a11y'];" in sysp
+      'id="t_reaper_cbmode"' in sysp and "c.reaper_cbmode = chk('t_reaper_cbmode')" in sysp and "'maint', 'aura', 'a11y'];" in sysp
       and "reaper_cbmode: <% nvram_get_js(\"reaper_cbmode\"); %>" in sysp)
 check("Apply reloads the whole window (the chrome changes colour too)", "else if (has('reaper_cbmode')) top.location.reload();" in sysp)
 # the before / after preview (owner 2026-11-26): the same samples twice, the left pane always today's colours, the right

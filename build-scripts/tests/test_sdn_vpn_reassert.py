@@ -123,7 +123,8 @@ for key, fname, want in (("wan", "rc/wan.c", 2), ("duck", "rc/wanduck.c", 1), ("
     check("%s: %d add_multi_routes() call site(s) found" % (fname, want), len(ss) == want, len(ss))
     for pos, tabs in ss:
         seg = txt[pos:pos + 2400]
-        a = seg.find(tabs + "reaper_pbr_reassert();")
+        # 2026-12-14 (REAPER-PBR-ONCE): these sites put back the routing rules alone (reaper_pbr_reassert_rules)
+        a = seg.find(tabs + "reaper_pbr_reassert_rules();")
         b = seg.find(CALL.format(t=tabs))
         c = seg.find(KS.format(t=tabs))
         if c < 0 and key == "wan":

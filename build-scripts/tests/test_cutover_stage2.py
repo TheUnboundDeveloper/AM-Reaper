@@ -76,8 +76,11 @@ check("every write goes through one function: POST /applyapp.cgi, the object as 
       js.count("'/applyapp.cgi'") == 1 and "b.http_id = HTTPID;" in js and "encodeURIComponent(JSON.stringify(b))" in js
       and 'var HTTPID = <% nvram_get_js("http_id"); %>;' in js)
 check("a node setting is a config_changed event for that member", "apply({config: JSON.stringify(data), re_mac: mac, action_mode: 'config_changed'}, done);" in js)
-for mode in ("config_changed", "force_roaming", "reset_default", "device_reboot", "re_reconnect", "prefer_node_apply", "onboarding", "firmware_check"):
+for mode in ("config_changed", "force_roaming", "reset_default", "device_reboot", "re_reconnect", "prefer_node_apply", "onboarding"):
     check("action %s: sent by the page, handled by httpd" % mode, "action_mode: '%s'" % mode in js and '"%s"' % mode in web)
+# 2026-12-06 REAPER-FWCHK-ONDEMAND: the page no longer starts a mesh firmware check on open (W19 removed); Check for
+# Update on the Firmware page does (test_fw_mesh_check_ondemand.py)
+check("action firmware_check: NOT sent by the page", "action_mode: 'firmware_check'" not in js)
 WRITES = [
  ("router location", "apply({cfg_alias: text, action_mode: 'apply'}, done);"),
  ("node location", "cfgSet(mac, {cfg_alias: text}, done);"),

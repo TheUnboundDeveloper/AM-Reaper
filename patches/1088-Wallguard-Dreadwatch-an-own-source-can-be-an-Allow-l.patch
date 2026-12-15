@@ -1,0 +1,511 @@
+From c5f84a4c7e8c9c6501dd5eb07eaf35f35b261408 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Thu, 10 Dec 2026 16:06:32 -0500
+Subject: [PATCH] Wallguard, Dreadwatch: an own source can be an Allow list;
+ review ignores own one-time entries
+
+- Source form: List type Deny (default) or Allow. An Allow source lifts names out of the block
+  lists (Wallguard) or the threat lists (Dreadwatch); its lines are keyed "allow" in the lists
+  file, a new keyword, so older parsers skip them.
+- rwarden.c: the firmware's own one-time list entries no longer show as changes on the
+  Security Review.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/rc/rwarden.c              | 40 +++++++++++++++-----
+ release/src/router/rc/wallguard.c            | 20 ++++++++--
+ release/src/router/wallguard/wallguard.sh    | 17 ++++++---
+ release/src/router/wallguard/wallguardc.c    | 14 ++++++-
+ release/src/router/www/Reaper_Dreadwatch.asp | 23 +++++++----
+ release/src/router/www/Reaper_Wallguard.asp  | 23 +++++++----
+ 6 files changed, 104 insertions(+), 33 deletions(-)
+
+diff --git a/release/src/router/rc/rwarden.c b/release/src/router/rc/rwarden.c
+index 98c40eabe92..662c391ba88 100644
+--- a/release/src/router/rc/rwarden.c
++++ b/release/src/router/rc/rwarden.c
+@@ -1557,6 +1557,7 @@ domains:
+ 	  "RW_DNSS=" RW_DNS_SRC "\n"
+ 	  "RW_DNSKEY=" RW_DNS_KEYS "\n"
+ 	  "RW_DCUST=\"" RW_DCUST_STR "\"\n"
++	  "RW_DALW_CAP=100000\n"
+ 	  "DNS_CHANGED=0\n"
+ 	  "# the lists, one \"<id> <url-or-file>\" per line: free and keyless, on global CDNs (a country block on\n"
+ 	  "# the router cannot cut them off). ThreatFox is a SNAPSHOT bundled with the firmware (abuse.ch closed\n"
+@@ -1621,6 +1622,8 @@ domains:
+ 	  "    _nv dnspriv_rulelist | tr '<' '\\n' | cut -d'>' -f3\n"
+ 	  "    tr ' ,<>' '\\n' < $RW_DNSA 2>/dev/null\n"
+ 	  "    sed -n 's|^custom[1-8] https://\\([^/:?#]*\\).*|\\1|p' $TMP.cs 2>/dev/null\n"
++	  "    # REAPER-SRC-LISTTYPE (owner 2026-12-09): the names of your Allow sources that are ticked\n"
++	  "    for _i in $DALW; do case \"$DF\" in *\" $_i \"*) [ -s $RW_DNSC.$_i.last ] && head -n $RW_DALW_CAP $RW_DNSC.$_i.last ;; esac; done\n"
+ 	  "  } | tr 'A-Z' 'a-z' | grep -E '^[a-z0-9]([a-z0-9-]{0,62}\\.)*[a-z][a-z0-9-]{0,62}$' | sort -u > $TMP.ex\n"
+ 	  "  awk 'FILENAME==ARGV[1] { x[$1]=1; next } { d=$1; if (d in x) next; n=split(d, p, \".\"); s=\"\"; for (i=n; i>1; i--) { s=(s==\"\" ? p[i] : p[i] \".\" s); if (s in x) next } print }' $TMP.ex -\n"
+ 	  "}\n"
+@@ -1648,14 +1651,14 @@ domains:
+ 	  "  # 2026-10-27 (owner): Wallguard's sources on Dreadwatch. $RW_DNSS: \"hidden <row>\" = a built-in row removed\n"
+ 	  "  # (basics = urlhaus phish c2 threatfox), \"off <slot>\" = one of your sources unticked, \"custom <slot> <https-url>\n"
+ 	  "  # [options]\" = one of your sources. httpd checked every line; the same checks again here (a bad one is skipped)\n"
+-	  "  : > $TMP.cs; DHID=' '; DOFF=' '; DSEEN=' '\n"
++	  "  : > $TMP.cs; DHID=' '; DOFF=' '; DSEEN=' '; DALW=' '\n"
+ 	  "  if [ -f $RW_DNSS ] && [ ! -L $RW_DNSS ]; then\n"
+ 	  "    while read -r _k _s _u _o; do\n"
+ 	  "      case \"$_k $_s\" in\n"
+ 	  "        'hidden basics') DHID=\"$DHID urlhaus phish c2 threatfox \" ;;\n"
+ 	  "        'hidden crypto'|'hidden ransom'|'hidden certpl'|'hidden threatview') DHID=\"$DHID$_s \" ;;\n"
+ 	  "        'off '[1-8]) [ -z \"$_u\" ] && DOFF=\"${DOFF}custom$_s \" ;;\n"
+-	  "        'custom '[1-8])\n"
++	  "        'custom '[1-8]|'allow '[1-8])\n"
+ 	  "          case \"$DSEEN\" in *\" $_s \"*) continue ;; esac\n"
+ 	  "          case \"$_u\" in https://?*) ;; *) logger -t rwarden \"threat domains: your source $_s has no https:// address - skipped\"; continue ;; esac\n"
+ 	  "          # 2026-10-28: the one \"$\" allowed is $APIkey after the host - where wallguard.sh puts the saved key\n"
+@@ -1663,20 +1666,30 @@ domains:
+ 	  "          case \"$_uh\" in *[$]*) _uc='$' ;; esac\n"
+ 	  "          case \"$_uc$_o\" in *[\\\"\\'\\`\\$\\<\\>\\\\]*) logger -t rwarden \"threat domains: your source $_s has characters that are not allowed - skipped\"; continue ;; esac\n"
+ 	  "          case \"$_o\" in *[!A-Za-z0-9=%:._\\ -]*) logger -t rwarden \"threat domains: your source $_s has options that are not valid - skipped\"; continue ;; esac\n"
+-	  "          DSEEN=\"$DSEEN$_s \"; echo \"custom$_s $_u $_o\" >> $TMP.cs ;;\n"
++	  "          DSEEN=\"$DSEEN$_s \"; [ \"$_k\" = allow ] && DALW=\"${DALW}custom$_s \"; echo \"custom$_s $_u $_o\" >> $TMP.cs ;;\n"
+ 	  "      esac\n"
+ 	  "    done < $RW_DNSS\n"
+ 	  "  fi\n"
+ 	  "  DF=' '; for _i in $(_nv rwarden_dns_feeds); do case \"$DHID\" in *\" $_i \"*) ;; *) DF=\"$DF$_i \" ;; esac; done\n"
+ 	  "  DCUST=$(cut -d' ' -f1 $TMP.cs | tr '\\n' ' ')\n"
+ 	  "  for _i in $DCUST; do case \"$DOFF\" in *\" $_i \"*) ;; *) DF=\"$DF$_i \" ;; esac; done\n"
+-	  "  DS=0; DSUM=\n"
++	  "  # REAPER-SRC-LISTTYPE (owner 2026-12-09): a source saved as \"allow <slot> <https-url> [options]\" is an Allow list.\n"
++	  "  # It is downloaded like the others (same slot, key and state), its names are never blocked (rw_dexempt, as the\n"
++	  "  # names typed under Never block) and it is no part of the block list. A keyword of its own, not an option:\n"
++	  "  # firmware before this skips the line instead of blocking a list meant to allow. DCB = the sources that block\n"
++	  "  DCB=; for _i in $DCUST; do case \"$DALW\" in *\" $_i \"*) ;; *) DCB=\"$DCB$_i \" ;; esac; done\n"
++	  "  DS=0; DSUM=; DASUM=\n"
+ 	  "  for _l in $(echo \"$RW_DFEEDS\" | tr ' ' '|'); do\n"
+ 	  "    _id=${_l%%|*}; _n=$(rw_dfeed \"$_id\" \"${_l#*|}\"); DS=$((DS+${_n:-0})); case \"$DF\" in *\" $_id \"*) DSUM=\"$DSUM${DSUM:+, }$_id ${_n:-0}\";; esac\n"
+ 	  "  done\n"
+ 	  "  # your own sources, in slot order; a slot that is gone loses its download\n"
+ 	  "  while read -r _id _u _o; do\n"
+-	  "    _n=$(rw_dfeed \"$_id\" \"$_u\" \"$_o\"); DS=$((DS+${_n:-0})); case \"$DF\" in *\" $_id \"*) DSUM=\"$DSUM${DSUM:+, }$_id ${_n:-0}\";; esac\n"
++	  "    _n=$(rw_dfeed \"$_id\" \"$_u\" \"$_o\")\n"
++	  "    case \"$DALW\" in *\" $_id \"*)\n"
++	  "      case \"$DF\" in *\" $_id \"*) DASUM=\"$DASUM${DASUM:+, }$_id ${_n:-0}\"; [ \"${_n:-0}\" -gt \"$RW_DALW_CAP\" ] && logger -t rwarden \"threat domains: Allow source $_id holds $_n names - the first $RW_DALW_CAP are used\" ;; esac\n"
++	  "      continue ;;\n"
++	  "    esac\n"
++	  "    DS=$((DS+${_n:-0})); case \"$DF\" in *\" $_id \"*) DSUM=\"$DSUM${DSUM:+, }$_id ${_n:-0}\";; esac\n"
+ 	  "  done < $TMP.cs\n"
+ 	  "  for _i in $RW_DCUST; do case \" $DCUST \" in *\" $_i \"*) ;; *) rm -f $RW_DNSC.$_i.last ;; esac; done\n"
+ 	  "  if [ \"$DS\" -gt 0 ]; then\n"
+@@ -1684,7 +1697,7 @@ domains:
+ 	  "    # that has it. The limit used to cut the merged list ALPHABETICALLY: Threatview growing to 550k\n"
+ 	  "    # names left URLhaus at 564 of 1,808 and Phishing at 9,381 of 28,160 in force.\n"
+ 	  "    # (your own sources after the built-in lists)\n"
+-	  "    for _id in $RW_DPRIO $DCUST; do [ -s $RW_DNSC.$_id.last ] && sed \"s/\\$/ $_id/\" $RW_DNSC.$_id.last; done > $DN.o\n"
++	  "    for _id in $RW_DPRIO $DCB; do [ -s $RW_DNSC.$_id.last ] && sed \"s/\\$/ $_id/\" $RW_DNSC.$_id.last; done > $DN.o\n"
+ 	  "    # ONE pass (review 2026-10-24, Q-A-4; it used to be four over the merged list):\n"
+ 	  "    #  - a DNS name is at most 253 characters, and dnsmasq rejects the WHOLE file over one longer line\n"
+ 	  "    #    (Threatview carried a 359-character one) - which would leave the house without DNS: counted, dropped\n"
+@@ -1711,7 +1724,7 @@ domains:
+ 	  "      # of a sort of up to a million lines; only the downgrade copy below, which is grouped by feed, sorts, and\n"
+ 	  "      # only when the list changed. Q-A-2: how many names each feed has in the list is counted once here, not\n"
+ 	  "      # by a pass over the whole list per feed)\n"
+-	  "      for _id in $RW_DIDS $DCUST; do [ -s $RW_DNSC.$_id.last ] && sort -u $RW_DNSC.$_id.last | sed \"s/^/$_id /\"; done > $DN.m\n"
++	  "      for _id in $RW_DIDS $DCB; do [ -s $RW_DNSC.$_id.last ] && sort -u $RW_DNSC.$_id.last | sed \"s/^/$_id /\"; done > $DN.m\n"
+ 	  "      awk 'FILENAME==ARGV[1] { if ($2 in k) k[$2] = k[$2] \",\" $1; else k[$2] = $1; next } { print (($1 in k) ? k[$1] : \"-\"), $1 }' $DN.m $DN.f > $DN.k\n"
+ 	  "      awk '{ n = split($1, a, \",\"); for (i = 1; i <= n; i++) c[a[i]]++ } END { for (i in c) print i, c[i] }' $DN.k > $DN.kc\n"
+ 	  "      # 2026-10-24: ONE compiled table (wallguardc, Wallguard's format) that every dnsmasq instance maps read-only\n"
+@@ -1736,7 +1749,7 @@ domains:
+ 	  "      echo \"$DL\" > $RW_DNSN; head -n 1 $DN.f > $RW_DNS1\n"
+ 	  "      { echo \"reaper-hitlog=$RW_DNSH\"; echo \"reaper-nx-db=$RW_NXDB\"; echo \"reaper-nx-exempt=$RW_NXDIR/dns.exempt\"; } > $RW_DNSC.new; if cmp -s $RW_DNSC.new $RW_DNSC 2>/dev/null; then rm -f $RW_DNSC.new; else mv -f $RW_DNSC.new $RW_DNSC; fi\n"
+ 	  "      date +%s > $RW_DNSU\n"
+-	  "      logger -t rwarden \"threat domains: $DL loaded ($DSUM); $DX never-block, $DC covered by a listed parent$([ \"$DLONG\" -gt 0 ] && echo \", $DLONG over 253 characters (not DNS names)\")$([ \"$DNS_CHANGED\" = 1 ] && echo ', list changed - dnsmasq restarts')\"\n"
++	  "      logger -t rwarden \"threat domains: $DL loaded ($DSUM)$([ -n \"$DASUM\" ] && echo \"; Allow sources: $DASUM\"); $DX never-block, $DC covered by a listed parent$([ \"$DLONG\" -gt 0 ] && echo \", $DLONG over 253 characters (not DNS names)\")$([ \"$DNS_CHANGED\" = 1 ] && echo ', list changed - dnsmasq restarts')\"\n"
+ 	  "      [ \"$DOVER\" -gt 0 ] && awk '{ c[$2]++ } END { for (i in c) print i, c[i] }' $DN.cut > $DN.cc\n"
+ 	  "      [ \"$DOVER\" -gt 0 ] && logger -t rwarden \"threat domains: the $DCAP-name limit$([ \"$DCAP\" -lt \"$RW_DNS_CAP\" ] && echo \" (lowered from $RW_DNS_CAP to fit free memory)\") left out $DOVER names from the lowest-priority lists: $(awk '{ printf \"%s%s %d\", (n++ ? \", \" : \"\"), $1, $2 }' $DN.cc)\"\n"
+ 	  "    else logger -t rwarden \"threat domains: the feeds produced no usable entries - keeping last-good\"; fi\n"
+@@ -2441,7 +2454,16 @@ static int rw_seed_one(const char *list, const char *ips, const char *mark, cons
+ 	if (*added)
+ 		logmessage("rwarden", "%s: added %s (%s) once - remove it on the %s page if not wanted",
+ 		           strcmp(list, "allow") ? "never-block list" : "whitelist", what, added, where);
+-	rjf_set(mark, "1", "rwarden");
++	/* 2026-12-06 (REAPER-REVIEW-SEEDS): the marker records WHAT was added, "<list> <entries>", so the Security Review
++	 * can tell this one-time write from an edit (rc/rwatch.c _rv_seeds adopts exactly these entries and nothing
++	 * else). "1" when nothing was added. Only the marker's existence is read anywhere else. */
++	if (*added) {
++		char mv[sizeof(added) + 16];
++
++		snprintf(mv, sizeof(mv), "%s %s", list, added);
++		rjf_set(mark, mv, "rwarden");
++	} else
++		rjf_set(mark, "1", "rwarden");
+ 	return *added ? 1 : 0;
+ }
+ 
+diff --git a/release/src/router/rc/wallguard.c b/release/src/router/rc/wallguard.c
+index 38e5699dc37..61090eeef01 100644
+--- a/release/src/router/rc/wallguard.c
++++ b/release/src/router/rc/wallguard.c
+@@ -268,6 +268,7 @@ static void sh_write_feeds(void)
+ 		cfg = strdup(SH_DEFAULT_PRESET);
+ 	}
+ 	sh_add(&b, &len, &cap, "%s", "");
++	unsigned cseen = 0;	/* REAPER-SRC-LISTTYPE: one source per slot, the first line wins */
+ 	for (line = cfg ? strtok_r(cfg, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+ 		int slot;
+ 		char url[512];
+@@ -282,8 +283,19 @@ static void sh_write_feeds(void)
+ 		/* 2026-10-26 (owner): a custom source may carry options after its URL - name=, fmt=list|json:<field>,
+ 		 * method=get|post, body=, hdr=<header name> (values %-encoded; httpd validated them) - passed to
+ 		 * wallguard.sh as a fifth field. The API key itself never is: it stays in /jffs/wallguard/keys. */
+-		int n = 0;
+-		if (sscanf(line, "custom %d %511s%n", &slot, url, &n) == 2 && slot >= 1 && slot <= SH_CUSTOM_MAX && sh_url_ok(url)) {
++		/* REAPER-SRC-LISTTYPE (owner 2026-12-09): "allow <slot> <https-url> [options]" is the same source saved as an
++		 * Allow list - feeds kind a, compiled by wallguard.sh with --allow-list: its names are never blocked, for every
++		 * profile. A keyword of its own, not an option: firmware before this skips the line, where an unknown option
++		 * would have left the list blocking the very names it is meant to allow. */
++		int n = 0, alw = 0;
++		if (sscanf(line, "custom %d %511s%n", &slot, url, &n) != 2) {
++			n = 0;
++			alw = !strncmp(line, "allow ", 6) && sscanf(line, "allow %d %511s%n", &slot, url, &n) == 2;
++			if (!alw)
++				continue;
++		}
++		if (slot >= 1 && slot <= SH_CUSTOM_MAX && !(cseen & (1u << slot)) && sh_url_ok(url)) {
++			cseen |= 1u << slot;
+ 			const char *opt = line + n, *q;
+ 			while (*opt == ' ')
+ 				opt++;
+@@ -294,7 +306,7 @@ static void sh_write_feeds(void)
+ 				logmessage("wallguard", "custom list %d: its options are not valid - skipped", slot);
+ 				continue;
+ 			}
+-			sh_add(&b, &len, &cap, "%d custom%d %s c%s%s\n", SH_CUSTOM_BIT0 + slot - 1, slot, url, *opt ? " " : "", opt);
++			sh_add(&b, &len, &cap, "%d custom%d %s %c%s%s\n", SH_CUSTOM_BIT0 + slot - 1, slot, url, alw ? 'a' : 'c', *opt ? " " : "", opt);
+ 			any = 1;
+ 		}
+ 	}
+@@ -526,7 +538,7 @@ static void sh_write_safe(void)
+ 	for (line = cfg ? strtok_r(cfg, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+ 		int slot;
+ 		char url[512];
+-		if (sscanf(line, "custom %d %511s", &slot, url) == 2) {
++		if (sscanf(line, "custom %d %511s", &slot, url) == 2 || sscanf(line, "allow %d %511s", &slot, url) == 2) {
+ 			sh_url_host(url, host, sizeof(host));
+ 			if (sh_name_ok(host))
+ 				sh_add(&b, &len, &cap, "%s\n", host);
+diff --git a/release/src/router/wallguard/wallguard.sh b/release/src/router/wallguard/wallguard.sh
+index 113be469e4f..3022df93fa7 100644
+--- a/release/src/router/wallguard/wallguard.sh
++++ b/release/src/router/wallguard/wallguard.sh
+@@ -201,7 +201,9 @@ hist_bg() {
+ # checked before it becomes a path
+ feed_ok() {
+   case "$5" in *[!A-Za-z0-9=%:._\ -]*) return 1 ;; esac
+-  [ -z "$5" ] || [ "$4" = c ] || return 1
++  # REAPER-SRC-LISTTYPE (owner 2026-12-09): kind a = one of your sources saved as an Allow list (rc writes it for an
++  # "allow <slot> ..." line): fetched like kind c, compiled with --allow-list - never blocked, for every profile
++  [ -z "$5" ] || [ "$4" = c ] || [ "$4" = a ] || return 1
+   case "$1" in ''|*[!0-9]*) return 1 ;; esac
+   [ "$1" -ge 1 ] && [ "$1" -le 30 ] || return 1
+   case "$2" in ''|*[!a-z0-9_]*) return 1 ;; esac
+@@ -298,7 +300,8 @@ ss_arm() {
+ list_gate() {
+   _gj=$D/gate.json; _gd=$D/gate.db
+   rm -f "$_gj" "$_gd"
+-  if ! "$SC" build --out "$_gd" --stats "$_gj" --list "1:$1:$2" >/dev/null 2>&1; then
++  _ga=--list; _gs="1:$1:$2"; [ "$3" = a ] && { _ga=--allow-list; _gs="$1:$2"; }	# an Allow source: parsed as one
++  if ! "$SC" build --out "$_gd" --stats "$_gj" "$_ga" "$_gs" >/dev/null 2>&1; then
+     rm -f "$_gj" "$_gd"; echo "the download could not be parsed as a list"; return 1
+   fi
+   _g=$(awk -v id="$1" '
+@@ -375,7 +378,8 @@ build() {
+     [ "$kind" != s ] && _bw=$((_bw + 1))
+     st_push "$id"	# reaper 2026-11-15 (D9): a list still in RAM moves to the USB volume
+     if p=$(list_path "$id"); then
+-      args="$args --list $bit:$id:$p"
++      # an Allow source takes no list bit: every name on it is allowed, as My rules' Never block (REAPER-SRC-LISTTYPE)
++      if [ "$kind" = a ]; then args="$args --allow-list $id:$p"; else args="$args --list $bit:$id:$p"; fi
+       [ "$kind" != s ] && _bu=$((_bu + 1))
+     else
+       [ "$kind" != s ] && _bn="$_bn $id"
+@@ -549,7 +553,7 @@ update() {
+     if [ -n "${ONLY+x}" ]; then
+       case " $ONLY " in *" $id "*) ;; *) awk -v i="$id" '$1 == i' "$D/state" 2>/dev/null >> "$D/state.new"; continue ;; esac
+     fi
+-    c=$CURL; [ "$kind" = c ] && c=$CURLC
++    c=$CURL; { [ "$kind" = c ] || [ "$kind" = a ]; } && c=$CURLC
+     prev=$(awk -v i="$id" '$1 == i {print $3}' "$D/state" 2>/dev/null)
+     now=$(date +%s)
+     why=; wd=
+@@ -567,7 +571,7 @@ update() {
+       old=0; [ -f "$L/$id" ] && [ ! -L "$L/$id" ] && old=$(wc -c < "$L/$id")
+       [ $(( $(ram_lists) - old + $(wc -c < "$L/$id.new") )) -gt "$LCAP" ] &&
+         why="not taken, the lists kept in RAM would pass $((LCAP / 1048576)) MB (Long-Term Storage can keep them on USB)"
+-      [ -z "$why" ] && why=$(list_gate "$id" "$L/$id.new")
++      [ -z "$why" ] && why=$(list_gate "$id" "$L/$id.new" "$kind")
+     else
+       if [ -z "$why" ]; then
+         why="download failed"
+@@ -600,6 +604,8 @@ update() {
+   while read -r bit id url kind opt; do
+     feed_ok "$bit" "$id" "$url" "$kind" "$opt" || continue
+     [ "$kind" = s ] && continue
++    # an Allow source can be owed, but it is no block list: it stays out of the "nothing is blocked" count
++    if [ "$kind" = a ]; then list_path "$id" >/dev/null || ow="$ow $id"; continue; fi
+     nf=$((nf + 1)); if list_path "$id" >/dev/null; then nu=$((nu + 1)); else ow="$ow $id"; fi
+   done < "$D/feeds"
+   if [ "$nf" -gt 0 ] && [ "$nu" = 0 ]; then
+@@ -636,6 +642,7 @@ restore_build() {
+   n=0
+   while read -r bit id url kind opt; do
+     feed_ok "$bit" "$id" "$url" "$kind" "$opt" || continue
++    [ "$kind" = a ] && continue		# an Allow source alone is no reason to build a table
+     p=$(list_path "$id") || continue
+     case "$p" in "$ST"/*) n=1 ;; esac
+   done < "$D/feeds"
+diff --git a/release/src/router/wallguard/wallguardc.c b/release/src/router/wallguard/wallguardc.c
+index f4560d23e53..fd6ddd94090 100644
+--- a/release/src/router/wallguard/wallguardc.c
++++ b/release/src/router/wallguard/wallguardc.c
+@@ -508,6 +508,18 @@ static int cmd_build(int argc, char **argv)
+ 			snprintf(s->id, sizeof(s->id), "%s", s->bit == 0 ? "rules" : "allow");
+ 			s->file = argv[++i];
+ 			nsrc++;
++		} else if (!strcmp(argv[i], "--allow-list")) {
++			/* REAPER-SRC-LISTTYPE (owner 2026-12-09): ID:FILE - one of the operator's sources saved as an Allow list.
++			 * An allow-only source like --allow (every name allowed, subdomains too, no list bit), with its own id
++			 * so the stats report what that source allows. */
++			char *spec = argv[++i], *c1 = strchr(spec, ':');
++			if (nsrc >= (int)(sizeof(srcs) / sizeof(srcs[0])) || !c1 || c1 == spec || c1 - spec >= WALLGUARD_LISTNAME || !c1[1])
++				goto usage;
++			s->bit = -1;
++			s->pri = 0;
++			memcpy(s->id, spec, (size_t)(c1 - spec));
++			s->file = c1 + 1;
++			nsrc++;
+ 		} else if (!strcmp(argv[i], "--list")) {
+ 			char *spec = argv[++i], *c1, *c2;
+ 			int bit;
+@@ -611,7 +623,7 @@ static int cmd_build(int argc, char **argv)
+ 	}
+ 	return 0;
+ usage:
+-	fprintf(stderr, "usage: wallguardc build [--subtree] --out DB [--stats JSON] [--rules F]... [--allow F]... [--list BIT:ID:F]...\n"
++	fprintf(stderr, "usage: wallguardc build [--subtree] --out DB [--stats JSON] [--rules F]... [--allow F]... [--allow-list ID:F]... [--list BIT:ID:F]...\n"
+ 			"                     [--kfile F --kids \"ID ID ...\"]\n");
+ 	return 2;
+ }
+diff --git a/release/src/router/www/Reaper_Dreadwatch.asp b/release/src/router/www/Reaper_Dreadwatch.asp
+index 182d9978ecd..e12c062cdde 100644
+--- a/release/src/router/www/Reaper_Dreadwatch.asp
++++ b/release/src/router/www/Reaper_Dreadwatch.asp
+@@ -106,6 +106,7 @@ textarea{width:100%;height:120px;resize:vertical;font-family:ui-monospace,Consol
+ .sfmore{font-size:12px;color:var(--bone-dim);text-decoration:underline;cursor:pointer}
+ .sfmore:hover{color:var(--bone)}
+ .srcapi{font-family:var(--hdr);font-size:10px;letter-spacing:.08em;color:var(--amber);border:1px solid rgba(var(--cb-warn-rgb,224,169,59),.4);border-radius:8px;padding:0 6px;margin-left:6px}
++.srcalw{font-family:var(--hdr);font-size:10px;letter-spacing:.08em;color:var(--jade);border:1px solid rgba(var(--cb-ok-rgb,79,178,134),.4);border-radius:8px;padding:0 6px;margin-left:6px}
+ .dwtbl td.acts{white-space:nowrap;text-align:right}
+ .dwtbl td.acts .btng{margin-left:6px}
+ .btng.sm{padding:4px 9px;font-size:10.5px}
+@@ -160,6 +161,7 @@ textarea{width:100%;height:120px;resize:vertical;font-family:ui-monospace,Consol
+     <div class="sfgrid">
+       <label><#RSHD_140#><select id="sf_tpl" onchange="dwSrcTpl(this.value)"><option value=""><#RSHD_141#></option><option value="tfox"><#RSHD_142#></option><option value="uhaus"><#RSHD_143#></option></select></label>
+       <label><#RSHD_144#><input type="text" id="sf_name" maxlength="40" autocomplete="off"></label>
++      <label><#RSHD_227#><select id="sf_type" onchange="dwSrcShow()"><option value="deny" selected><#RSHD_228#></option><option value="allow"><#RSHD_229#></option></select></label>
+       <label class="wide"><#RSHD_145#><input type="text" id="sf_url" maxlength="400" placeholder="https://" autocomplete="off"></label>
+       <label><#RSHD_146#><select id="sf_fmt" onchange="dwSrcShow()"><option value="list"><#RSHD_147#></option><option value="json"><#RSHD_148#></option></select></label>
+       <label id="sf_fieldw"><#RSHD_149#><input type="text" id="sf_field" maxlength="32" placeholder="ioc" autocomplete="off"></label>
+@@ -168,6 +170,7 @@ textarea{width:100%;height:120px;resize:vertical;font-family:ui-monospace,Consol
+       <label id="sf_hdrw"><#RSHD_152#><input type="text" id="sf_hdr" maxlength="40" placeholder="Auth-Key" autocomplete="off"></label>
+       <label><#RSHD_153#><input type="password" id="sf_key" maxlength="200" autocomplete="new-password"></label>
+     </div>
++    <div class="desc" id="sf_typew" style="display:none;margin:0 0 10px;color:var(--amber)"><#RSHD_230#></div>
+     <div id="sf_morew" style="margin:0 0 10px"><a href="#" class="sfmore" onclick="dwSrcMore();return false"><#RSHD_150#> &middot; <#RSHD_152#> &rsaquo;</a></div>
+     <div class="desc" style="margin:0 0 4px"><#RSHD_163#></div>
+     <div class="desc" id="sf_keyhint" style="margin:0 0 8px"></div>
+@@ -391,8 +394,8 @@ function dwFeedName(id){ var s = dwSrcBy(id); return s ? dwSrcLabel(s) : id; }
+ function dwUrlKey(u){ return String(u || '').indexOf('$APIkey') >= 0; }
+ function dwHasKey(slot){ return DW.keyUpd[slot] ? DW.keyUpd[slot] !== '-' : !!DW.haskey[slot]; }
+ function dwBtn(label, fn){ var b = document.createElement('button'); b.type = 'button'; b.className = 'btng sm'; b.textContent = label; b.addEventListener('click', fn); return b; }
+-function dwParseSrc(slot, url, rest){
+-  var s = {slot: slot, url: url, name: '', fmt: 'list', field: '', method: 'get', body: '', hdr: ''};
++function dwParseSrc(slot, url, rest, type){
++  var s = {slot: slot, type: type === 'allow' ? 'allow' : 'deny', url: url, name: '', fmt: 'list', field: '', method: 'get', body: '', hdr: ''};
+   String(rest || '').split(' ').forEach(function(t){
+     var i = t.indexOf('='); if(i < 1) return;
+     var k = t.slice(0, i), v = t.slice(i + 1);
+@@ -405,7 +408,7 @@ function dwParseSrc(slot, url, rest){
+   return s;
+ }
+ function dwSrcLine(s){
+-  var o = ['custom', s.slot, s.url];
++  var o = [s.type === 'allow' ? 'allow' : 'custom', s.slot, s.url];	/* "allow <slot> ..." = an Allow list */
+   if(s.name) o.push('name=' + dwEnc(s.name));
+   if(s.fmt === 'json') o.push('fmt=json:' + s.field);
+   if(s.method === 'post') o.push('method=post');
+@@ -424,8 +427,9 @@ function dwSrcInit(){
+   String(NV.dnskeys || '').replace(/[1-8]/g, function(k){ DW.haskey[k] = 1; return k; });
+   String(NV.dnssrc || '').split(/[\r\n]+/).forEach(function(l){
+     l = l.trim();
+-    var m = /^custom ([1-8]) (\S+)(?: (.*))?$/.exec(l), h = /^hidden (\S+)$/.exec(l), o = /^off ([1-8])$/.exec(l);
+-    if(m){ if(!dwSrcBy('custom' + m[1])) DW.customs.push(dwParseSrc(+m[1], m[2], m[3])); }
++    /* REAPER-SRC-LISTTYPE (owner 2026-12-09): "allow <slot> ..." = the same source saved as an Allow list */
++    var m = /^(custom|allow) ([1-8]) (\S+)(?: (.*))?$/.exec(l), h = /^hidden (\S+)$/.exec(l), o = /^off ([1-8])$/.exec(l);
++    if(m){ if(!dwSrcBy('custom' + m[2])) DW.customs.push(dwParseSrc(+m[2], m[3], m[4], m[1])); }
+     else if(h && DNS_BUILTIN.indexOf(h[1]) >= 0) DW.hidden[h[1]] = 1;
+     else if(o) DW.off[o[1]] = 1;
+   });
+@@ -447,6 +451,7 @@ function dwPaintSrc(){
+       var api = document.createElement('span'); api.className = 'srcapi';
+       api.textContent = `<#RSHD_161#>` + ((s.hdr || dwUrlKey(s.url)) && dwHasKey(s.slot) ? ' \u00b7 ' + `<#RSHD_162#>` : ''); td.appendChild(api);
+     }
++    if(s.type === 'allow'){ var ltChip = document.createElement('span'); ltChip.className = 'srcalw'; ltChip.textContent = `<#RSHD_231#>`; td.appendChild(ltChip); }
+     if(s.name){ var sp = document.createElement('span'); sp.className = 'sub'; sp.textContent = dwSrcHost(s); td.appendChild(sp); }
+     tr.appendChild(td);
+     var tc = document.createElement('td'), l = document.createElement('label'), ck = document.createElement('input'), bx = document.createElement('span');
+@@ -488,6 +493,7 @@ function dwSrcShow(){
+   $('sf_methw').style.display = $('sf_hdrw').style.display = adv ? '' : 'none';
+   $('sf_bodyw').style.display = adv && $('sf_method').value === 'post' ? '' : 'none';
+   $('sf_morew').style.display = adv ? 'none' : '';
++  $('sf_typew').style.display = $('sf_type').value === 'allow' ? '' : 'none';
+   $('sf_keyhint').textContent = srcEdit && dwHasKey(srcEdit.slot) ? `<#RSHD_154#>` : `<#RDWT_65#>`;
+ }
+ function dwSrcFill(s){
+@@ -495,6 +501,7 @@ function dwSrcFill(s){
+   $('sf_field').value = s.field || ''; $('sf_method').value = s.method === 'post' ? 'post' : 'get'; $('sf_body').value = s.body || '';
+   $('sf_hdr').value = s.hdr || ''; $('sf_key').value = '';
+   srcMore = !!(s.hdr || s.method === 'post');
++  $('sf_type').value = s.type === 'allow' ? 'allow' : 'deny';  /* a new source, and a template, always open on Deny */
+ }
+ function dwSrcMore(){ srcMore = true; dwSrcShow(); $('sf_method').focus(); }
+ function dwSrcTpl(v){ var tp = SRC_TPL[v]; if(!tp) return; var keep = $('sf_key').value; dwSrcFill(tp); $('sf_key').value = keep; dwSrcShow(); }
+@@ -506,7 +513,7 @@ function dwSrcOpen(s){
+ }
+ function dwSrcClose(){ srcEdit = null; $('srcform').style.display = 'none'; $('sf_key').value = ''; }
+ function dwSrcOk(){
+-  var s = {slot: srcEdit ? srcEdit.slot : dwSrcFree(), name: $('sf_name').value.trim(), url: $('sf_url').value.trim(),
++  var s = {slot: srcEdit ? srcEdit.slot : dwSrcFree(), type: $('sf_type').value === 'allow' ? 'allow' : 'deny', name: $('sf_name').value.trim(), url: $('sf_url').value.trim(),
+            fmt: $('sf_fmt').value, field: $('sf_field').value.trim(), method: $('sf_method').value,
+            body: $('sf_body').value.replace(/\r?\n/g, ' ').trim(), hdr: $('sf_hdr').value.trim()};
+   if(s.fmt !== 'json' && !srcMore){ s.method = 'get'; s.hdr = ''; }
+@@ -582,7 +589,9 @@ function dwRender(j){
+   fc.basics = DNS_BASICS.reduce(function(a, b){ return a + Number(fc[b]||0); }, 0);
+   dwIds().forEach(function(id){
+     var m = fm[id];
+-    $('fn_'+id).textContent = m ? dwNum(m.kept) : '\u2014';
++    /* an Allow source of yours is in no block list: it shows the names it allows */
++    var ltSrc = dwSrcBy(id), ltAlw = !!(ltSrc && ltSrc.type === 'allow');
++    $('fn_'+id).textContent = m ? (ltAlw ? `<#RSHD_184#>`.replace('%1', dwNum(m.raw)) : dwNum(m.kept)) : '\u2014';
+     $('fb_'+id).textContent = dwNum(fc[id]);
+     $('fo_'+id).textContent = m ? dwWhen(m.ok) : '\u2014';
+     /* a source of yours with no key saved: the generic words (RDWT_59 names abuse.ch, the bundled list's old state) */
+diff --git a/release/src/router/www/Reaper_Wallguard.asp b/release/src/router/www/Reaper_Wallguard.asp
+index 5a93a24294e..3d52e13caf4 100644
+--- a/release/src/router/www/Reaper_Wallguard.asp
++++ b/release/src/router/www/Reaper_Wallguard.asp
+@@ -47,6 +47,7 @@ ol.steps li::marker{font-family:var(--hdr);font-weight:700;color:var(--crimson)}
+ .sfmore{font-size:12px;color:var(--bone-dim);text-decoration:underline;cursor:pointer}
+ .sfmore:hover{color:var(--bone)}
+ .srcapi{font-family:var(--hdr);font-size:10px;letter-spacing:.08em;color:var(--amber);border:1px solid rgba(var(--cb-warn-rgb,224,169,59),.35);border-radius:8px;padding:0 6px;margin-left:6px}
++.srcalw{font-family:var(--hdr);font-size:10px;letter-spacing:.08em;color:var(--jade);border:1px solid rgba(var(--cb-ok-rgb,79,178,134),.4);border-radius:8px;padding:0 6px;margin-left:6px}
+ .tbl td.acts{white-space:nowrap;text-align:right}
+ .tbl td.acts .btn{margin-left:6px}
+ .tbl td.num,.tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
+@@ -189,6 +190,7 @@ label.chip{gap:7px;padding:5px 11px 5px 7px;border:1px solid var(--line-soft);bo
+   <div class="srcform" id="srcform" style="display:none">
+     <div class="sfgrid">
+       <label><#RSHD_144#><input type="text" id="sf_name" maxlength="40" autocomplete="off"></label>
++      <label><#RSHD_227#><select id="sf_type"><option value="deny" selected><#RSHD_228#></option><option value="allow"><#RSHD_229#></option></select></label>
+       <label class="wide"><#RSHD_145#><input type="text" id="sf_url" maxlength="400" placeholder="https://" autocomplete="off"></label>
+       <label><#RSHD_146#><select id="sf_fmt"><option value="list"><#RSHD_147#></option><option value="json"><#RSHD_148#></option></select></label>
+       <label id="sf_fieldw"><#RSHD_149#><input type="text" id="sf_field" maxlength="32" placeholder="ioc" autocomplete="off"></label>
+@@ -197,6 +199,7 @@ label.chip{gap:7px;padding:5px 11px 5px 7px;border:1px solid var(--line-soft);bo
+       <label id="sf_hdrw"><#RSHD_152#><input type="text" id="sf_hdr" maxlength="40" placeholder="Auth-Key" autocomplete="off"></label>
+       <label><#RSHD_153#><input type="password" id="sf_key" maxlength="200" autocomplete="new-password"></label>
+     </div>
++    <div class="desc" id="sf_typew" style="display:none;margin:0 0 10px;color:var(--amber)"><#RSHD_230#></div>
+     <div id="sf_morew" style="margin:0 0 10px"><a href="#" class="sfmore" id="sf_more"><#RSHD_150#> &middot; <#RSHD_152#> &rsaquo;</a></div>
+     <div class="desc" style="margin:0 0 4px"><#RSHD_163#></div>
+     <div class="desc" id="sf_keyhint" style="margin:0 0 8px"></div>
+@@ -503,7 +506,8 @@ function shDevLabel(key){
+ function shSubscribed(){
+   var out = [];
+   cfg.presets.forEach(function(p){ if(cfg.sel[p.id]) out.push({id: p.id, bit: p.bit, label: PRESET[p.id] ? PRESET[p.id][0] : p.id}); });
+-  cfg.customs.forEach(function(s){ out.push({id: 'custom' + s.slot, bit: 19 + s.slot, label: shSrcLabel(s)}); });
++  /* REAPER-SRC-LISTTYPE (owner 2026-12-09): an Allow source takes no list bit - it is allowed for every profile */
++  cfg.customs.forEach(function(s){ if(s.type !== 'allow') out.push({id: 'custom' + s.slot, bit: 19 + s.slot, label: shSrcLabel(s)}); });
+   return out;
+ }
+ /* 2026-10-26 (owner): your own sources. A lists line is "custom <slot> <https-url> [name= fmt=list|json:<field>
+@@ -517,8 +521,8 @@ function shDec(v){ try{ return decodeURIComponent(v); }catch(e){ return v; } }
+ function shEnc(v){ return encodeURIComponent(v).replace(/[!'()*~]/g, function(c){ return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }); }
+ function shSrcHost(s){ return String(s.url).replace(/^https:\/\//, '').split('/')[0]; }
+ function shSrcLabel(s){ return s.name || shSrcHost(s); }
+-function shParseSrc(slot, url, rest){
+-  var s = {slot: slot, url: url, name: '', fmt: 'list', field: '', method: 'get', body: '', hdr: ''};
++function shParseSrc(slot, url, rest, type){
++  var s = {slot: slot, type: type === 'allow' ? 'allow' : 'deny', url: url, name: '', fmt: 'list', field: '', method: 'get', body: '', hdr: ''};
+   String(rest || '').split(' ').forEach(function(t){
+     var i = t.indexOf('='); if(i < 1) return;
+     var k = t.slice(0, i), v = t.slice(i + 1);
+@@ -531,7 +535,7 @@ function shParseSrc(slot, url, rest){
+   return s;
+ }
+ function shSrcLine(s){
+-  var o = ['custom', s.slot, s.url];
++  var o = [s.type === 'allow' ? 'allow' : 'custom', s.slot, s.url];	/* "allow <slot> ..." = an Allow list */
+   if(s.name) o.push('name=' + shEnc(s.name));
+   if(s.fmt === 'json') o.push('fmt=json:' + s.field);
+   if(s.method === 'post') o.push('method=post');
+@@ -547,8 +551,9 @@ function shParseConfig(j){
+   (j.keys || []).forEach(function(k){ cfg.haskey[k] = 1; });
+   String(j.lists || '').split('\n').forEach(function(l){
+     l = l.trim(); if(!l) return;
+-    var m = /^custom (\d) (\S+)(?: (.*))?$/.exec(l), h = /^hidden (\S+)$/.exec(l);
+-    if(m) cfg.customs.push(shParseSrc(+m[1], m[2], m[3])); else if(h) cfg.hidden[h[1]] = 1; else cfg.sel[l] = 1;
++    var m = /^(custom|allow) (\d) (\S+)(?: (.*))?$/.exec(l), h = /^hidden (\S+)$/.exec(l);
++    if(m){ if(!cfg.customs.some(function(x){ return x.slot === +m[2]; })) cfg.customs.push(shParseSrc(+m[2], m[3], m[4], m[1])); }
++    else if(h) cfg.hidden[h[1]] = 1; else cfg.sel[l] = 1;
+   });
+   cfg.customs.sort(function(a, b){ return a.slot - b.slot; });
+   cfg.prof = [];
+@@ -769,6 +774,7 @@ function shPaintLists(){
+     var tr = document.createElement('tr'), td = document.createElement('td'), f = fd[r.id], s = src[r.id];
+     td.textContent = r.label;
+     if(r.src && (r.src.hdr || r.src.fmt === 'json' || r.src.method === 'post' || shUrlKey(r.src.url))) td.appendChild(shEl('span', 'srcapi', `<#RSHD_161#>` + ((r.src.hdr || shUrlKey(r.src.url)) && shHasKey(r.src.slot) ? ' \u00b7 ' + `<#RSHD_162#>` : '')));
++    if(r.src && r.src.type === 'allow') td.appendChild(shEl('span', 'srcalw', `<#RSHD_231#>`));
+     if(r.sub){ var sp = document.createElement('span'); sp.className = 'sub'; sp.textContent = r.sub; td.appendChild(sp); }
+     if(r.preset && LURL && LURL.wg && LURL.wg[r.id]) td.appendChild(lsLink(LURL.wg[r.id]));
+     tr.appendChild(td);
+@@ -1249,6 +1255,7 @@ function shSrcShow(){
+   $('sf_methw').style.display = $('sf_hdrw').style.display = adv ? '' : 'none';
+   $('sf_bodyw').style.display = adv && post ? '' : 'none';
+   $('sf_morew').style.display = adv ? 'none' : '';
++  $('sf_typew').style.display = $('sf_type').value === 'allow' ? '' : 'none';
+   var slot = srcEdit ? srcEdit.slot : 0;
+   $('sf_keyhint').textContent = slot && shHasKey(slot) ? `<#RSHD_154#>` : `<#RSHD_155#>`;
+ }
+@@ -1257,6 +1264,7 @@ function shSrcFill(s){
+   $('sf_field').value = s.field || ''; $('sf_method').value = s.method === 'post' ? 'post' : 'get'; $('sf_body').value = s.body || '';
+   $('sf_hdr').value = s.hdr || ''; $('sf_key').value = '';
+   srcMore = !!(s.hdr || s.method === 'post');
++  $('sf_type').value = s.type === 'allow' ? 'allow' : 'deny';  /* a new source always opens on Deny */
+ }
+ function shSrcOpen(s){
+   if(!s && !shSrcFree()){ alert(`<#RSHD_159#>`); return; }
+@@ -1266,7 +1274,7 @@ function shSrcOpen(s){
+ }
+ function shSrcClose(){ srcEdit = null; $('srcform').style.display = 'none'; $('sf_key').value = ''; }
+ function shSrcOk(){
+-  var s = {slot: srcEdit ? srcEdit.slot : shSrcFree(), name: $('sf_name').value.trim(), url: $('sf_url').value.trim(),
++  var s = {slot: srcEdit ? srcEdit.slot : shSrcFree(), type: $('sf_type').value === 'allow' ? 'allow' : 'deny', name: $('sf_name').value.trim(), url: $('sf_url').value.trim(),
+            fmt: $('sf_fmt').value, field: $('sf_field').value.trim(), method: $('sf_method').value,
+            body: $('sf_body').value.replace(/\r?\n/g, ' ').trim(), hdr: $('sf_hdr').value.trim()};
+   if(s.fmt !== 'json' && !srcMore){ s.method = 'get'; s.hdr = ''; }
+@@ -1411,6 +1419,7 @@ $('sf_ok').addEventListener('click', shSrcOk);
+ $('sf_cancel').addEventListener('click', shSrcClose);
+ $('sf_fmt').addEventListener('change', shSrcShow);
+ $('sf_method').addEventListener('change', shSrcShow);
++$('sf_type').addEventListener('change', shSrcShow);
+ $('sf_more').addEventListener('click', function(e){ e.preventDefault(); srcMore = true; shSrcShow(); $('sf_method').focus(); });
+ $('livebtn').addEventListener('click', function(){ shLive(); });
+ $('ubdev').addEventListener('change', function(){ shUnbreak(); });
+-- 
+2.25.1
+

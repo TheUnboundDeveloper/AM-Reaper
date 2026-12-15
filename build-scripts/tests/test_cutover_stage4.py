@@ -79,7 +79,7 @@ check("sign-in: every state httpd can report has its text (wrong login, lock wit
 check("sign-in: the HTTPS notice keeps the stock rule (SG / AA / EU unit, secure defaults, both protocols on, plain HTTP)",
       "if (!/^(SG|AA|EU)/.test(ttc) || !isSupport(\"secure_default\") || <% nvram_get_js(\"http_enable\"); %> != \"2\" || location.protocol === 'https:') return;" in lg)
 check("sign-in: the redirect to the admin's own address is still decided by the probe (REAPER-DUT-REDIR)",
-      "REAPER-DUT-REDIR" in lg and "ROUTERHOSTNAME = h;" in lg and "loadScript(domainNameUrl + '/chdom.json?hostname=' + header_info.host);" in lg
+      "REAPER-DUT-REDIR" in lg and "ROUTERHOSTNAME = h;" in lg and "probeRedirect(domainNameUrl);" in lg and "createElement('script')" not in lg
       and 'var chdom = function(){if(getQueryString("redirct")!=="false" && !loadScriptTimeout)window.location.href=domainNameUrl};' in lg)
 check("sign-in: httpd still knows the page by name (served during a lock, never bounced, on the node whitelist)",
       '\t"Main_Login.asp",' in table(inj, "reaper_skip") and 'strncmp(file, "Main_Login.asp", 14)' in rd("httpd", "httpd.c") and "window.top.location.href='/Main_Login.asp';" in rd("httpd", "httpd.c"))

@@ -261,15 +261,21 @@ if [ "$(id -u)" = 0 ]; then
   echo "   actual   $ACTUAL_TC"
   [ "$ACTUAL_TC" = "$TOOLCHAIN_COMMIT" ] || { echo "ERROR: toolchain commit mismatch"; exit 1; }
   # review 2026-11-30 (F-6): the commit id is the label of the cached toolchain, not its content. Count the tracked
-  # files that differ from that commit. A WARNING for now - it has not run on a real cache yet; once a run shows
-  # "tracked files match", turn the warning into an error.
-  TC_DIRTY="$(git -C /opt/am-toolchains status --porcelain --untracked-files=no 2>/dev/null | wc -l || true)"
-  if [ "${TC_DIRTY:-0}" != 0 ]; then
-    echo "::warning::toolchain cache: $TC_DIRTY tracked file(s) differ from commit $TOOLCHAIN_COMMIT"
-    git -C /opt/am-toolchains status --porcelain --untracked-files=no 2>/dev/null | head -n 20 || true
-  else
-    echo "   tracked files match the commit"
+  # files that differ from that commit. An ERROR since 2026-12-06: the first one-pipeline run (v4.0.0) printed
+  # "tracked files match the commit" in all 16 jobs, so a difference now means the cache is not what it claims to be.
+  # A status that cannot be read stops the build too (it used to count as "no difference").
+  if ! TC_STAT="$(git -C /opt/am-toolchains status --porcelain --untracked-files=no 2>&1)"; then
+    echo "::error::toolchain cache: git status failed - the cache cannot be compared with commit $TOOLCHAIN_COMMIT"
+    printf '%s\n' "$TC_STAT" | head -n 5
+    exit 1
   fi
+  TC_DIRTY="$(printf '%s' "$TC_STAT" | grep -c . || true)"
+  if [ "${TC_DIRTY:-0}" != 0 ]; then
+    echo "::error::toolchain cache: $TC_DIRTY tracked file(s) differ from commit $TOOLCHAIN_COMMIT"
+    printf '%s\n' "$TC_STAT" | head -n 20
+    exit 1
+  fi
+  echo "   tracked files match the commit"
   rm -f /opt/toolchains
   ln -s /opt/am-toolchains/brcm-arm-hnd /opt/toolchains
 
@@ -352,6 +358,13 @@ if [ -f "$OSSL_TGZ" ]; then
   want=$(awk '{print $1}' "$OSSL_SUM" | head -1); got=$(sha256sum "$OSSL_TGZ" | cut -d' ' -f1)
   echo "   source overlay sha256 $got"
   [ "$want" = "$got" ] || { echo "::error::openssl-3.5 source archive hash mismatch"; echo "   expected $want"; echo "   got      $got"; exit 1; }
+  # REAPER-ARCHLIST (2026-12-14): the archive's own hash says it is the archive that was committed, not what is in
+  # it. Before a byte is unpacked every member is compared with the per-file list beside the archive (path, mode,
+  # sha256) and must lie under release/src/router/openssl-3.5/ - only that folder is staged and recorded below, so
+  # a member written anywhere else would be compiled without being recorded.
+  OSSL_LIST="$REPO_DIR/overlays/openssl-3.5-source.list"
+  [ -f "$OSSL_LIST" ] || { echo "::error::$OSSL_TGZ has no per-file list ($OSSL_LIST) -- refusing to unpack it"; exit 1; }
+  python3 "$REPO_DIR/build-scripts/ci/check_platform_archive.py" --kind openssl openssl-3.5 "$OSSL_TGZ" "$OSSL_LIST" || exit 1
   tar -xzf "$OSSL_TGZ" || { echo "::error::openssl-3.5 source archive failed to unpack"; exit 1; }
   git add -A -- release/src/router/openssl-3.5
   # From the 3006.102.10 base upstream ships the identical tree itself, so the
@@ -396,8 +409,18 @@ if [ "$MODEL" != "RT-BE96U" ]; then
     else
       echo "::error::$PLAT has no recorded sha256 -- refusing to unpack an unverified archive"; exit 1
     fi
+    # review 2026-12-10 (F-8) REAPER-PLATLIST: the archive's own hash says it is the archive that was committed; it
+    # does not say what is in it, and tar unpacked any path over the patched tree. Before a byte is unpacked every
+    # member is compared with the per-file list beside the archive (path, type, mode, sha256): only the folders a
+    # platform archive may write, and a file that takes the place of one the tree tracks only where the list says so.
+    LIST="$REPO_DIR/overlays/${MODEL}-platform.list"
+    [ -f "$LIST" ] || { echo "::error::$PLAT has no per-file list ($LIST) -- refusing to unpack it"; exit 1; }
+    git ls-files > "$OUT_DIR/.tracked-$MODEL"
+    python3 "$REPO_DIR/build-scripts/ci/check_platform_archive.py" "$MODEL" "$PLAT" "$LIST" --tracked "$OUT_DIR/.tracked-$MODEL" || exit 1
+    rm -f "$OUT_DIR/.tracked-$MODEL"
     tar -xzf "$PLAT"
-    echo "   unpacked $(tar -tzf "$PLAT" | wc -l) platform files"
+    # the count of files is the list's (the checker has just shown archive == list): no third read of the archive
+    echo "   unpacked $(grep -c '^[0-9a-f-]' "$LIST") platform files"
   fi
 
   OV="$REPO_DIR/overlays/${MODEL}.patch"
@@ -410,13 +433,20 @@ if [ "$MODEL" != "RT-BE96U" ]; then
   # Deterministic tree id for the post-overlay source, so a sibling build is as
   # traceable as a canon one. The overlay is intentionally uncommitted, so stage
   # it briefly to let git compute the tree, then restore the working state.
-  git add -A >/dev/null 2>&1
+  # review 2026-12-10 (F-8): -f, because the tree's own .gitignore files hide *.o and friends - most of what a
+  # platform archive brings - and a tree id that leaves them out records nothing about them. The three ids below
+  # are what is COMPILED for this model: after the archive and after the overlay.
+  git add -A -f >/dev/null 2>&1
   echo "   overlay applied: $(git diff --cached --name-only | wc -l) files staged"
   _MROOT="$(git write-tree)"
   MODEL_TREE="$(git rev-parse "${_MROOT}:release/src/router")"
+  MODEL_TREE_SRC_RT="$(git rev-parse "${_MROOT}:release/src-rt")"
+  MODEL_TREE_PLAT="$(git rev-parse "${_MROOT}:release/src-rt-5.04behnd.4916" 2>/dev/null || echo none)"
   git reset --mixed HEAD >/dev/null 2>&1
 else
   MODEL_TREE="$ROUTER_TREE"
+  MODEL_TREE_SRC_RT="$SRC_RT_TREE"
+  MODEL_TREE_PLAT="$PLAT_TREE"
 fi
 
 # --- vendor WLCSM blobs: the pair this model's own libshared can run ---------
@@ -457,6 +487,10 @@ else
   want=$(awk '{print $1}' "$BLOB_SUM" | head -1); got=$(sha256sum "$BLOB_TGZ" | cut -d' ' -f1)
   echo "   blob archive sha256 $got"
   [ "$want" = "$got" ] || { echo "::error::wlcsm-42015 blob archive hash mismatch"; echo "   expected $want"; echo "   got      $got"; exit 1; }
+  # REAPER-ARCHLIST (2026-12-14): the two libraries copied below are pinned one by one in the per-file list
+  BLOB_LIST="$REPO_DIR/overlays/wlcsm-42015-blobs.list"
+  [ -f "$BLOB_LIST" ] || { echo "::error::$BLOB_TGZ has no per-file list ($BLOB_LIST) -- refusing to unpack it"; exit 1; }
+  python3 "$REPO_DIR/build-scripts/ci/check_platform_archive.py" --kind wlcsm wlcsm-42015 "$BLOB_TGZ" "$BLOB_LIST" || exit 1
   _BLOB_DIR=$(mktemp -d)
   tar -xzf "$BLOB_TGZ" -C "$_BLOB_DIR" || { echo "::error::wlcsm-42015 blob archive failed to unpack"; exit 1; }
   for _pair in "wlan/nvram/prebuilt/libnvram.so" "wlcsm/prebuilt/libwlcsm.so"; do
@@ -599,6 +633,11 @@ if [ -n "$UB_SYM" ] && grep -B4 'obj-y += rtl8372/' "$UB_DIR/Makefile" 2>/dev/nu
   echo "   archive sha256 $_got"
   [ "$_want" = "$_got" ] || { echo "::error::$RTL_NAME.tar.gz hash mismatch"; echo "   expected $_want"; echo "   got      $_got"; exit 1; }
   echo "   [MATCH] archive matches its recorded hash"
+  # REAPER-ARCHLIST (2026-12-14): one member, at the one path, with the hash the per-file list records. This
+  # object is staged after the model's tree ids are taken, so the list is what records which object was linked.
+  RTL_LIST="$REPO_DIR/overlays/$RTL_NAME.list"
+  [ -f "$RTL_LIST" ] || { echo "::error::$RTL_NAME.tar.gz has no per-file list ($RTL_LIST) -- refusing to unpack it"; exit 1; }
+  python3 "$REPO_DIR/build-scripts/ci/check_platform_archive.py" --kind rtl8372 "$RTL_NAME" "$RTL_TGZ" "$RTL_LIST" || exit 1
   tar -xzf "$RTL_TGZ"
   # Fail loudly here rather than 40 minutes later inside u-boot.
   [ -f "$UB_DIR/rtl8372/RTL_OBJS.o" ] \
@@ -668,21 +707,30 @@ fi
 # is the same source the published firmware was built from.
 _ph provenance
 hr; echo " Source provenance"; hr
-python3 - "$REPO_DIR/provenance/manifest.json" "$PATCH_COUNT" "$ROUTER_TREE" "$SRC_RT_TREE" "$PLAT_TREE" <<'PY'
+python3 - "$REPO_DIR/provenance/manifest.json" "$PATCH_COUNT" "$ROUTER_TREE" "$SRC_RT_TREE" "$PLAT_TREE" "${REAPER_PUBLISH:-0}" "$MODEL" "$MODEL_TREE" "$MODEL_TREE_SRC_RT" "$MODEL_TREE_PLAT" <<'PY'
 import json, sys
 path, count, got = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 extra = {"release/src-rt": sys.argv[4], "release/src-rt-5.04behnd.4916": sys.argv[5]}
+# review 2026-11-30 (F-3), 2026-12-06: a build that PUBLISHES must prove its source against a record. Since v4.0.0
+# (one pipeline) every published series is a cut, and every cut writes its record, so a missing record now means
+# the series is not the one that was cut. A test build (publish off) still only warns.
+publish = len(sys.argv) > 6 and sys.argv[6] == "1"
+level = "error" if publish else "warning"
 try:
     m = json.load(open(path))
 except Exception as e:
-    print(f"::warning::cannot read provenance manifest ({e}) -- source assertion skipped")
-    raise SystemExit(0)
+    print(f"::{level}::cannot read provenance manifest ({e}) -- source assertion skipped")
+    raise SystemExit(1 if publish else 0)
 hit = [r for r in m.get("releases", []) if r.get("patch_count") == count]
 if not hit:
     counts = sorted(r["patch_count"] for r in m.get("releases", []) if r.get("patch_count"))
     print(f"   no manifest entry for a {count}-patch series "
-          f"(recorded: {counts if counts else 'none'})")
+          f"(recorded: {counts[-5:] if counts else 'none'})")
     print(f"   computed release/src/router tree = {got}")
+    if publish:
+        print(f"::error::no recorded provenance for {count} patches -- a publishing build must match the record "
+              f"its cut wrote in provenance/manifest.json; nothing is published")
+        raise SystemExit(1)
     print(f"::warning::no recorded provenance for {count} patches -- "
           f"record tree {got} in provenance/manifest.json to make this build self-verifying")
     raise SystemExit(0)
@@ -712,6 +760,44 @@ for key, have in extra.items():
         print(f"   expected {w}")
         print(f"   got      {have}")
         raise SystemExit(1)
+# review 2026-12-10 (F-8) REAPER-MODELTREE: the three trees above are taken BEFORE the platform archive and the
+# overlay are applied - for seven of the eight models they are not what is compiled. The cut records, per model,
+# the three tree ids AFTER both steps (model_trees: {MODEL: {path: tree}}) and a build compares its own with them
+# (how strictly: REAPER-MODELTREE-STAGE below). The ids are taken after the platform archive and the overlay; the
+# vendor library pair, the networkmap copy and the rtl8372 object come later and are pinned one by one (a sha256 in
+# this script or a per-file list, REAPER-ARCHLIST). A caller that passes no model (verify-provenance.yml) skips the
+# comparison.
+if len(sys.argv) < 11:
+    raise SystemExit(0)
+model, mtrees = sys.argv[7], {"release/src/router": sys.argv[8], "release/src-rt": sys.argv[9],
+                              "release/src-rt-5.04behnd.4916": sys.argv[10]}
+# REAPER-MODELTREE-STAGE (2026-12-14): the record is written at the cut from the model branches, without a checkout
+# (the series trees + the paths of the model's one commit); the clean room computes the same ids from an unpacked
+# archive and an applied patch. The two ways have to be shown equal once before a difference may stop a release:
+#   model_trees_gate "enforce"  a difference is an error, and a publishing build needs a record for its model;
+#   anything else ("warn", or a record with no gate named)  a difference is a warning that prints both ids.
+# A release cut before the gate existed names none and keeps the rule it was cut under.
+rec = (r.get("model_trees") or {}).get(model)
+enforce = r.get("model_trees_gate") == "enforce"
+if not rec:
+    if enforce and publish:
+        print(f"::error::no recorded post-overlay trees for {model} in {r['version']} (model_trees) -- a publishing "
+              f"build must match the record its cut wrote; this build's are {mtrees}")
+        raise SystemExit(1)
+    print(f"::warning::no recorded post-overlay trees for {model} in {r['version']} (model_trees) -- this build's are {mtrees}")
+else:
+    bad = 0
+    for key, have in mtrees.items():
+        if rec.get(key) == have:
+            print(f"   [MATCH] {r['version']} {model}: compiled {key} = {have}")
+        else:
+            bad = 1
+            print(f"::{'error' if enforce else 'warning'}::compiled tree MISMATCH for {model} {r['version']} in {key}"
+                  f"{'' if enforce else ' (model_trees_gate is not enforce: reported, the build goes on)'}")
+            print(f"   expected {rec.get(key)}")
+            print(f"   got      {have}")
+    if bad and enforce:
+        raise SystemExit(1)
 PY
 
 # review 2026-11-30 (F-6): the build tools are installed at whatever version the distribution serves that day;
@@ -728,6 +814,8 @@ PATCH_COUNT=$PATCH_COUNT
 SOURCE_COMMIT=$SOURCE_COMMIT
 SOURCE_TREE_ROUTER=$ROUTER_TREE
 MODEL_TREE_ROUTER=$MODEL_TREE
+MODEL_TREE_SRC_RT=$MODEL_TREE_SRC_RT
+MODEL_TREE_PLATFORM=$MODEL_TREE_PLAT
 SOURCE_TREE_SRC_RT=$SRC_RT_TREE
 SOURCE_TREE_PLATFORM=$PLAT_TREE
 TOOLCHAIN_COMMIT=$TOOLCHAIN_COMMIT

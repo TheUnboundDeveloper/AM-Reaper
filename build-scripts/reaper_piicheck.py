@@ -36,6 +36,10 @@ DNS resolver). The deny-list cannot be allowlisted.
 Exit 0 clean, 1 findings, 2 usage error.
 """
 import argparse, base64, fnmatch, ipaddress, os, re, sys
+# REAPER-PATCHGIT (review 2026-12-10 F-1): the one reader of patch files all three gates share. It must sit beside
+# this gate (build-scripts/reaper_patchpaths.py); without it the gate stops - a gate that cannot check is not a pass.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import reaper_patchpaths as rpp
 
 SKIP_DIRS = {'.git', 'node_modules', '__pycache__'}
 SKIP_EXT = ('.png', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.gz', '.tgz',
@@ -196,75 +200,6 @@ def generic(line, allow_values):
         yield 'urlcred', m.group(2)
 
 
-# REAPER-PATCHPATH-BEGIN (review 2026-11-30 F-1). The same text stands in reaper_piicheck.py, reaper_hiddencheck.py
-# and ci/check_overlays.py (each gate must work when it is copied alone); tests/test_patch_path_gates.py compares them.
-def patch_path_problems(data):
-    """git applies a hunk to the file its '--- a/' / '+++ b/' lines name; the 'diff --git' line is only a label.
-    A gate that judges a hunk by the label can be shown one file while git changes another. Returns
-    [(line number, what is wrong)] for a patch (bytes): a '---' / '+++' line that names another file than its
-    'diff --git' line, a file header or a binary block outside a 'diff --git' block, a hunk that ends early."""
-    import re as _re
-    hdr = _re.compile(rb'^diff --git "?a/(.*?)"? "?b/(.*?)"?$')
-    hunk = _re.compile(rb'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
-
-    def norm(p):
-        p = p.split(b'\t')[0].strip()
-        if p.startswith(b'"') and p.endswith(b'"') and len(p) > 1:
-            p = p[1:-1]
-        return p[2:] if p[:2] in (b'a/', b'b/') else p
-
-    out = []
-    a = b = None
-    state = 'msg'
-    old = new = 0
-    for i, raw in enumerate(data.split(b'\n'), 1):
-        if raw.endswith(b'\r'):
-            raw = raw[:-1]
-        if state == 'hunk' and (old > 0 or new > 0):
-            c = raw[:1]
-            if c == b' ' or raw == b'':
-                old -= 1
-                new -= 1
-            elif c == b'-':
-                old -= 1
-            elif c == b'+':
-                new -= 1
-            elif c != b'\\':
-                out.append((i, 'a hunk ends before its line count is reached'))
-                old = new = 0
-            continue
-        m = hdr.match(raw)
-        if m:
-            a, b = m.group(1), m.group(2)
-            state = 'head'
-            continue
-        if state == 'msg':
-            continue
-        hm = hunk.match(raw)
-        if hm:
-            old = 1 if hm.group(1) is None else int(hm.group(1))
-            new = 1 if hm.group(2) is None else int(hm.group(2))
-            state = 'hunk'
-            continue
-        if raw.startswith(b'--- ') or raw.startswith(b'+++ '):
-            if state != 'head':
-                out.append((i, "a file header line outside a 'diff --git' block (%s)"
-                            % raw[:60].decode('utf-8', 'replace')))
-                continue
-            p = raw[4:]
-            want = a if raw.startswith(b'--- ') else b
-            if p.split(b'\t')[0].strip() != b'/dev/null' and norm(p) != want:
-                out.append((i, "the 'diff --git' line names %s, this line names %s: git changes the second"
-                            % (want.decode('utf-8', 'replace'), norm(p).decode('utf-8', 'replace'))))
-            continue
-        if raw.startswith(b'GIT binary patch'):
-            if state != 'head':
-                out.append((i, "'GIT binary patch' outside a file header"))
-            state = 'binary'
-    return out
-# REAPER-PATCHPATH-END
-
-
 LAST_SKIPPED = []   # (path, why) of the files the last scan() did not read as text
 
 
@@ -359,8 +294,10 @@ def scan(paths, deny, allow_paths, allow_values, root, max_details, generic_patc
         secnums = set(RX_SECNUM.findall(text)) if rel.lower().endswith('.md') else set()
         in_header = True
         own = True
-        if is_patch:   # REAPER-PATCHPATH: a hunk is 'own' by its 'diff --git' line; refuse a patch whose '---' / '+++' lines differ
-            for ln, why in patch_path_problems(raw):
+        if is_patch:   # REAPER-PATCHGIT: a hunk is 'own' by its 'diff --git' line; the one shared reader refuses a patch whose
+            # '---' / '+++' lines name another file, and puts the same question to git itself (REAPER-ONEREADER: the
+            # copy of the older check that stood in this file is gone - the shared reader reports all it reported)
+            for ln, why in rpp.verify(raw, rpp.kind_of(rel, raw))[1]:
                 findings.append(('patchpath', rel, ln, why))
         for i, line in enumerate(text.split('\n'), 1):
             if deny:

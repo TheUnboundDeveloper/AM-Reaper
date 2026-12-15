@@ -39,9 +39,12 @@ a = web.find("struct ej_handler ej_handlers[] = {"); b = web.find("\n};", a)
 REG = set(re.findall(r'\{\s*"([A-Za-z0-9_]+)"\s*,', web[a:b])) if a >= 0 else set()
 check("web.c: the ej_handlers[] table is found and holds the hooks pages use (%d names)" % len(REG),
       len(REG) > 100 and {"nvram_get", "nvram_char_to_ascii", "get_clientlist", "get_customized_attribute"} <= REG)
-# the app_call rule this test leans on: exact name match, answer key name-arg0
+# the app_call rule this test leans on: exact name match, answer key name-arg0. Since 2026-12-11 arg0 goes through
+# reaper_appget_key() first (REAPER-APPGET-ARGKEY), which leaves every argument a page sends (letters, digits, . _ -)
+# as it is - test_latent_fixes_2026_12_11.py runs it
 check("web.c app_call: a hook is found by its exact name and answered under name-arg0",
-      "if (strcmp(handler->pattern, func) == 0){" in web and 'websWrite(stream,"\\"%s-%s\\":", func, argv[0]);' in web)
+      "if (strcmp(handler->pattern, func) == 0){" in web and "reaper_appget_key(akey, sizeof(akey), argv[0]);" in web
+      and 'websWrite(stream,"\\"%s-%s\\":", func, akey);' in web)
 
 W = os.path.join(SRC, "www")
 pages = sorted(f for f in os.listdir(W) if (f.startswith("Reaper_") and f.endswith(".asp")) or f in ("Main_ReaperDash.asp", "reaper_shell.asp"))

@@ -67,8 +67,12 @@ check("...and the page asks the limiter question only when its text is there",
 out = [l.strip()[:90] for l in js.split("\n") if "<#" in re.sub(r"`[^`]*`", "", l)]
 check("script: a dictionary token only inside a template literal (an apostrophe in a translation cannot end a string)", not out, out[:3])
 check("script: no ${ in a template literal, no token text with a backtick", "${" not in js and not [t for t in toks if t in EN and ("`" in EN[t] or "${" in EN[t])])
-check("names and router text go in as text: innerHTML only inside plain(), no eval, no document.write, no inline handler",
-      js.count("innerHTML") == 1 and "d.innerHTML = String(s)" in js and "eval(" not in pg and "document.write" not in pg and not re.search(r'\son[a-z]+="', head))
+check("names and router text go in as text: no innerHTML at all (plain() parses in an inert document, REAPER-NETWORK-PLAIN, "
+      "the AiMesh page's form), no eval, no document.write, no inline handler",
+      "innerHTML" not in js and "function plain(s){ var d = new DOMParser().parseFromString('<body>' + String(s)" in js
+      and "eval(" not in pg and "document.write" not in pg and not re.search(r'\son[a-z]+="', head))
+check("names and router text go in as text: no name is substituted before the parse (rep(plain(...)), never plain(rep(...)))",
+      "plain(rep(" not in js)
 ids = re.findall(r'id="([A-Za-z0-9_]+)"', head)
 check("markup ids are unique", len(ids) == len(set(ids)), [i for i in ids if ids.count(i) > 1][:5])
 check("dialogs carry the class the shell anchors to the visible part of the frame", "el('div', 'ovl adlg')" in js)
@@ -77,7 +81,9 @@ check("the page keeps its part markers (the comparison rig splits an installed p
       len(parts) == 23 and parts[0] == "n1_model.js" and parts[-1] == "q9_end.js" and len(set(parts)) == 23, parts)
 
 # ---------------------------------------------------------------- the stock page it was proven against
-STOCK = {"88e422bf2e5d318a4c1fc9529929f96833f2d6fa2dd7e80472f75dd382fd9476": "the 102.10 line",
+# 2026-12-11: sdn.js gained two encode calls (a node's location text and model name are written as text); the
+# comparison rig was run again on the changed script: 16 of 16 identical.
+STOCK = {"1cb20e235ad18b76a38577c7b71eea196f234a31ecde8ca42382a47ee4f925f2": "the 102.10 line",
          "70e282b77a527e1c6065439a6f4a8a6590d055315c1eaa7274c66504d663e0c7": "the 102.8 line"}
 sj = os.path.join(SRC, "www", "sysdep", "FUNCTION", "SDN", "SDN", "sdn.js")
 if os.path.isfile(sj):

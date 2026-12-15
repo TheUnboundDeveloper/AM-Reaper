@@ -1,0 +1,516 @@
+Reaper v4.1.0 - BETA
+
+A beta release: it has had less testing than a stable release.
+The previous firmware stays in the standby partition.
+
+Everything in v4.0.0 is included.
+
+New
+
+> Alerts
+
+(Firewall › Alerts): security and change events sent to your phone or mailbox through ntfy, a Telegram
+
+bot, email or a webhook, each channel with its own minimum severity. Off until you switch it on. Destinations are
+
+kept in a file only the router's admin account can read, are not passed on command lines, and are kept out of the
+
+system log and the diagnostics; changing a destination sends a notice to the old one. The Security Review card
+
+moved to this tab.
+
+> Aura RGB
+
+(Administration › System) on the GT-BE98, GT-BE98 Pro and GT-BE19000: effect, colour and Night Mode,
+
+as the stock lighting page sets them. The GT-BE98 gets its lighting build flags back.
+
+> Wallguard, Dreadwatch:
+
+one of your own sources can be an Allow list (List type on the source form, Deny by
+
+default).
+
+Post-quantum
+
+> Web interface (HTTPS):
+
+the hybrid key exchange X25519MLKEM768 is offered first (it was pinned to P-256); older
+
+browsers still connect with the classical groups.
+
+> IPsec server:
+
+an optional ML-KEM additional key exchange for IKEv2 (a switch on the VPN server page, off by
+
+default).
+
+> WireGuard:
+
+a new server starts with the pre-shared key on; both VPN pages say the pre-shared key is the quantum
+
+protection.
+
+> Diagnostics
+
+section 14i reports the post-quantum readiness of the router's own services.
+
+Security
+
+> Web interface:
+
+what a device sends about itself (the model name of a device found by an AiMesh search, a
+
+node's location and model name, client names) is shown as text everywhere, and the IPsec / VPN server log boxes
+
+are served as plain text. The stock setup wizard no longer starts an AiMesh search by its address. Stock pages
+
+the image keeps for the ASUS app and the AiMesh flows open only from the router's own pages: a link from another
+
+site lands on the dashboard. A browser that asks for the stock Network, MLO or speed-test page gets the Reaper
+
+page (the app, with its opt-in, still gets the stock one).
+
+> Stock addresses retired:
+
+thirteen addresses left over from the stock web interface that exported or restored
+
+the router's settings, or changed something, on a signed-in session alone, and that no page uses: .CFG,
+
+save_all_profile.cgi, backup_cfg_cntrl.cgi, upload_cfg_cntrl.cgi, upload_config_sync.cgi,
+
+upload_blacklist_config.cgi, start_config_sync.cgi, uploadIconFile.tar, modemlog.txt, change_lang.cgi,
+
+change_location.cgi, get_ipsec_profile.cgi, clean_offline_clientlist.cgi. The setup wizard's settings
+
+upload works only on a router that is not set up yet. Reaper's own Backup page (settings export, full backup,
+
+restore) is unchanged.
+
+> dnsmasq:
+
+CVE-2026-149676 (with DNSSEC support on), and sixteen later fixes from upstream dnsmasq.
+
+> dropbear (SSH):
+
+CVE-2026-146431. On a router that has an ECDSA host key, that key is replaced once at the
+
+first boot of this version: an SSH client warns once that the router's host key changed. The old key is
+
+deleted, with SSH switched off too. Security Review takes the new key into its baseline by itself, once;
+
+it is not reported as a change. Any later change to a host key is reported as before.
+
+> Kernel:
+
+SIP connection tracking reads past a short header (CVE-2026-143265; with SIP passthrough on).
+
+> net-snmp (SNMP):
+
+CVE-2026-138295, from upstream net-snmp (needs SNMP write access, which the firmware never
+
+grants).
+
+> OpenSSL 3.5.10
+
+(was 3.5.9, taken from upstream Asuswrt-Merlin): the fixes of the OpenSSL release of
+
+2026-12-01, all rated Low. They are in QUIC, DTLS, CMS encryption, AES-GCM-SIV and other parts of the library
+
+that the firmware's network services do not use.
+
+> SQLite 3.55.0
+
+(was 3.42.0): the fixes since 3.42, among them fifteen Low-rated ones that need a crafted
+
+database file, such as a media library on a USB disk. The firmware writes every query itself.
+
+> Wi-Fi setup page:
+
+the factory login password is no longer written into the page; the new password is compared
+
+with it by its MD5. The page also loads the MD5 code it needs to send the current login password, which it lacked
+
+on a router whose login was already changed.
+
+> Firewall:
+
+each protection layer (Gatekeeper, Warden, the rules engine, guest isolation) is put in front of the
+
+stock rules in one step, so no layer is missing while another is re-applied; a guest's connection to the router
+
+is judged on every packet. Warden, the rules engine and the guest networks' redirects are also rebuilt without
+
+taking their chains away first; Gatekeeper's own rules are still built from empty when Gatekeeper is re-applied.
+
+Warden's rules are applied under the firewall's lock, like every other layer's, so its start at boot cannot
+
+overlap the firewall being built. The AiMesh exemption of the main-network layers (rules engine, Gatekeeper,
+
+Policy Routing, the DoT / DoH block) holds on the main LAN only.
+
+> Web server:
+
+one slow client can no longer hold the web interface for everyone. An address whose requests hold
+
+it without signing in is refused for 30 seconds, up to 10 minutes, with one system-log line; an address that
+
+signed in during the last week is never refused, and that memory is kept when the web server restarts. On the
+
+LAN each IPv6 device is counted on its own.
+
+> Login page:
+
+"Redirect the login page to the router domain name" (Tweaks) moves the browser to an https address
+
+only, and the check that decides it loads nothing that can run.
+
+> Policy Routing, Exclusive DNS:
+
+a device that a source or MAC rule sends through a VPN client uses that client's
+
+Exclusive DNS (it used the router's resolver). Its lookups to the router are refused over IPv6 always, and over
+
+IPv4 while that client's Kill switch is on and its tunnel is down or its DNS rules are being rebuilt - they do not
+
+go out by the WAN. With the Kill switch off, IPv4 lookups fall back to the router. The rules follow a change of
+
+the client's DNS setting at once (Accept DNS configuration, or a WireGuard client's DNS server). An OpenVPN client
+
+whose server sends no DNS server has nothing to send lookups to: its devices use the router's resolver while the
+
+tunnel is up, and the system log says so.
+
+> WireGuard:
+
+server and peer keys are made without passing over a command line.
+
+Alerts
+
+> Telegram:
+
+Find chat ID shows a one-time code; send it to your bot and press Find chat ID again. Only the chat
+
+that sent the code is taken, and its name is shown.
+
+> The most serious events (Security Review, the firewall's automatic revert, the watcher's critical findings, a
+
+change of the alert settings) have room and an hourly allowance of their own, so a flood of other events cannot
+
+hold them back. More than five new devices in one sweep are one alert.
+
+> A message that ntfy, Telegram, a webhook or a mail server refuses for good is given up after one more try instead
+
+of holding the channel for a day. A refused mail sign-in, sender or recipient is a setting to correct: the
+
+waiting alerts leave once it is fixed.
+
+> Alerts are sent in router mode; in access-point, repeater and AiMesh-node mode nothing is queued.
+
+> Test
+
+and Find chat ID run in the background: the web interface keeps answering while a slow service is
+
+waited for (up to 30 seconds), and the button stays busy until there is an answer.
+
+> A change of the alert settings made anywhere else than the Alerts tab (a settings import, a restored backup, a
+
+shell) is announced to the previous destinations, as a change on the tab is.
+
+> A saved secret (token, password, webhook header) must be typed again when the server it is sent to changes. A
+
+webhook address may not hold [ ] { }.
+
+> ntfy:
+
+on ntfy.sh without an access token a topic needs at least 16 characters, because anyone who knows the
+
+topic can read the alerts; the tab says so under the topic. Generate makes 32.
+
+> Email:
+
+the mail server is greeted with the domain of the From address.
+
+> New login address:
+
+a device on one of the router's networks counts once, whatever address it uses (its
+
+changing temporary IPv6 addresses included).
+
+> The tab:
+
+a Save refusal about one destination is shown in that destination's section, beside its Test button.
+
+Clear all empties a destination when that alert method is removed (nothing changes before Save). Save, Test
+
+and Find chat ID messages clear after 15 seconds; a destination's Last error line stays while it fails. The
+
+first time alerts are switched on with the Security Review on, a note under Save says the review will list the
+
+change.
+
+Fixes
+
+> Dual WAN (fail-over):
+
+the Internet card and the header no longer flip to Disconnected while the line is up.
+
+> Firmware install:
+
+a failed mesh-wide download no longer leaves a unit with its services stopped.
+
+> AiMesh page:
+
+opening it no longer starts a firmware check on every unit; Check for Update asks the nodes. A
+
+percent sign in a node's settings is shown once, not twice.
+
+> Update check:
+
+the offered version names the offered image's own base (it read 3006_102_8 on every model). A
+
+published version is taken only in the form N.N.N.
+
+> Firmware update, beta to stable:
+
+a router running the beta of a version is offered the stable release of the
+
+same version. The check compared numbers only, so it read "up to date" and the stable had to be installed by hand.
+
+The Firmware page marks an installed beta with the Beta label, as the header and the AiMesh page do. A router
+
+already on such a beta needs one manual install to get this fix.
+
+> Gatekeeper, Devices:
+
+devices on an AiMesh node (iPhones dozing above all) no longer read Wired; the band comes
+
+from the node's own report. Gatekeeper's DNS and waiting-room redirects come back right after a firewall restart;
+
+the rule that keeps the admin page reachable was in each chain twice and is there once.
+
+> Dashboard:
+
+AiMesh nodes are no longer counted as clients, and the band card says it covers the whole mesh; the
+
+Security Posture Wi-Fi row reads the networks on the air (name, bands, mode, PMF), not the hidden radio-level one.
+
+> Wireless Log:
+
+Rx retries no longer read 100% on a quiet link (-, with a legend line); AiMesh node cards show
+
+what the node reports (name, address, MAC, signal).
+
+> Wireless Log, IPv6 log:
+
+a device on a network with a subnet of its own (Guest Network Pro, IoT, VLAN) shows its
+
+IPv6 addresses too; they were read from the main network only. The router reads them without starting a program,
+
+up to 1024 IPv6 neighbours (was 512), once for a page, not once for each radio. Its name is shown as well.
+
+> DHCP leases:
+
+a device's IPv6 addresses are listed under its IPv4 address, one per line, as on the Wireless Log.
+
+> Network, Manually Assigned IP list:
+
+each reservation names its device again (the Name you gave it, else its
+
+Hostname), as the stock list did.
+
+> Devices, Pin IP:
+
+offered only for devices on the main LAN subnet. A device on a Guest Network Pro network with a
+
+subnet of its own was offered Pin IP and then refused ("not inside the LAN subnet"), and its IPv6 pin had no effect;
+
+its address is reserved on the Network page, in that network's own list. Networks that share the main subnet are
+
+unchanged.
+
+> MLO page:
+
+after the MLO switch's restart the page returns by itself (the wait screen stayed up).
+
+> Diagnostics:
+
+no false "guest networks are not isolated" warning when no network is isolated; a process counts
+
+as stuck in D-state only when it is D in every re-sample.
+
+> Security Review:
+
+WireGuard server peers (the peer table is hashed, no keys are read), Access Intranet and PSK,
+
+and Tor are watched; only the firmware's own one-time list entries are adopted without a review.
+
+> Firewall:
+
+Apply / Keep writes a reaper-audit: line naming the lists that changed; Revert, the engine switch
+
+and the timer do too. Apply refuses (Policy Routing rolls back) when the confirm deadline cannot be written.
+
+> Firewall, Rule Status:
+
+"LAN host reaches the WAN over IPv6" read Unsuccessful with the encrypted-DNS block
+
+on (Encrypted DNS tab) while IPv6 worked. The check used a fixed resolver address that the block refuses on
+
+port 443; it now picks an address no block list holds, as the IPv4 rows do. With a second WAN as the primary
+
+one, the IPv6 rows are checked on the first WAN, where IPv6 runs.
+
+> Policy Routing:
+
+its rules are applied once per firewall start, and sooner with QoS off; a WAN start puts back
+
+the routing rules alone.
+
+> Intercept NTP client requests
+
+covers every network: a network with a subnet of its own (Guest Network Pro, IoT,
+
+VLAN) is answered by the router's time server too, not only the main network. A Guest Portal network is left as it
+
+is. NTP over IPv6 is refused on the way out while the switch is on, so a device falls back to IPv4 and gets the
+
+router's answer. Needs the firewall on (and the IPv6 firewall while IPv6 is on); otherwise the main network alone
+
+is covered, as before. Devices still look up their time servers' names: the request is answered by the router, the
+
+name lookup is not changed.
+
+> Warden and firewall country lists:
+
+a country's widest address ranges are used again. Since v3.8.9 ranges wider
+
+than /8 were left out of country lists (the United States list holds six of them). A country list that adds up to
+
+more than any country holds is not loaded, and a threat feed's IPv6 entries wider than /29 are left out. A
+
+country list that is left out because it is too wide is not also logged as a failed download.
+
+> Rules engine, rate limit:
+
+a per-source rate is held to what the firewall accepts: at most 10000/sec, 600000/min
+
+or 1000000/hour. A higher rate is refused when the rule is saved. A rule saved earlier with a higher rate was never
+
+loaded by the firewall; it is now left out with a system-log line that names the limit.
+
+> Watcher:
+
+Gatekeeper's daemon, the firewall log, the Connections names, the traffic daemon, the channel monitor,
+
+the IPv6 names and AiMesh backhaul parking are started again when they stop with their feature on (at most three
+
+times an hour, one log line each).
+
+> Wallguard, Dreadwatch own sources:
+
+a source that changes type (Deny / Allow) or address uses no earlier download
+
+until its next good one; an entry of an Allow source or an @@ line that is a public suffix (co.uk, github.io)
+
+allows that name only, not every name under it. Your own never-block entries are unchanged.
+
+> System Info, Capabilities:
+
+also lists Hardware QoS, the rules engine, Policy Routing, Wallguard, Dreadwatch,
+
+Alerts and Encrypted DNS, and AURA RGB on the models with Aura lighting.
+
+> System Log, one line for one thing:
+
+a Wi-Fi device leaving is logged once; the DNS server writes its status
+
+lines (the servers in use, the names it answers itself) once per start and once per reload, and reads the hosts
+
+file once; rpunctd, rtrafd and rednsd name themselves once per line. With QoS and Policy Routing on, every firewall
+
+start logged "Error locking /var/lock/firewall.lock" and "Error unlocking -1"; the two lines are gone (the firewall
+
+asked for its own lock a second time; nothing ran unlocked).
+
+> System Log:
+
+says when Wi-Fi is switched off (or on) on all radios by the Wi-Fi button or the radio switch
+
+command, and, once per connection, when the internet does not see the router's WAN address (double NAT,
+
+carrier-grade NAT or a mobile connection), the usual reason port forwards and the VPN servers cannot be reached.
+
+> Failover, Router DNS cache:
+
+the help text names both switch positions, in every language.
+
+> IPv6 device names, Time Machine, the update download:
+
+small input checks.
+
+> Checks no input can reach today, tightened anyway:
+
+the firewall log daemon, the DHCP lease store, the DNS name
+
+map, Policy Routing MAC selectors, the USB page's disk buttons, the web server's hook answers, the stock setup
+
+wizard's network list and the iperf3 server. The Network page reads the router's texts in its messages the way the
+
+AiMesh page does, in a document where nothing can run.
+
+Models
+
+> GT-BE98, GT-BE98 Pro:
+
+the firmware-upload board-id and downgrade checks are back on, as stock builds them: the
+
+web upload and the rescue page refuse an image without the unit's board id.
+
+> RT-BE86U:
+
+64 MB reserved for driver buffers at boot, as stock 3006.102.39444 (was 48 MB).
+
+Build and release
+
+> Every built image is tested against the board-id window of stock firmware's upload check.
+
+> The overlay gate pins closed objects, bootloader files and build flags (overlays/identity-pins.txt).
+
+> The cut records the platform tree in the provenance record; the build image is pinned by digest, and the toolchain
+
+check is an error.
+
+> The maintainer's model branches for the RT-BE86U, RT-BE88U and GT-BE98 Pro are rebuilt from the published inputs
+
+(the series plus the model's overlay); the published overlays are unchanged apart from the GT-BE98 Pro board-id
+
+flag.
+
+> The patch gates read a patch the way git applies it: quoted file names, a diff with no diff --git line and an
+
+encoded mail body are refused. One patch reader serves all three gates; a renamed file in an overlay is compared
+
+by its new name.
+
+> Every archive (the platform archives, the OpenSSL source, the rtl8372 and vendor library archives) is checked file
+
+by file against its committed list before it is unpacked; the release run checks them all before the builds start.
+
+> Patch check results are kept per patch for the length of a run.
+
+> The cut records, for every model, the source tree CI compiles; CI compares its own and reports a difference (the
+
+build goes on).
+
+> The provenance check unpacks the OpenSSL source archive when a release's record needs it.
+
+> A release re-published by hand takes only a build of the tagged commit whose build jobs for that model all
+
+succeeded.
+
+> A version's tags must name the commit that is being released: a run on another commit stops before it tags or
+
+publishes anything.
+
+Full changelog: https://github.com/TheUnboundDeveloper/AM-Reaper/blob/Dev-Uni/docs/CHANGELOG.md

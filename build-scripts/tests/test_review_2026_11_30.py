@@ -265,7 +265,7 @@ for _awk in ((("", False), ("[busybox awk] ", True)) if _bb_awk else (("", False
         b = awk_dir(td) if _awk[1] else os.path.join(td, "nobin")
         env = dict(os.environ, PATH=b + os.pathsep + os.environ.get("PATH", ""))
         LOG = os.path.join(td, "log")
-        PRE = "TMP='%s'\nlogger() { shift 2; echo \"$*\" >> '%s'; }\n" % (os.path.join(td, "feed.tmp"), LOG)
+        PRE = "TMP='%s'\nlogger() { case $1 in -p) shift 2;; esac; shift 2; echo \"$*\" >> '%s'; }\n" % (os.path.join(td, "feed.tmp"), LOG)
         def sh(body, stdin=""):
             try:
                 r = subprocess.run([SH, "-c", PRE + funcs + "\n" + body], input=stdin, capture_output=True, text=True, env=env, timeout=60)

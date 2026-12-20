@@ -67,6 +67,8 @@ static int pw_dec(const char *in, char *out, int len, int salt){ int n, i; (void
 static int set_enc_nvram(char *name, char *in, char *out){ int n = strlen(in), i; (void)name; out[0] = 'E'; out[1] = ':';
   for (i = 0; i < n; i++) out[2 + i] = in[n - 1 - i]; out[2 + n] = 0; return 1; }
 static int f_read(const char *p, void *buf, int n){ int i; (void)p; if (!URAND_OK) return -1; for (i = 0; i < n; i++) ((unsigned char *)buf)[i] = (unsigned char)(rand_r(&SEED) >> 3); return n; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *a, const char *f, ...){ (void)a; (void)f; }
 '''
 if 0 < a < b and CC:

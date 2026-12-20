@@ -51,13 +51,9 @@ int nvram_get_int(const char *k) { return atoi(NV(k)); }
 int nvram_match(const char *k, const char *v) { return !strcmp(NV(k), v); }
 int is_nat_enabled(void) { return 1; }
 void logmessage(const char *tag, const char *fmt, ...) { va_list ap; va_start(ap, fmt); fprintf(stderr, "[%s] ", tag); vfprintf(stderr, fmt, ap); fputc('\n', stderr); va_end(ap); }
-int addr_type_parse(const char *src, char *dst, int size) {
-	if (!src || !*src) return -1;
-	snprintf(dst, size, "%s", src);
-	if (strchr(src, ':')) return TYPE_MAC;
-	if (strchr(src, '-')) return TYPE_IPRANGE;
-	return TYPE_IP;
-}
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)	/* REAPER-LOGLEVEL: rc/rc.h brings shared/reaper_log.h */
+#include "reaper_fwdsrc.h"	/* REAPER-FWD-SRC: the real reader, from shared/ */
 int _vstrsep(char *buf, const char *sep, ...) {
 	va_list ap; char **p; int n = 0;
 	va_start(ap, sep);
@@ -105,6 +101,13 @@ CASES = [
      "<dash>8000-8010>192.168.50.8>>TCP><tilde>9000~9001>192.168.50.9>>UDP><lrange>7000>192.168.50.10>7000-7001>TCP>",
      ["-A VSERVER -p tcp -m tcp --dport 8000:8010 -j DNAT --to 192.168.50.8",
       "-A VSERVER -p udp -m udp --dport 9000:9001 -j DNAT --to 192.168.50.9"]),
+    # 2026-12-16 REAPER-FWD-SRC: stock opened a forward to everyone when it could not read the source text
+    ("a source that cannot be read: the forward is LEFT OUT, never built without a source; its neighbours stay",
+     "<a>81>192.168.50.3>>TCP>office<b>82>192.168.50.3>>TCP>2001:db8::1<c>83>192.168.50.3>>TCP>203.0.113.5/99<d>84>192.168.50.3>>TCP>x -j ACCEPT<ok>85>192.168.50.4>>TCP>203.0.113.0/24",
+     ["-A VSERVER -s 203.0.113.0/24 -p tcp -m tcp --dport 85 -j DNAT --to 192.168.50.4"]),
+    ("no source in every spelling the stock pages save: ALL, undefined (an old five-field Open NAT record saved again), 0.0.0.0",
+     "<a>81>192.168.50.3>>TCP>ALL<b>82>192.168.50.3>>TCP>undefined<c>83>192.168.50.3>>TCP>0.0.0.0<d>84>192.168.50.3>>TCP",
+     ["-A VSERVER -p tcp -m tcp --dport %d -j DNAT --to 192.168.50.3" % k for k in (81, 82, 83, 84)]),
 ]
 
 def main():
@@ -116,11 +119,12 @@ def main():
     body = "\n".join([extract(src, "static int __attribute__((unused)) _fw_field_safe("),
                       extract(src, "static void __attribute__((unused)) _fw_strip_spaces("),
                       extract(src, "static int __attribute__((unused)) _fw_ports_ok("),
+                      extract(src, "static int __attribute__((unused)) _fw_fwd_src("),
                       extract(src, "void write_port_forwarding(")])
     with tempfile.TemporaryDirectory(prefix="vts-emitter-") as td:
         cfile = os.path.join(td, "emit.c"); exe = os.path.join(td, "emit")
         open(cfile, "w").write(STUBS + body + MAIN)
-        r = subprocess.run(["gcc", "-w", "-o", exe, cfile], capture_output=True, text=True)
+        r = subprocess.run(["gcc", "-w", "-I", os.path.join(sys.argv[1], "shared"), "-o", exe, cfile], capture_output=True, text=True)
         if r.returncode: die("the extracted emitter does not compile:\n" + r.stderr[:2000])
         failures = []
         for label, rl, want in CASES:

@@ -164,10 +164,10 @@ check("gate: control characters are < 0x20 and 0x7f", "*p < 0x20 || *p == 0x7f" 
 gap = extract(gate_code, "static void ipsec_profile_gate_apply(ipsec_prof_t *slot, int is_svr, int idx, int why, const char *bad)\n{")
 check("gate: a refused slot is cleared, and the one log line names profile and reason",
       "memset(slot, 0, sizeof(*slot));" in gap
-      and 'logmessage("ipsec", "%s profile %d skipped: malformed saved value", who, idx);' in gap
-      and 'logmessage("ipsec", "%s profile %d skipped: include directive in %s", who, idx, bad);' in gap
-      and 'logmessage("ipsec", "%s profile %d skipped: unsafe character in %s", who, idx, bad);' in gap
-      and gate_code.count("logmessage(") == 3)
+      and 'reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: malformed saved value", who, idx);' in gap
+      and 'reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: include directive in %s", who, idx, bad);' in gap
+      and 'reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: unsafe character in %s", who, idx, bad);' in gap
+      and gate_code.count("reaper_log(LOG_ERR, ") == 3)
 check("gate: never writes a setting", "nvram_set" not in gate_code and "nvram_unset" not in gate_code)
 
 pre = extract(code, "int pre_ipsec_prof_set()\n{")
@@ -221,9 +221,9 @@ check("a cleared slot is one every writer skips (IPSEC_CONN_EN_DOWN = 0, empty n
 IGNAME = "is_valid_ig_client_name" if "is_valid_ig_client_name(" in code else "ipsec_ig_client_name_ok"
 check("ipsec.secrets: an Instant Guard client or guest whose name fails the name rule gets no credential",
       in_order(sec, "foreach_60(word, ig_client_list, word_next){", "&active)) != 5)", "if(!%s(name)){" % IGNAME,
-               'logmessage("ipsec", "Instant Guard client %d skipped: unsafe name", ig_n);', "continue;", "snprintf(ig_client_buf,",
+               'reaper_log(LOG_ERR, "ipsec", "Instant Guard client %d skipped: unsafe name", ig_n);', "continue;", "snprintf(ig_client_buf,",
                "foreach_60(word, ig_guest_client_list, word_next){", "&lan_access)) != 6)", "if(!%s(name)){" % IGNAME,
-               'logmessage("ipsec", "Instant Guard guest %d skipped: unsafe name", ig_n);', "continue;", "snprintf(ig_client_buf,")
+               'reaper_log(LOG_ERR, "ipsec", "Instant Guard guest %d skipped: unsafe name", ig_n);', "continue;", "snprintf(ig_client_buf,")
       and sec.count("if(!%s(name)){" % IGNAME) == 2)
 check("ipsec.conf: an Instant Guard guest name is checked before it becomes a conn name",
       in_order(topo, "!= 6)", "if(!%s(name))" % IGNAME, "continue;", 'fprintf(fp,"\\nconn %s_%s\\n"'))
@@ -236,7 +236,7 @@ check("gen_cert: the WAN address is checked locally before the script is written
       in_order(gen, 'snprintf(remote_id, sizeof(remote_id), "%s", nvram_safe_get(prefix));', "!ipsec_wan_addr_ok(remote_id)",
                "ipsec_token_is_strict(remote_id)", "ipsec_script_new("))
 check("gen_cert: the refusal is logged, without the address",
-      re.search(r'ipsec_wan_addr_ok\(remote_id\)[^{]*\{\s*DBG\(\(.*?\)\);\s*logmessage\("ipsec", "[^"%]*"\);\s*return;', gen, re.S) is not None)
+      re.search(r'ipsec_wan_addr_ok\(remote_id\)[^{]*\{\s*DBG\(\(.*?\)\);\s*reaper_log\(LOG_WARNING, "ipsec", "[^"%]*"\);\s*return;', gen, re.S) is not None)
 check("gen_cert: the DDNS host name is used only when it is a valid domain name",
       in_order(gen, 'nvram_match("ddns_enable_x", "1")', 'nvram_safe_get("ddns_hostname_x");', "if (is_valid_domainname(s))",
                'snprintf(ddns_name, sizeof(ddns_name), "%s", s);')
@@ -400,6 +400,8 @@ static int nvram_set(const char *k, const char *v) { (void)k; (void)v; g_sets++;
 static char g_log[4096];
 static int g_logs;
 static void log_clear(void) { g_log[0] = 0; g_logs = 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *tag, const char *fmt, ...)
 {
 	va_list ap;

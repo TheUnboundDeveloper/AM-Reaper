@@ -63,7 +63,7 @@ _a = rw.find('"rw_f4() {'); _b = rw.find('"  rm -f $TMP.g; return 0\\n"', _a); _
 HELPERS = "".join(_unesc(m) for m in re.findall(r'^\s*"((?:[^"\\]|\\.)*)"', rw[rw.rfind("\n", 0, _a):rw.find("\n", _b) + 1], re.M)) if 0 < _a < _b else ""
 check("the sum test and the filters it uses are in the generated updater", "rw_geo_ok() {" in HELPERS and "rw_f4() { awk" in HELPERS and "rw_wide_n() {" in HELPERS, HELPERS[:120])
 check("one closing log line names the countries that used the plain list",
-      "[ -n \\\"$GEO_PLAIN\\\" ] && logger -t rwarden \\\"geo: ipdeny's aggregated list came back empty for:$GEO_PLAIN - loaded its plain per-country list instead (same coverage)\\\"" in rw)
+      "[ -n \\\"$GEO_PLAIN\\\" ] && logger -p user.info -t rwarden \\\"geo: ipdeny's aggregated list came back empty for:$GEO_PLAIN - loaded its plain per-country list instead (same coverage)\\\"" in rw)
 for fam, url in (("v4", "ipblocks/data/aggregated/%s-aggregated.zone"), ("v6", "ipv6/ipaddresses/aggregated/%s-aggregated.zone")):
     i = rw.find('"if geo_get \\"https://www.ipdeny.com/' + url)
     j = rw.find(" cc);", i) + 4
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory() as td:
         if agg_fail: open(os.path.join(w, "fail_" + key(AGG)), "w").write("1")
         if plain_fail: open(os.path.join(w, "fail_" + key(PLAIN)), "w").write("1")
         script = ("CURLG='%s'\nTMP=%s/tmp\ngeo_budget_left() { %s; }\n" % (curl, w, "true" if budget else "false")
-                  + ("logger() { shift 2; echo \"$*\" >> \"$W/log\"; }\n" + HELPERS if ok else "")
+                  + ("logger() { case $1 in -p) shift 2;; esac; shift 2; echo \"$*\" >> \"$W/log\"; }\n" + HELPERS if ok else "")
                   + body + "\n"
                   "if geo_get '%s' '%s' \"fr(v6)\"%s; then echo RC=0; else echo RC=1; fi\n"
                   "echo \"GT=$GT\"; echo \"PLAIN=[$GEO_PLAIN]\"\n" % (AGG, PLAIN, (" && rw_geo_ok %s fr" % ok) if ok else ""))

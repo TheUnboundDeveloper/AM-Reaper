@@ -87,6 +87,8 @@ static int f_exists(const char *p) { struct stat sb; return stat(p, &sb) == 0; }
 static int f_read_string(const char *p, char *b, int max) { FILE *f = fopen(p, "r"); size_t n; if (!f) return -1; n = fread(b, 1, max - 1, f); b[n] = 0; fclose(f); return (int)n; }
 static int pids(const char *n) { (void)n; return DNSMASQ; }
 static int notify_rc(const char *s) { if (!strcmp(s, "restart_dnsmasq")) ASKED++; return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 #define logmessage(tag, ...) ((void)0)
 ''' + w + r'''
 static void mark(const char *s) { FILE *f = fopen(MARK, "w"); fputs(s, f); fclose(f); }
@@ -281,6 +283,8 @@ static long uptime(void) { return UP; }
 static int is_routing_enabled(void) { return 1; }
 static int rfl_nflog(void) { return 1; }
 static int notify_rc(const char *s) { if (!strcmp(s, "restart_rflog")) ASKED++; return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 #define logmessage(tag, ...) ((void)0)
 ''' + fl[a:b] + watch + r'''
 static void st(int pid, long upd) { snprintf(STATS, sizeof(STATS), "{\"updated\":%ld,\"since\":1,\"pid\":%d,\"mode\":\"full\"}", upd, pid); }

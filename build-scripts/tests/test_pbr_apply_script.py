@@ -130,6 +130,8 @@ try:
 #include "reaper_nv.h"
 #define RFW_SETS "%(td)s/sets.sh"
 static FILE *LOG;
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 void logmessage(const char *tag, const char *fmt, ...) { va_list ap; va_start(ap, fmt); fprintf(LOG, "%%s: ", tag); vfprintf(LOG, fmt, ap); fputc('\n', LOG); va_end(ap); fflush(LOG); }
 static const char *NV[][2] = { {"wgc1_enforce","1"}, {"wgc1_enable","1"}, {"vpn_client2_enforce","0"}, {"wgc2_enforce","1"}, {"wgc2_enable","0"}, {NULL,NULL} };
 /* 2026-11-16: a value in the environment (NV_<key>) wins, for the Killswitch truth table below */

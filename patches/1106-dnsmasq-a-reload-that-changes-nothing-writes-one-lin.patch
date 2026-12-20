@@ -1,0 +1,147 @@
+From 7465f8595ca4c0b0ca6f4a5332d56b07ef0ce782 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 19 Dec 2026 18:41:18 -0500
+Subject: [PATCH] dnsmasq: a reload that changes nothing writes one line
+
+"name servers unchanged (N in use)" in place of the whole status block;
+the full block is still written at each start and whenever it changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/dnsmasq/src/network.c | 99 +++++++++++++++++++++++-
+ 1 file changed, 97 insertions(+), 2 deletions(-)
+
+diff --git a/release/src/router/dnsmasq/src/network.c b/release/src/router/dnsmasq/src/network.c
+index 241ff284764..c0d9d0aa53e 100644
+--- a/release/src/router/dnsmasq/src/network.c
++++ b/release/src/router/dnsmasq/src/network.c
+@@ -1570,7 +1570,99 @@ void pre_allocate_sfds(void)
+    which has the complete list. Its warnings are written as before: a server the first
+    check drops is no longer there for the second. */
+ int reaper_servers_quiet = 0;
+-#define rsq_syslog(...) do { if (!reaper_servers_quiet) my_syslog(__VA_ARGS__); } while (0)
++
++/* reaper 2026-12-16 (REAPER-DNSMASQ-SAMEBLOCK): the router asks for a reload several times
++   while the WAN comes up, and each one wrote the same status block (12 lines and more)
++   again. The reloads stay - they also open the server sockets again, which a re-created
++   WAN interface needs - but the block is now collected, compared with the last one this
++   process wrote, and written when it differs; when it is the same, one line says so.
++   Warnings never come here. Without memory for the block its lines are written directly. */
++static char *rsb_text = NULL, *rsb_prev = NULL;
++static size_t rsb_len = 0, rsb_size = 0;
++static int rsb_direct = 0;
++
++static void rsb_write(char *text)
++{
++  char *nl;
++
++  for (; text && *text && (nl = strchr(text, '\n')); text = nl + 1)
++    {
++      *nl = 0;
++      my_syslog(LOG_INFO, "%s", text);
++      *nl = '\n';
++    }
++}
++
++static void rsb_add(const char *format, ...)
++{
++  char line[MAXDNAME + ADDRSTRLEN + 128], *new;
++  size_t l;
++  va_list ap;
++
++  va_start(ap, format);
++  vsnprintf(line, sizeof(line), format, ap);
++  va_end(ap);
++  l = strlen(line);
++
++  if (!rsb_direct && rsb_len + l + 2 > rsb_size)
++    {
++      if ((new = realloc(rsb_text, rsb_len + l + 2048)))
++	{
++	  rsb_text = new;
++	  rsb_size = rsb_len + l + 2048;
++	}
++      else
++	{
++	  if (rsb_len != 0)
++	    rsb_write(rsb_text);
++	  rsb_direct = 1;
++	}
++    }
++
++  if (rsb_direct)
++    my_syslog(LOG_INFO, "%s", line);
++  else
++    {
++      memcpy(rsb_text + rsb_len, line, l);
++      rsb_len += l;
++      rsb_text[rsb_len++] = '\n';
++      rsb_text[rsb_len] = 0;
++    }
++}
++
++/* the end of a check: servers = how many name servers it found */
++static void rsb_end(int servers)
++{
++  char *tmp;
++
++  if (rsb_direct)
++    {
++      free(rsb_prev); /* what was written is not known as one block any more */
++      rsb_prev = NULL;
++    }
++  else if (rsb_len != 0)
++    {
++      if (rsb_prev && strcmp(rsb_prev, rsb_text) == 0)
++	my_syslog(LOG_INFO, _("name servers unchanged (%d in use)"), servers);
++      else
++	{
++	  rsb_write(rsb_text);
++	  tmp = rsb_prev;
++	  rsb_prev = rsb_text;
++	  rsb_text = tmp;
++	  rsb_size = tmp ? strlen(tmp) + 1 : 0;
++	}
++    }
++  else
++    {
++      free(rsb_prev); /* nothing to say now: the same block later is news again */
++      rsb_prev = NULL;
++    }
++  rsb_len = 0;
++  rsb_direct = 0;
++}
++
++#define rsq_syslog(pri, ...) do { if (!reaper_servers_quiet) rsb_add(__VA_ARGS__); } while (0)
+ 
+ void check_servers(int no_loop_check)
+ {
+@@ -1578,7 +1670,7 @@ void check_servers(int no_loop_check)
+   struct server *serv;
+   struct serverfd *sfd, *tmp, **up;
+   int port = 0, count;
+-  int locals = 0;
++  int locals = 0, servers;
+ 
+   (void)no_loop_check;
+   
+@@ -1665,6 +1757,7 @@ void check_servers(int no_loop_check)
+ 
+     }
+   
++  servers = count;
+   for (count = 0, serv = daemon->local_domains; serv; serv = serv->next)
+     {
+        if (++count > SERVERS_LOGGED)
+@@ -1686,6 +1779,8 @@ void check_servers(int no_loop_check)
+     rsq_syslog(LOG_INFO, _("using %d more local addresses"), locals - LOCALS_LOGGED);
+   if (count - 1 > SERVERS_LOGGED)
+     rsq_syslog(LOG_INFO, _("using %d more nameservers"), count - SERVERS_LOGGED - 1);
++  if (!reaper_servers_quiet)
++    rsb_end(servers);	/* REAPER-DNSMASQ-SAMEBLOCK */
+ 
+   /* Remove unused sfds */
+   for (sfd = daemon->sfds, up = &daemon->sfds; sfd; sfd = tmp)
+-- 
+2.25.1
+

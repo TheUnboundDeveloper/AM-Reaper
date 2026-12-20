@@ -116,7 +116,7 @@ var root=mk('div');
 ['al_chs','al_evs','al_state','al_warn','al_msg','al_save','al_first'].forEach(function(i){var e=mk('div');e.id=i;root.appendChild(e);});
 ['al_en','al_detail'].forEach(function(i){var w=mk('span'),t=mk('span');t.id=i;t.className='tg';w.appendChild(t);root.appendChild(w);});
 var document={createElement:mk},window={crypto:{getRandomValues:function(a){for(var i=0;i<a.length;i++)a[i]=(i*37+11)&255;}}};
-var REAPER_HTTPID='tok',rvTimer=null,rvEn=false,posts=[],gets=[];
+var REAPER_HTTPID='tok',rvTimer=null,rvEn=false,posts=[],gets=[],AL_SRC={warden:'1',self:'1',dir:'both',dread:'1'};
 function rvLoad(){}
 function tgSet(el,on){el.classList.toggle('on',!!on);}
 function xhr(u,cb){gets.push(u);cb(NEXT);}
@@ -176,8 +176,9 @@ REPLY={ok:0,ek:'line',line:7};alSave();out.line7={msg:msg(),ntfy:res('ntfy')};
 REPLY={ok:0,ek:'bad'};alSave();out.bad={msg:msg(),all:AL_CH.map(function(x){return res(x.ch);})};
 REPLY={ok:0,ek:'need',ch:'zz<b>'};alSave();out.unknown={msg:msg(),all:AL_CH.map(function(x){return res(x.ch);})};
 REPLY=null;alSave();out.noreply={msg:msg()};
-np=posts.length;$('al_mail_user').value='café';alSave();
-out.local={posted:posts.length-np,msg:msg(),mail:res('mail')};$('al_mail_user').value='a b';
+/* typed: the value and the page's record of it (_v); a value without that record is a fill (REAPER-ALERT-EDITGATE, 2026-12-18) */
+np=posts.length;$('al_mail_user').value=$('al_mail_user')._v='café';alSave();
+out.local={posted:posts.length-np,msg:msg(),mail:res('mail')};$('al_mail_user').value=$('al_mail_user')._v='a b';
 /* a Test result after a refusal in the same section is not taken away by the next Save */
 REPLY={ok:0,ek:'need',ch:'tg'};alSave();alDirty=false;REPLY={ok:1};alTest('tg',mk('button'));
 REPLY={ok:1,changed:0};alSave();out.testKept=res('tg');

@@ -64,13 +64,13 @@ for T in iptables ip6tables; do
 done
 # 2026-11-13 (owner): a portal guest's DNS goes to the guest network's own resolver, wherever it was sent
 RGN_OK=0; _gn=$(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -x -F -e '-A PREROUTING -j REAPER_GUN'); { echo '*nat'; echo ':REAPER_GUN - [0:0]'; while [ "${_gn:-0}" -gt 0 ]; do echo '-D PREROUTING -j REAPER_GUN'; _gn=$((_gn-1)); done; echo '-I PREROUTING 1 -j REAPER_GUN'; echo '-A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53'; echo '-A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53'; echo COMMIT; } | iptables-restore --noflush 2>/dev/null && RGN_OK=1
-[ "$RGN_OK" = 1 ] || { logger -t reaper 'guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule'; iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN; iptables -t nat -D PREROUTING -j REAPER_GUN 2>/dev/null; R iptables -t nat -I PREROUTING 1 -j REAPER_GUN; }
+[ "$RGN_OK" = 1 ] || { logger -p user.warning -t reaper 'guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule'; iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN; iptables -t nat -D PREROUTING -j REAPER_GUN 2>/dev/null; R iptables -t nat -I PREROUTING 1 -j REAPER_GUN; }
 [ "$RGN_OK" = 1 ] || R iptables -t nat -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53
 [ "$RGN_OK" = 1 ] || R iptables -t nat -A REAPER_GUN -i tun22 -p tcp --dport 53 -j REDIRECT --to-ports 53
 # network 4: tun22 (portal, bridge br55)
 R iptables -A REAPER_GUI -i tun22 -j DROP
 R iptables -A REAPER_GUF -i tun22 -p tcp --dport 853 -j DROP
-[ "$RG_FAIL" = 0 ] || logger -t reaper "guest isolation: $RG_FAIL rule(s) refused"
+[ "$RG_FAIL" = 0 ] || logger -p user.err -t reaper "guest isolation: $RG_FAIL rule(s) refused"
 '''
 GONE = '''#!/bin/sh
 for T in iptables ip6tables; do
@@ -116,7 +116,7 @@ check("the script shape here is the generator's (its fixed pieces are in rc/reap
                             "while [ \"${_gn:-0}\" -gt 0 ]; do echo '-D PREROUTING -j REAPER_GUN'; _gn=$((_gn-1)); done; ",
                             "echo '-I PREROUTING 1 -j REAPER_GUN'", "; echo '-A REAPER_GUN -i %s -p %s --dport 53 -j REDIRECT --to-ports 53'",
                             "; echo COMMIT; } | iptables-restore --noflush 2>/dev/null && RGN_OK=1\\n",
-                            "[ \"$RGN_OK\" = 1 ] || { logger -t reaper 'guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule'; ",
+                            "[ \"$RGN_OK\" = 1 ] || { logger -p user.warning -t reaper 'guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule'; ",
                             "iptables -t nat -N REAPER_GUN 2>/dev/null; iptables -t nat -F REAPER_GUN; ",
                             "iptables -t nat -D PREROUTING -j REAPER_GUN 2>/dev/null; R iptables -t nat -I PREROUTING 1 -j REAPER_GUN; }\\n",
                             "[ \"$RGN_OK\" = 1 ] || R iptables -t nat -A REAPER_GUN -i %s -p %s --dport 53 -j REDIRECT --to-ports 53\\n")))
@@ -133,7 +133,7 @@ if m:
     rc, calls, err = run(ROUTER, refuse=True)
     check("the load refused: one log line, then the old calls in the old order - chain, hook, both redirects",
           calls == ["iptables -t nat -S PREROUTING"] + LOAD +
-          ["logger -t reaper guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule",
+          ["logger -p user.warning -t reaper guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule",
            "iptables -t nat -N REAPER_GUN", "iptables -t nat -F REAPER_GUN", "iptables -t nat -D PREROUTING -j REAPER_GUN",
            "iptables -t nat -I PREROUTING 1 -j REAPER_GUN",
            "iptables -t nat -A REAPER_GUN -i tun22 -p udp --dport 53 -j REDIRECT --to-ports 53",

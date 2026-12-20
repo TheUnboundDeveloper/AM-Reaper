@@ -621,9 +621,8 @@ try:
 #include <string.h>
 #include <net/if.h>
 #include "reaper_fwlog.h"
+#include "reaper_hook.h"
 #define REAPER_AIMESH_SET "reaper_aimesh"
-#define REAPER_HOOK_IN "REAPER_HOOK"
-#define REAPER_HOOK_FWD "REAPER_HOOK_F"
 #define MTLAN_MAXINUM 22
 ''' + m.group(1) + r'''
 int main(void)
@@ -640,7 +639,7 @@ int main(void)
 }
 ''')
         try:
-            p = subprocess.run([CC, "-w", "-iquote", os.path.join(SRC, "shared"), "-I", os.path.join(SRC, "shared"), "-o", exe, os.path.join(tmp, "rg.c")],
+            p = subprocess.run([CC, "-w", "-iquote", os.path.join(SRC, "shared"), "-iquote", os.path.join(SRC, "rc"), "-I", os.path.join(SRC, "shared"), "-o", exe, os.path.join(tmp, "rg.c")],
                                capture_output=True, timeout=120)
             crc, cerr = p.returncode, p.stderr.decode("latin1")
         except subprocess.TimeoutExpired:

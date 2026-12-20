@@ -117,7 +117,7 @@ check("Service Intercept: a node on the main bridge leaves the nat chain first (
       '"RFWR iptables -t nat -A " RFW_CHAIN_NAT " ' + SETL in fw and '"RFWR ip6tables -t nat -A " RFW_CHAIN_NAT " ' + SETL in fw
       and fw.index('"RFWR iptables -t nat -A " RFW_CHAIN_NAT " ' + SETL) < fw.index("for (d = RFW_D_IN; d <= RFW_D_OUT; d++) {"))
 check("rules engine: the script sets the bridge name and stops on an empty or odd one, before any chain is written",
-      'LANIF=\\"$(_nvc lan_ifname)\\"' in fw and "case \\\"$LANIF\\\" in ''|*[!A-Za-z0-9._-]*) logger -t reaper_fw 'bad lan_ifname'; exit 1;; esac" in fw and ('" RFW_CHAIN_NAT " ' + SETL) in fw
+      'LANIF=\\"$(_nvc lan_ifname)\\"' in fw and "case \\\"$LANIF\\\" in ''|*[!A-Za-z0-9._-]*) logger -p user.err -t reaper_fw 'bad lan_ifname'; exit 1;; esac" in fw and ('" RFW_CHAIN_NAT " ' + SETL) in fw
       and fw.index('LANIF=\\"$(_nvc lan_ifname)\\"') < fw.index("case \\\"$LANIF\\\" in ''|*[!A-Za-z0-9._-]*)") < fw.index('" RFW_CHAIN_NAT " ' + SETL))
 check("Policy Routing: a node on the main bridge RETURNs right after replies, before any mark is restored or set",
       # 2026-11-18 (review C-E2): the chain's own lines go through pbr_add (queued for one iptables-restore)

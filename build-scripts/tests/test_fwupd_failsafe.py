@@ -163,7 +163,7 @@ for bad in ("12ab", "9" * 40, "-1", "1;reboot"):
 # 5. the contract with rc, and the order inside the script
 check("rc still writes the mark the installer looks for when it stops the services",
       'f_write_string("/tmp/upgrade", "1", 0, 0)' in services and "UPG_MARK=/tmp/upgrade" in upg)
-i_ver, i_trap, i_flash = upg.find('logger -t REAPER_UPGRADE "sha256 verified"'), upg.find("\ntrap : TERM INT HUP\n"), upg.find("rc rc_service restart_upgrade")
+i_ver, i_trap, i_flash = upg.find('logger -p user.info -t REAPER_UPGRADE "sha256 verified"'), upg.find("\ntrap : TERM INT HUP\n"), upg.find("rc rc_service restart_upgrade")
 check("once the image is verified a signal no longer removes it (handler replaced before the flash)", 0 < i_ver < i_trap < i_flash, (i_ver, i_trap, i_flash))
 check("the handler is a do-nothing handler, not 'ignore' (an ignored signal is inherited by every program started)",
       "trap '' TERM" not in upg and 'trap "" TERM' not in upg)

@@ -182,8 +182,11 @@ check("dnsmasq: the nine status lines of the check can be left out; its two warn
       cs.count("rsq_syslog(LOG_INFO, ") == 9 and cs.count("my_syslog(") == 2 and cs.count("my_syslog(LOG_WARNING") == 2,
       "status %d, other %d" % (cs.count("rsq_syslog(LOG_INFO, "), cs.count("my_syslog(")))
 check("dnsmasq: the form that leaves a line out is one statement (safe inside the if / else chain it is used in)",
-      "#define rsq_syslog(...) do { if (!reaper_servers_quiet) my_syslog(__VA_ARGS__); } while (0)\n" in nw
+      "#define rsq_syslog(pri, ...) do { if (!reaper_servers_quiet) rsb_add(__VA_ARGS__); } while (0)\n" in nw
       and "\nint reaper_servers_quiet = 0;\n" in nw)
+# 2026-12-16 (REAPER-DNSMASQ-SAMEBLOCK): the lines are collected and the block is written when it differs from the last one
+check("dnsmasq: the status block ends in one place, after its last line, and not for main()'s quiet check",
+      cs.count("rsb_end(servers);") == 1 and cs.find("if (!reaper_servers_quiet)\n    rsb_end(servers);") > cs.rfind("rsq_syslog(LOG_INFO, ") and nw.count("rsb_end(") == 2)
 check("dnsmasq: main() asks for that only for its own check before the event loop, and only with a servers file",
       re.search(r"reaper_servers_quiet = \(daemon->servers_file != NULL\);\s*check_servers\(0\);\s*reaper_servers_quiet = 0;", dq) is not None
       and dq.count("reaper_servers_quiet = ") == 2 and (dq + nw + op).count("reaper_servers_quiet = ") == 3
@@ -217,6 +220,13 @@ def run_dm(port, servers_file_there):
             n0 = open(log, errors="replace").read()
             if alive:
                 p.send_signal(signal.SIGHUP); time.sleep(2.0)
+                run_dm.same = open(log, errors="replace").read()[len(n0):]
+                if servers_file_there:	# a server added, one that cannot be used (a warning), then the same once more
+                    open(srv, "w").write("server=127.0.0.2#1\nserver=127.0.0.3#1\nserver=127.0.0.1#%d\n" % port)
+                    k = len(open(log, errors="replace").read()); p.send_signal(signal.SIGHUP); time.sleep(2.0)
+                    run_dm.changed = open(log, errors="replace").read()[k:]
+                    k = len(open(log, errors="replace").read()); p.send_signal(signal.SIGHUP); time.sleep(2.0)
+                    run_dm.again = open(log, errors="replace").read()[k:]
                 p.terminate()
                 try: p.wait(timeout=5)
                 except subprocess.TimeoutExpired: p.kill(); p.wait()
@@ -225,27 +235,31 @@ def run_dm(port, servers_file_there):
         shutil.rmtree(td, ignore_errors=True)
 if os.path.isfile(DM) and Q and os.name != "nt":
     alive, n0, out, hosts = run_dm(45411, True)
-    ns0, ns = n0.count("using nameserver 127.0.0.2#1"), out.count("using nameserver 127.0.0.2#1")
-    rh0, rh = n0.count("read " + hosts), out.count("read " + hosts)
-    lo0, lo = n0.count(LOCAL), out.count(LOCAL)
+    same, changed, again = run_dm.same, run_dm.changed, run_dm.again
+    ns0, ns = n0.count("using nameserver 127.0.0.2#1"), same.count("using nameserver 127.0.0.2#1")
+    rh0, rh = n0.count("read " + hosts), same.count("read " + hosts)
+    lo0, lo = n0.count(LOCAL), same.count(LOCAL)
+    UNCH = "name servers unchanged ("
     if not staged_has_fix():
         note("the staged DNS server is older than its source (build first): its run is shown, not judged - at the start %d "
              "'using nameserver' and %d local-name line(s), after one reload %d and %d" % (ns0, lo0, ns, lo))
     else:
         check("dnsmasq (run): the staged DNS server starts with a servers file", alive and ns0 >= 1, out[-500:])
-        check("dnsmasq (run): 'using nameserver' once at the start and once more for one reload (it was twice each)",
-              ns0 == 1 and ns == 2, "start %d, after one reload %d\n%s" % (ns0, ns, out[-700:]))
-        check("dnsmasq (run): the hosts file is read once at the start and once more for one reload (no-hosts + addn-hosts)",
-              rh0 == 1 and rh == 2, "start %d, after one reload %d" % (rh0, rh))
-        check("dnsmasq (run): a locally answered name is listed once at the start and once more for one reload "
-              "(at a start it was listed before and after the servers file was read)", lo0 == 1 and lo == 2,
-              "start %d, after one reload %d\n%s" % (lo0, lo, n0[-900:]))
+        check("dnsmasq (run): the status block once at the start, not again for a reload that changes nothing",
+              ns0 == 1 and lo0 == 1 and UNCH not in n0 and ns == 0 and lo == 0, "start %d/%d, reload %d/%d\n%s" % (ns0, lo0, ns, lo, same[-700:]))
+        check("dnsmasq (run): that reload says so in one line, with the number of servers", same.count(UNCH + "1 in use)") == 1, same[-500:])
+        check("dnsmasq (run): the reload itself is done: the hosts file is read once at the start and once more (no-hosts + addn-hosts)",
+              rh0 == 1 and rh == 1, "start %d, reload %d" % (rh0, rh))
+        check("dnsmasq (run): a changed servers file gives the whole block again",
+              all(changed.count(x) == 1 for x in ("using nameserver 127.0.0.2#1", "using nameserver 127.0.0.3#1", LOCAL)) and UNCH not in changed, changed[-700:])
+        check("dnsmasq (run): a warning about a server is written at every reload, also when the block is the same",
+              changed.count("ignoring nameserver 127.0.0.1 - local interface") == again.count("ignoring nameserver 127.0.0.1 - local interface") == 1 and again.count(UNCH) == 1 and LOCAL not in again, (changed[-400:], again[-400:]))
         # the same with a servers file that is not there: the one check is still made, with its lines
         alive2, m0, mout, _h = run_dm(45412, False)
         check("dnsmasq (run): with a servers file that cannot be read the server still starts and says so",
               alive2 and m0.count("cannot read ") == 1, m0[-500:])
-        check("dnsmasq (run): and its status lines are still written, once at the start and once more for one reload",
-              m0.count(LOCAL) == 1 and mout.count(LOCAL) == 2, "start %d, after one reload %d\n%s" % (m0.count(LOCAL), mout.count(LOCAL), mout[-900:]))
+        check("dnsmasq (run): and its status lines are still written once; the reload says unchanged",
+              m0.count(LOCAL) == 1 and mout.count(LOCAL) == 1 and mout.count(UNCH + "0 in use)") == 1, "start %d, in all %d\n%s" % (m0.count(LOCAL), mout.count(LOCAL), mout[-900:]))
 else:
     note("no staged DNS server or no qemu-arm-static - the reload is checked by the source text only")
 

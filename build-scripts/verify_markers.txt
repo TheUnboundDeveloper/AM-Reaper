@@ -1559,6 +1559,7 @@ www/reaper_shell.asp|!src="/state.js"
 www/reaper_shell.asp|setInterval(pollPills, 30000)|1
 www/Reaper_VPNClient.asp|POLL_T = setTimeout(poll, 10000);|2
 www/Reaper_Log.asp|load(false); }, 10000);|1
+www/Reaper_Log.asp|var LPC = (function(){|1
 # 2026-10-25 (owner): Security review - select several rows and act once (one ack_many request, one audit, one log line)
 usr/sbin/httpd|accepted-many|1
 www/Reaper_Firewall.asp|function rvAckMany(){|1
@@ -1584,6 +1585,7 @@ usr/sbin/wallguard.sh|lock_wait 8 300|1
 www/Reaper_Wireless.asp|nvram_char_to_ascii("", "amas_bh_state")|1
 # 2026-10-26: System Log Find/Exclude take comma lists; saved exclusions = the user's own logFilter.json (/jffs/reaper/logfilter)
 usr/sbin/httpd|reaper_logf.cgi|1
+usr/sbin/httpd|/jffs/reaper/logpresets|1
 usr/sbin/httpd|/jffs/reaper/logfilter|1
 www/Reaper_Log.asp|'/reaper_logf.cgi'|1
 www/Reaper_Log.asp|function lfSave(list, done){|1
@@ -2478,6 +2480,7 @@ www/aimesh/aimesh_led_sched.html|popupLedScheduler|1||RTCONFIG_LED_SCHED
 www/Reaper_Network.asp|function wizardAsked(kind){|1||RTCONFIG_MULTILAN_CFG
 www/Reaper_Network.asp|x.open('POST', '/splash_page_SDN.cgi', true);|1||RTCONFIG_MULTILAN_CFG
 www/Reaper_Network.asp|r.post.reaper_defer = '1';|1||RTCONFIG_MULTILAN_CFG
+www/Reaper_Network.asp|function vpnDesc(type, idx){|1||RTCONFIG_MULTILAN_CFG
 www/reaper/network_portal.json|"fwf"|1||RTCONFIG_CAPTIVE_PORTAL
 www/reaper/menu.js|Reaper_Network.asp|1
 usr/sbin/httpd|Reaper_Network.asp|1
@@ -2800,7 +2803,7 @@ www/Main_ReaperDash.asp|Reaper_Firewall.asp?t=alerts|2
 www/Main_ReaperDash.asp|!Reaper_Firewall.asp?t=status
 www/EN.dict|Alerts are on, but no destination is switched on.|1
 usr/sbin/rnotify.sh|data-urlencode = "text@%s"|1
-usr/sbin/rnotify.sh|EV_DEF=review-change,review-seal,login-lock,login-fail,login-new,fw-apply,fw-revert,watch-critical|1
+usr/sbin/rnotify.sh|EV_DEF=review-change,review-seal,login-lock,login-fail,login-new,fw-apply,fw-revert,watch-critical,warden-self,mesh-node|1
 usr/sbin/httpd|reaper_alerts.cgi*|1
 usr/sbin/httpd|/jffs/reaper/notify/dest|1
 usr/sbin/httpd|alerts-changed|1
@@ -3080,3 +3083,66 @@ www/Reaper_Firewall.asp|function alSaveErr(ch,msg){|1
 bin/rpunctd|!rpunctd:
 bin/rtrafd|!rtrafd:
 usr/sbin/rednsd|!rednsd:
+# After v4.1.0 (2026-12-16, field feedback on Alerts and the Security Review): guest isolation is watched and repaired
+# (REAPER-GUEST-WATCH), a watch rule adds a setting (REAPER-REVIEW-ADDKEY), block alerts (REAPER-ALERT-BLOCKS).
+sbin/rc|# 3f2) guest isolation: the layer still reads exactly as its last load left it|1
+sbin/rc|/tmp/rguest/heal.sh|1
+sbin/rc|RG_FAIL $(rg_state)|1
+sbin/rc|_ak=$(_rv_addkeys|1
+sbin/rc|/tmp/rwarden/blocks.sh|1
+usr/sbin/rnotify.sh|then blk_check; ingest; deliver; fi|1
+www/Reaper_Firewall.asp|function rvRuleWhy(mode,pat){|1
+www/Reaper_Firewall.asp|function rvLiveText(v){|1
+www/Reaper_Firewall.asp|function alGuard(inp){|1
+# 2026-12-17 (owner): a password box and the text box before it cannot be filled until the user is in it
+# (REAPER-AUTOFILL-GUARD): the shared script, and the two first-boot pages that load none.
+www/reaper_util.js|el.__rpAfg = 1; el.readOnly = true;|1
+www/Reaper_WiFiSetup.asp|el.__rpAfg = 1; el.readOnly = true;|1
+www/Reaper_ModeSetup.asp|el.__rpAfg = 1; el.readOnly = true;|1
+# 2026-12-18 (owner): an Alerts section is locked until its Edit switch is on, never saved (REAPER-ALERT-EDITGATE).
+www/Reaper_Firewall.asp|function alLock(ch,lock){|1
+www/Reaper_Firewall.asp|function alNoSrc(id){|1
+www/EN.dict|Warden and Dreadwatch blocks: the first is reported at once|1
+# After v4.1.0 (2026-12-16): names under localhost stay on the router (REAPER-DNS-LOCALHOST), an unchanged DNS status block is one
+# line (REAPER-DNSMASQ-SAMEBLOCK), a new mesh node and a new device without Gatekeeper are in the log (-NODELOG, -NOGK).
+sbin/rc|address=/localhost/127.0.0.1|1
+sbin/rc|a new AiMesh node joined the mesh|1
+sbin/rc|# 3j) a device new to the network while Gatekeeper is off|1
+usr/sbin/dnsmasq|name servers unchanged (|1
+usr/sbin/sqlite3|json_extract|1
+www/EN.dict|New AiMesh node joined the mesh|1
+# After v4.1.0 (2026-12-16): the Security Posture card names port forwards any address can use (REAPER-POSTURE-FWD).
+usr/sbin/httpd|reaper_open_forwards|1
+www/Main_ReaperDash.asp|function fwdState(j){|1
+# a port forward whose source cannot be read is left out, not opened (REAPER-FWD-SRC)
+sbin/rc|dropped: its source '%s' is not an IPv4 address|1
+# BQ16 Pro field report of 2026-12-16: Dreadwatch allow list, countries no longer selected, the router's own
+# rows in Top talkers, the Advisor's traffic answer
+sbin/rc|# REAPER-DREAD-ALLOWJOIN|1
+sbin/rc|countries no longer selected:|1
+bin/rtrafd|,"self":1|1
+www/Reaper_Traffic.asp|function talkerCell(t){|1
+www/EN.dict|This view always ends now, not at midnight.|1
+www/EN.dict|DMZ is on: every port of one device is open to any address|1
+www/Main_ReaperDash.asp|function vpnsState(s){|1
+www/EN.dict|No VPN server on this router is switched on|1
+# 2026-12-17 (owner): Wallguard's own sources have the tick the built-in lists have; unticked = an "off <slot>" line
+# (REAPER-WG-SRC-OFF). rc and httpd add no string of their own; the page's save line is the image proof.
+www/Reaper_Wallguard.asp|if(cfg.off[s.slot]) lists.push('off ' + s.slot);|1
+# 2026-12-18 (owner: batch A of plan-2026-12-18-eight-items) -- five small items in one test image.
+# Web server: a request addressed to a host NAME that is not the router's is noted in the log, nothing is refused yet
+# (REAPER-HOST-NAME-LOG); the same object carries REAPER-STALL-SESSION (a signed-in session is not counted as a slow
+# client), which adds no string of its own.
+usr/sbin/httpd|not one of this router's names (noted only, nothing was refused)|1
+# Security Review: one row per radio with the mode of every enabled Wi-Fi network (REAPER-REVIEW-WIFI).
+sbin/rc|wifi_wl%d|1
+# Diagnostics v1.3.64: the log flood count reads the line syslogd writes; an empty lan-ports-too says what it means;
+# the NTP line prints the resolver the router's own lookups use.
+usr/sbin/reaper_diag|line(s) not logged - |1
+usr/sbin/reaper_diag|(empty = 0, Wi-Fi only)|2
+usr/sbin/reaper_diag|system-resolver=|1
+# Alerts, Email: the password box is named for what mail services take today.
+www/EN.dict|App password / SMTP key|1
+# -- OpenVPN: a UDP datagram from an unspecified source address (0.0.0.0 or ::) is dropped right after it is read
+# (CVE-2026-142094, upstream 3033d1b80820 of 2.7.10). Missing = one broadcast datagram can stop the OpenVPN server.
+usr/sbin/openvpn|dropping packet from unspecified source address|1

@@ -165,6 +165,8 @@ if CC and m_valid and m_find and m_merge:
 static char store[8192]; static int set_fail;
 static char *gk_rl_get(void){ return store; }
 static int gk_rl_set(const char *v){ if (set_fail) return -1; snprintf(store, sizeof(store), "%s", v); return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *a, const char *f, ...){ (void)a; (void)f; }
 ''' + m_valid.group(0) + m_find.group(0) + m_merge.group(0) + r'''
 int main(int argc, char **argv){
@@ -294,6 +296,8 @@ static int dhd_probe(char *n){ return strcmp(n, "wl1") ? 0 : 1; }               
 static int dhd_iovar_setint(char *n, char *v, int ms){ char b[64]; snprintf(b, sizeof(b), "%s.%s=%d ", n, v, ms); strcat(calls, b); return 0; }
 static int f_exists(const char *p){ (void)p; return mark; }
 static int f_write_string(const char *p, const char *s, unsigned f, unsigned m){ (void)p; (void)s; (void)f; (void)m; mark = 1; return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *a, const char *f, ...){ (void)a; (void)f; }
 #define unlink(p) (mark = 0)
 ''' + sv[i:k + 3] + r'''

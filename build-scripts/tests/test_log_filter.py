@@ -91,7 +91,7 @@ check("both boxes split on commas, blanks dropped, case ignored",
 check("a line shows with ANY Find word; any Exclude or saved word hides it",
       "if (hasAny(low, saved) || hasAny(low, drop)){ hidden++; continue; }" in page and "if (want.length && !hasAny(low, want)) continue;" in page)
 check("the saved list and the built-in list apply to the System log only, and only while ticked",
-      "var keep = view === 'sys' && q('c_lfon').checked" in page)
+      "var keep = !act && view === 'sys' && q('c_lfon').checked" in page)
 check("the page sends the token with every request to reaper_logf.cgi",
       "f.append('http_id', HID);" in page and "'/reaper_logf.cgi'" in page and "var HID = <% nvram_get_js(\"http_id\"); %>;" in page)
 check("the page checks the limits before sending", "list.length > LFMAX" in page and "s.length > LFLEN" in page)

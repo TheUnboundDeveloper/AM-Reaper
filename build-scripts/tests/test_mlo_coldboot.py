@@ -131,7 +131,7 @@ check("once per boot (static guard), the log read only with MLO on, READ_ALL (3)
       and "klogctl(10, NULL, 0)" in body and "klogctl(3, klog, sz)" in body and "klogctl(4" not in body and "klogctl(5" not in body)
 check("the flag is written every boot (0 or 1), never committed; one syslog line only when owed",
       'nvram_set("reaper_mlo_coldboot_owed", owed ? "1" : "0");' in body and "nvram_commit" not in mb
-      and body.count("logmessage(") == 1 and "if (owed)\n\t\tlogmessage(" in body)
+      and body.count("reaper_log(LOG_ERR, ") == 1 and "if (owed)\n\t\treaper_log(LOG_ERR, " in body)
 check("seen (2026-11-23): read before the decision and passed to it; written once, only when this boot's log has the line",
       "seen = rmb_seen();" in body and 'owed = rmb_owed(nvram_safe_get("mld_enable"), rs, klog, (size_t)n, seen);' in body
       and 'if (!seen && n > 0 && rmb_has(klog, (size_t)n, "dhdpcie_bus_bridge_init"))\n\t\trmb_mark_seen();' in body

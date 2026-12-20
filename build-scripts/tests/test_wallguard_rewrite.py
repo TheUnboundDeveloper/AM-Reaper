@@ -181,6 +181,7 @@ int main(int argc, char **argv) {
         while m[i]: i += m[i] + 1
         return i + 5
     us = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); us.bind(("127.0.0.1", UP)); us.settimeout(0.3)
+    asked = []
     def serve():
         while not stop.is_set():
             try: m, a = us.recvfrom(4096)
@@ -189,7 +190,9 @@ int main(int argc, char **argv) {
             qt = struct.unpack(">H", m[qe - 4:qe - 2])[0]
             rr, an = b"", 0
             if qt == 1:
-                rr, an = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 300, 4) + socket.inet_aton("192.0.2.53"), 1
+                lan = b"\x06direct" in m	# a public name that points into the LAN, as Plex gives out
+                if lan: asked.append(m[12:qe])
+                rr, an = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 300, 4) + socket.inet_aton("192.168.50.99" if lan else "192.0.2.53"), 1
             elif qt == 28:   # so a forwarded AAAA is told apart from the router's own empty answer
                 rr, an = b"\xc0\x0c" + struct.pack(">HHIH", 28, 1, 300, 16) + socket.inet_pton(socket.AF_INET6, "2001:db8::53"), 1
             elif qt == 65:   # an HTTPS record (could carry address hints around a rewrite)
@@ -205,9 +208,9 @@ int main(int argc, char **argv) {
     procs.append(dp); time.sleep(0.8)
     check("dnsmasq starts with the include and --wallguard-dir", dp.poll() is None, dp.stderr.read().decode()[-300:] if dp.poll() is not None else "")
 
-    def q(name, qtype=1):
+    def q(name, qtype=1, port=PORT):
         m = struct.pack(">HHHHHH", random.randint(1, 65535), 0x0100, 1, 0, 0, 0) + enc(name) + struct.pack(">HH", qtype, 1)
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.sendto(m, ("127.0.0.1", PORT))
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.sendto(m, ("127.0.0.1", port))
         try: r = s.recv(4096)
         finally: s.close()
         rcode, an, ns_, ar = r[3] & 0x0f, *struct.unpack(">HHH", r[6:12])
@@ -249,6 +252,24 @@ int main(int argc, char **argv) {
     check("an exact rewrite answers the reverse lookup of its address (PTR)", r[0] == 0 and 12 in r[2], r)
     r = q("chain.home.arpa")
     check("a dropped row is simply not there: that name is looked up as usual", r[1] == ["192.0.2.53"] and 5 not in r[2], r)
+
+    # 2026-12-16 (field, BQ16 Pro; guide, DNS rewrites): Plex with DNS rebind protection. The protection drops an outside answer that
+    # points into the LAN; a rewrite is the router's own answer and is not checked. One row per server, not the whole plex.direct.
+    ID1, ID2 = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+    inc2 = os.path.join(work, "rewrite2.conf"); open(inc2, "w").write(run("conf", "%s.plex.direct 192.168.50.20 sub\n" % ID1).rsplit("#skipped", 1)[0])
+    cf2 = os.path.join(work, "d2.conf")
+    open(cf2, "w").write("port=%d\nlisten-address=127.0.0.1\nbind-interfaces\nno-resolv\nno-hosts\npid-file=\nserver=127.0.0.1#%d\n"
+                         "stop-dns-rebind\nrebind-domain-ok=dns.msftncsi.com\nconf-file=%s\n" % (PORT + 1, UP, inc2))
+    dp2 = subprocess.Popen([DB, "-k", "-C", cf2, "--log-facility=-"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    procs.append(dp2); time.sleep(0.8)
+    r1, r2 = q("192-168-50-99.%s.plex.direct" % ID2), q("192-168-50-99.%s.plex.direct" % ID2, 1, PORT + 1)
+    check("rebind protection: the outside answer into the LAN is dropped (control: without the protection it comes through)", r1[1] == ["192.168.50.99"] and r2[1] == [], (r1, r2))
+    asked.clear(); r = q("192-168-50-20.%s.plex.direct" % ID1, 1, PORT + 1)
+    check("...a rewrite of the server's own id gets past it: answered by the router, nothing asked outside", r[1] == ["192.168.50.20"] and not asked, (r, asked))
+    q("192-168-50-98.%s.plex.direct" % ID2, 1, PORT + 1)
+    check("...and another server's names still go outside", len(asked) == 1, asked)
+    dp2.terminate(); lg = dp2.stderr.read().decode()
+    check("the log line the guide points at names the id", "possible DNS-rebind attack detected: 192-168-50-99.%s.plex.direct" % ID2 in lg, lg[-400:])
 
     # ---- 3. the wiring
     rcw, web, svc, sdn, rch = read("rc/wallguard.c"), read("httpd/web.c"), read("rc/services.c"), read("rc/sdn.c"), read("rc/rc.h")

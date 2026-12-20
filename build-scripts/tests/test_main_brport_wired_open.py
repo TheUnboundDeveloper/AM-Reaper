@@ -135,6 +135,8 @@ static const char *nvram_safe_get(const char *k)
 	}
 	return o;
 }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *h, const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); printf("LOG %s: ", h); vprintf(fmt, ap); printf("\n"); va_end(ap); }
 static int reaper_secure_dir(const char *path, int mode) { (void)path; (void)mode; return 0; }

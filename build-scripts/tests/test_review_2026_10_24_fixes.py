@@ -249,7 +249,7 @@ check("Q-A-5 rstore ring: streaming line count, a tenth of slack before the trim
 check("Q-A-6 rwatch review: the single-line settings come from ONE guarded nvram show (_nvs, 0600 temp); a hung read skips the tick; the hashed ones stay on _nv",
       '"_nvs() {\\n"' in nvh and "(umask 077; set -C; : > \\\"$_f\\\")" in nvh and "REAPER_NVS_HELPER" in rw
       # 2026-12-08 REAPER-REVIEW-WGS: the WireGuard peer keys ride in the SAME guarded read (still one nvram show)
-      and "if _nvs $RV_NV_S $RV_WGP > $RV_TMP/review.nvs; then" in rw and ": > $RV_TMP/review.nvfail" in rw
+      and "if _nvs $RV_NV_S $RV_WGP $_ak $RV_WIFI > $RV_TMP/review.nvs; then" in rw and ": > $RV_TMP/review.nvfail" in rw
       and "if [ -f $RV_TMP/review.nvfail ]; then rm -f $RV_TMP/review.nvfail $RV_TMP/review.walk; return 1; fi" in rw
       and "for k in $RV_NV_S; do" not in rw and "for k in $RV_NV_H; do v=\\\"$(_nv $k)\\\"" in rw)
 check("Q-A-7 rwatch: an existing since-stamp is not re-offered", '[ -f \\"$BASE/$_ds.since\\" ] || /usr/sbin/rstore stamp' in rw)

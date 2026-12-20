@@ -229,7 +229,8 @@ console.log(JSON.stringify({out: out, lines: lines, fresh: n.type}));
                   all(fn) and j.get("out") == [("allow|" if l.startswith("allow") else "deny|") + l for l in j.get("lines", ["x"])] and j.get("fresh") == "deny",
                   (r.stderr[-300:], j))
     check("Wallguard page: an Allow source takes no place in the per-profile list pickers (it applies to every profile)",
-          "cfg.customs.forEach(function(s){ if(s.type !== 'allow') out.push({id: 'custom' + s.slot, bit: 19 + s.slot" in pgw)
+          # REAPER-WG-SRC-OFF (2026-12-17): an unticked source (off <slot>) is left out too
+          "cfg.customs.forEach(function(s){ if(s.type !== 'allow' && !cfg.off[s.slot]) out.push({id: 'custom' + s.slot, bit: 19 + s.slot" in pgw)
     check("Wallguard page: the type select is wired in the page's own script, no inline handler",
           "$('sf_type').addEventListener('change', shSrcShow);" in pgw and 'id="sf_type" on' not in pgw)
     check("Dreadwatch page: an Allow source shows what it allows, from the names it downloaded",

@@ -210,6 +210,8 @@ try:
 #define REAPER_USB_RETRY_MARK "%(rk)s"
 #define REAPER_USB_RETRY_MAX 3
 #define USBMON_PROBE_SECS 1
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *t, const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("LOG %%s: ", t); vprintf(fmt, ap); printf("\n"); va_end(ap); }
 static int f_write_string(const char *p, const char *s, unsigned f, unsigned m) { FILE *o = fopen(p, "w"); (void)f; (void)m; if (!o) return -1; fputs(s, o); fclose(o); return 0; }
 static int probe_fs(char *device, char **type, char *label, char *uuid) {

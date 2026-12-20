@@ -336,6 +336,8 @@ static int dns_ask(const char *addr, int af, int port, const char *name, int tim
 { (void)af; (void)timeout_ms; if (an) *an = 0; FWD_ASKS++; if (strcmp(addr, "127.0.1.1") || port != 53 || *name) return -9; return W_FWD_RC; }
 static int landns_rcode_ok(int rcode) { return rcode == 0 || rcode == 3; }
 static int landns_uplink_down(void) { return nvram_match("link_wan", "0"); }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *tag, const char *fmt, ...) { va_list ap; printf("T=%%ld LOG %%s: ", T, tag); va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); printf("\n"); }
 static int notify_rc(const char *s) { printf("T=%%ld NOTIFY %%s\n", T, s); return 0; }
 static int f_write_string(const char *p, const char *s, unsigned f, unsigned m) { FILE *fp = fopen(p, "w"); (void)f; (void)m; if (!fp) return 0; fputs(s, fp); fclose(fp); return 1; }

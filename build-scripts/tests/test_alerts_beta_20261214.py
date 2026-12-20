@@ -417,10 +417,10 @@ console.log(JSON.stringify(out));
     wrong = []
     for pk in packs:
         with open(os.path.join(SRC, "www", pk), encoding="utf-8") as f: lines = f.read().split("\n")
-        last = lines[-2] if len(lines) > 1 and lines[-1] == "" else ""
-        if len(lines) != 9528 or not last.startswith("RALR_91=") or "Security Review" not in last or "%1" in last or "`" in last or "${" in last or len(last) < 60:
+        last = lines[9526] if len(lines) > 9527 and lines[-1] == "" else ""	# later texts are appended after it
+        if not last.startswith("RALR_91=") or "Security Review" not in last or "%1" in last or "`" in last or "${" in last or len(last) < 60:
             wrong.append(pk)
-    check("packs: RALR_91 is the last line (9527) of all 25 packs, names the Security Review, holds no %1, backtick or ${", len(packs) == 25 and not wrong, wrong)
+    check("packs: RALR_91 is line 9527 of all 25 packs, names the Security Review, holds no %1, backtick or ${", len(packs) == 25 and not wrong, wrong)
     rl = cut(rv6, "static void read_leases(int *n4, int *n6)"); lf = cut(rv6, "static void lease_file_br(const char *fname, char *br, size_t len)")
     check("IPv6 names: the network list is read once per walk of the lease files and handed to the per-file lookup, which frees only a list it read itself",
           rl.count("get_mtlan(") == 1 and rl.count("FREE_MTLAN(") == 1 and rl.index("get_mtlan(") < rl.index("while ((e = readdir(d)) != NULL)") < rl.index("FREE_MTLAN(")

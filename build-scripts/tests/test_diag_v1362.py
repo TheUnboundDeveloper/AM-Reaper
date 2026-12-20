@@ -120,8 +120,8 @@ def make_root(w):
     put("mounts", "tmpfs /tmp tmpfs rw,nosuid,nodev,relatime 0 0\n/dev/mtdblock9 /jffs jffs2 rw,relatime 0 0\n")
     put("helper", "1\n")
     put("uptime", "160.42 300.00\n")
-    put("syslog.log", "Nov 20 01:00:00 syslogd: 120 lines like `kernel: wl1: foo` were suppressed\n"
-                      "Nov 20 01:00:09 syslogd: 15 lines like `dnsmasq-dhcp: bar` were suppressed\n"
+    put("syslog.log", "Nov 20 01:00:00 syslogd: 120 line(s) not logged - the same kind of line more than 10 times a second: kernel: wl1: foo\n"
+                      "Nov 20 01:00:09 syslogd: 15 line(s) not logged - the same kind of line more than 10 times a second: dnsmasq-dhcp: bar\n"
                       "Nov 20 01:01:00 watchdog: a Guest Portal network is on and its portal is not running - starting it (1 of 3 this boot)\n")
     put("reaper/leases.saved", "100\n", T)
     put("reaper/v6split_ula.60.3", "", T)

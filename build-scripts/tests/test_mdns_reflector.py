@@ -319,7 +319,7 @@ gen = cfunc(svc, "int generate_mdns_config(void)") or ""
 check("generate_mdns_config: [reflector] only when the plan says so, with reflect-ipv off and the chosen bridges",
       "if (rm_on) {" in gen and 'enable-reflector=yes' in gen and 'reflect-ipv=no' in gen and 'reflect-interfaces=%s' in gen)
 check("generate_mdns_config: the networks guest isolation closes go on deny-interfaces", "if (*rm_deny)" in gen)
-check("generate_mdns_config: the plan is logged when it changes (signature file)", "REAPER_MDNS_SIG" in gen and "logmessage(\"mdns\"" in gen)
+check("generate_mdns_config: the plan is logged when it changes (signature file)", "REAPER_MDNS_SIG" in gen and "reaper_log(LOG_INFO, \"mdns\"" in gen)
 plan = cfunc(svc, "static int reaper_mdns_plan(") or ""
 check("reaper_mdns_plan: on unless reaper_mdns_reflect is \"0\", and only with two or more bridges (2026-11-19: a discovery "
       "guest network counts beside at least one core bridge - main + one guest = 2)",
@@ -330,13 +330,13 @@ check("reaper_mdns_plan: with the reflector off the discovery guest bridges go b
       and 'snprintf(sig, sn, "%d|%s|%s|%s|%s", on, deny, on ? refl : "", guest, on ? ct : "");' in plan)
 # review follow-up (LOW): the discovery log line must not cut the else-chain off "if (rm_on)" (unbraced-else insert trap)
 check("generate_mdns_config: the plan log is ONE chain - on (with the discovery line inside), off by the switch, fewer than two",
-      '\t\tif (rm_on) {\n\t\t\tlogmessage("mdns", "devices can find each other across %s%s%s", rm_refl, *rm_why ? "; left out: " : "", rm_why);\n'
+      '\t\tif (rm_on) {\n\t\t\treaper_log(LOG_INFO, "mdns", "devices can find each other across %s%s%s", rm_refl, *rm_why ? "; left out: " : "", rm_why);\n'
       '\t\t\tif (*rm_guest)\t/* reaper 2026-11-19 */\n'
-      '\t\t\t\tlogmessage("mdns", "device discovery with the main network (picked service types only): %s", rm_guest);\n'
+      '\t\t\t\treaper_log(LOG_INFO, "mdns", "device discovery with the main network (picked service types only): %s", rm_guest);\n'
       '\t\t\tif (*rm_ct)\t/* reaper 2026-11-20 */\n'
-      '\t\t\t\tlogmessage("mdns", "across the main side only these service types are relayed: %s", rm_ct);\n'
-      '\t\t} else if (nvram_match("reaper_mdns_reflect", "0"))\n\t\t\tlogmessage("mdns", "mDNS across networks is off");\n'
-      '\t\telse if (*rm_why)\n' in gen and gen.count('logmessage("mdns"') == 5 and "if (rm_on && *rm_guest)" not in gen)
+      '\t\t\t\treaper_log(LOG_INFO, "mdns", "across the main side only these service types are relayed: %s", rm_ct);\n'
+      '\t\t} else if (nvram_match("reaper_mdns_reflect", "0"))\n\t\t\treaper_log(LOG_INFO, "mdns", "mDNS across networks is off");\n'
+      '\t\telse if (*rm_why)\n' in gen and gen.count('reaper_log(LOG_INFO, "mdns"') == 4 and gen.count('reaper_log(LOG_WARNING, "mdns"') == 1 and "if (rm_on && *rm_guest)" not in gen)
 _gi = gen.find("if (rm_on) {")
 check("generate_mdns_config: reflect-guest= inside [reflector], with enable-reflector=yes, after reflect-interfaces; never on deny-interfaces",
       0 <= _gi < gen.find("enable-reflector=yes") < gen.find("reflect-interfaces=%s") < gen.find('fprintf(fp, "reflect-guest=%s\\n", rm_guest);')

@@ -71,13 +71,13 @@ check("usb.c: the directory block is guarded for SAMBA4 and sits inside start_sa
       "#if defined(RTCONFIG_SAMBA4)\n\t/* reaper: the Samba 4 runtime dirs must exist BEFORE" in body)
 check("usb.c: guest enrollment result is checked and logged",
       'if (system("echo -e \\"\\n\\n\\" |/usr/bin/smbpasswd -c /etc/smb.conf -s -a nobody") != 0)' in body
-      and 'logmessage("Samba Server", "guest account enrollment failed' in body)
+      and 'reaper_log(LOG_ERR, "Samba Server", "guest account enrollment failed' in body)
 # 40585 base (merge stop 60): ASUS enrolls through fork/pipe/execl (no shell); the log reads waitpid()'s status
 check("usb.c: account enrollment result is checked and logged by name",
       re.search(r"waitpid\(_pid, &_st, 0\);(?:\s*/\*.*?\*/)?\s*if \(!WIFEXITED\(_st\) \|\| WEXITSTATUS\(_st\) != 0\)\s*"
-                r'logmessage\("Samba Server", "account enrollment failed for %s[^"]*", char_user\);', body, re.S) is not None)
+                r'reaper_log\(LOG_ERR, "Samba Server", "account enrollment failed for %s[^"]*", char_user\);', body, re.S) is not None)
 leaks = [l for l in body.splitlines()
-         if "logmessage(" in l and re.search(r"\b(cmd|suit_passwd|char_passwd|dec_passwd|tmp_ascii_passwd)\b", l)]
+         if ("logmessage(" in l or "reaper_log(" in l) and re.search(r"\b(cmd|suit_passwd|char_passwd|dec_passwd|tmp_ascii_passwd)\b", l)]
 check("usb.c: no log line in start_samba() carries a password buffer", not leaks, leaks)
 
 # negative self-test: the pre-fix ordering must be caught

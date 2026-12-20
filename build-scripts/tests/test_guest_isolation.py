@@ -64,9 +64,8 @@ HARNESS = r'''
 #include <string.h>
 #include <net/if.h>
 #include "reaper_fwlog.h"
+#include "reaper_hook.h"
 #define REAPER_AIMESH_SET "reaper_aimesh"
-#define REAPER_HOOK_IN "REAPER_HOOK"
-#define REAPER_HOOK_FWD "REAPER_HOOK_F"
 @@PURE@@
 static size_t rg_test_strlcpy(char *d, const char *s, size_t n) { size_t l = strlen(s); if (n) { size_t c = l >= n ? n - 1 : l; memcpy(d, s, c); d[c] = 0; } return l; }
 #define strlcpy rg_test_strlcpy
@@ -252,7 +251,7 @@ try:
     check("shared/reaper_jfile.c carries REAPER-ZPOL-PURE and reaper_guest_gen the REAPER-GUEST-ZPOL block", mzp is not None and mzg is not None)
     open(c, "w").write(HARNESS.replace("@@PURE@@", m.group(1)).replace("@@SRV@@", msrv.group(1) if msrv else "")
                        .replace("@@ZPOLPURE@@", mzp.group(1) if mzp else "").replace("@@ZPOLGEN@@", mzg.group(1) if mzg else ""))
-    r = subprocess.run([CC, "-Wall", "-Werror", "-Wno-unused-function", "-iquote", os.path.join(SRC, "shared"), "-o", exe, c],
+    r = subprocess.run([CC, "-Wall", "-Werror", "-Wno-unused-function", "-iquote", os.path.join(SRC, "shared"), "-iquote", os.path.join(SRC, "rc"), "-o", exe, c],
                        capture_output=True, text=True)
     check("the block compiles with -Wall -Werror", r.returncode == 0, r.stderr)
     if r.returncode != 0:
@@ -1178,7 +1177,7 @@ check("source: zone paths only with reaper_fw_zpol_guest AND the rules engine on
       'if (n > 0 && nvram_match("reaper_fw_zpol_guest", "1") && nvram_match("reaper_fw_enable", "1")) {' in gsrc
       and 'reaper_fw_list_live("zone")' in gsrc and 'reaper_fw_list_live("zpol")' in gsrc)
 check("source: a skipped device is logged only when the list of them changes; the reservation signature is kept",
-      'logmessage("reaper", "guest isolation: chosen device(s) left out - %s", skipall);' in gsrc
+      'reaper_log(LOG_WARNING, "reaper", "guest isolation: chosen device(s) left out - %s", skipall);' in gsrc
       and 'f_write_string(RG_DIR "/resv.sig", sig, 0, 0);' in gsrc)
 fw = read("rc/firewall.c")
 check("re-applied at the end of every firewall build, under the lock held there",

@@ -93,7 +93,7 @@ check("check_wgc_endpoint: the always-true strstr test is gone; the decision fun
       and "why = reaper_wgc_wd_reason(_wg_if_exist(wd_if), is_ip, resolved, buf, ep_addr_r, now - since);" in body)
 check("check_wgc_endpoint: the first restart is at once, later ones wait; one log line per restart; state kept per client",
       "if (why && (tries == 0 || now - last >= reaper_wgc_wd_wait(tries))) {" in body
-      and 'logmessage("WireGuard", "client %d is not connected: %s - restarting it (try %d)", unit, why, tries);' in body
+      and 'reaper_log(LOG_WARNING, "WireGuard", "client %d is not connected: %s - restarting it (try %d)", unit, why, tries);' in body
       and 'snprintf(wdf, sizeof(wdf), "%s/wd%d", WG_DIR_CONF, unit);' in body
       and "|| now < seen || now - seen > 100) {" in body and "!= 4\n" in body)
 check("check_wgc_endpoint: a failed lookup at start keeps the last known address (it is the tunnel's endpoint)",
@@ -141,6 +141,8 @@ static int IFS[8];
 static int _wg_if_exist(char *i) { return (i[3] && IFS[i[3] - '0']) ? 1 : IFX; }
 static int f_read_string(const char *f, char *b, int max) { if (!HAVE) return 0; snprintf(b, max, "%s", WDS); return strlen(b); }
 static int f_write_string(const char *f, const char *b, unsigned fl, unsigned m) { snprintf(WDS, sizeof(WDS), "%s", b); HAVE = 1; return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *tag, const char *fmt, ...) { }
 static int notify_rc(const char *s) { printf("%ld ", T); return 0; }
 @@PURE@@

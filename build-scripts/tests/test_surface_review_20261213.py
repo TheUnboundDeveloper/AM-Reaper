@@ -178,6 +178,7 @@ int main(int argc, char **argv) {
                + "int nvram_get_int(const char *k) { char e[64]; const char *v; snprintf(e, sizeof(e), \"NV_%s\", k); v = getenv(e); return v ? atoi(v) : 0; }\n"
                "int f_exists(const char *p) { return access(p, F_OK) == 0; }\n"
                "int f_write_string(const char *p, const char *s, unsigned f, unsigned m) { FILE *fp = fopen(p, \"w\"); if (!fp) return -1; fputs(s, fp); fclose(fp); return 0; }\n"
+               "#include <syslog.h>\n#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)\n"
                "void logmessage(const char *t, const char *fmt, ...) { printf(\"LOG\\n\"); }\n"
                "void reaper_pbr_reassert(void) { printf(\"REASSERT\\n\"); }\n"
                "int reaper_secure_dir(const char *p, mode_t m) { mkdir(p, m); return access(p, W_OK); }\n"

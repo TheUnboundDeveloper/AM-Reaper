@@ -106,8 +106,8 @@ start = quar[quar.index('"_sl=$(ls -ln " GK_SINK_CONF'):]
 check("apply.sh starts the sink only from a root-owned 0600 regular file (the shell twin of reaper_script_ok)",
       '"  -rw-------*) [ \\"$(echo \\"$_sl\\" | awk \'{print $3}\')\\" = 0 ] && { ln -sf " GK_SINK_EXE " " GK_SINK_BIN " && " GK_SINK_BIN " -C " GK_SINK_CONF' in start
       and "{ dnsmasq -C" not in start
-      and "logger -t gatekeeper 'DNS sinkhole for held devices failed to start'" in start
-      and "logger -t gatekeeper 'DNS sinkhole conf is not a private root file - not started'" in start)
+      and "logger -p user.err -t gatekeeper 'DNS sinkhole for held devices failed to start'" in start
+      and "logger -p user.err -t gatekeeper 'DNS sinkhole conf is not a private root file - not started'" in start)
 check("the start comes after the sdnfi.sh step, at the end of the quarantine branch",
       quar.index('"[ -x " GK_DIR "/sdnfi.sh ] && sh " GK_DIR "/sdnfi.sh\\n"') < quar.index('"_sl=$(ls -ln " GK_SINK_CONF'))
 kill_def = src[src.index("#define GK_SINK_KILL"):src.index("#ifdef RTCONFIG_CFGSYNC", src.index("#define GK_SINK_KILL"))]

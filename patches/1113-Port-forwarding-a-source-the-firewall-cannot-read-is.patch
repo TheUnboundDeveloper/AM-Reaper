@@ -1,0 +1,568 @@
+From 500c7f8afa19904a546f6f3a04174a528e213580 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 19 Dec 2026 18:41:27 -0500
+Subject: [PATCH] Port forwarding: a source the firewall cannot read is left
+ out
+
+A forward whose source is not an IPv4 address, a network, a range or a MAC
+was built without a source, open to every address. It is now left out and
+logged, and reaper_fwsim says so. The dashboard's Security Posture card
+gains two rows: port forwards any address can use (by name, also with the
+DMZ on) and the router's own VPN servers. One reader of the source field,
+reaper_fwdsrc.h, serves the firewall, the posture card and the simulator.
+
+firewall.c also carries the level of its log lines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/rc/firewall.c              | 118 ++++++++---------
+ .../src/router/reaper_fwsim/reaper_fwsim.c    |  14 +-
+ release/src/router/shared/reaper_fwdsrc.h     | 124 ++++++++++++++++++
+ release/src/router/www/Main_ReaperDash.asp    |  64 ++++++++-
+ 4 files changed, 253 insertions(+), 67 deletions(-)
+ create mode 100644 release/src/router/shared/reaper_fwdsrc.h
+
+diff --git a/release/src/router/rc/firewall.c b/release/src/router/rc/firewall.c
+index 6d73b36ded9..ea9ef821d2a 100644
+--- a/release/src/router/rc/firewall.c
++++ b/release/src/router/rc/firewall.c
+@@ -38,6 +38,7 @@
+ #include <bcmnvram.h>
+ #include <shutils.h>
+ #include <reaper_fwlog.h>	/* 2026-11-08: the firewall log target (NFLOG / limited LOG) */
++#include <reaper_fwdsrc.h>	/* REAPER-FWD-SRC: the source field of a port forward */
+ 
+ #include <stdarg.h>
+ #include <netdb.h>	// for struct addrinfo
+@@ -1539,6 +1540,35 @@ static int __attribute__((unused)) _fw_ports_ok(const char *ports, const char *p
+ 	return 1;
+ }
+ 
++/* REAPER-FWD-SRC (2026-12-16, owner): the source match of a port forward, "" for anyone. 0 = the text cannot be read: the
++ * forward is left out and named in the log. Stock built it without a source, open to everyone. */
++static int __attribute__((unused)) _fw_fwd_src(const char *name, const char *srcip, char *out, size_t size)
++{
++	char src[32], shown[48];
++	size_t i;
++
++	*out = '\0';
++	switch (reaper_fwdsrc(srcip, src, sizeof(src))) {
++	case RFS_ANY:
++		return 1;
++	case RFS_ADDR:
++		snprintf(out, size, "-s %s", src);
++		return 1;
++	case RFS_RANGE:
++		snprintf(out, size, "-m iprange --src-range %s", src);
++		return 1;
++	case RFS_MAC:
++		snprintf(out, size, "-m mac --mac-source %s", src);
++		return 1;
++	}
++	for (i = 0; srcip[i] && i + 1 < sizeof(shown); i++)	/* it goes into the log: printable, one line */
++		shown[i] = (srcip[i] < ' ' || srcip[i] > '~') ? '?' : srcip[i];
++	shown[i] = '\0';
++	reaper_log(LOG_ERR, "firewall", "port forward '%s' dropped: its source '%s' is not an IPv4 address, a network, an address range or a MAC address",
++	           name ? name : "", shown);
++	return 0;
++}
++
+ void write_port_forwarding(FILE *fp, char *config, char *chain, char *lan_ip, char *lan_if)
+ {
+ 	char *proto, *protono, *port, *lport, *srcip, *dstip, *desc;
+@@ -1612,34 +1642,16 @@ void write_port_forwarding(FILE *fp, char *config, char *chain, char *lan_ip, ch
+ 			if (!_fw_field_safe(port) || !_fw_field_safe(dstip) || (lport && *lport && !_fw_field_safe(lport)))
+ 				continue;
+ 
+-			/* srcip is emitted raw into the iptables-restore line too (the mac and
+-			 * iprange branches copy the trailing text verbatim); give it the same
+-			 * space-normalise + strict-charset gate as its siblings above. */
+-			if (srcip && *srcip) {
+-				_fw_strip_spaces(srcip);
+-				if (!_fw_field_safe(srcip))
+-					continue;
+-			}
+-
+ 			/* v3.1.5 (R15): a malformed port would abort the whole nat restore - see _fw_ports_ok() */
+ 			if (!_fw_ports_ok(port, proto) || (lport && *lport && !_fw_ports_ok(lport, "TCP"))) {
+-				logmessage("firewall", "port forward '%s' dropped: port field '%s' -> '%s' is not a port or a port range",
++				reaper_log(LOG_ERR, "firewall", "port forward '%s' dropped: port field '%s' -> '%s' is not a port or a port range",
+ 				           desc, port, (lport && *lport) ? lport : "-");
+ 				continue;
+ 			}
+ 
+-			// Handle source type format
+-			srcips[0] = '\0';
+-			if (srcip && *srcip) {
+-				char srcAddr[32];
+-				int src_type = addr_type_parse(srcip, srcAddr, sizeof(srcAddr));
+-				if (src_type == TYPE_IP)
+-					snprintf(srcips, sizeof(srcips), "-s %s", srcAddr);
+-				else if (src_type == TYPE_MAC)
+-					snprintf(srcips, sizeof(srcips), "-m mac --mac-source %s", srcAddr);
+-				else if (src_type == TYPE_IPRANGE)
+-					snprintf(srcips, sizeof(srcips), "-m iprange --src-range %s", srcAddr);
+-			}
++			/* Handle source type format: a forward whose source cannot be read is left out (REAPER-FWD-SRC) */
++			if (!_fw_fwd_src(desc, srcip, srcips, sizeof(srcips)))
++				continue;
+ 
+ 			// Handle port1,port2,port3 format
+ 			portp = portv = strdup(port);
+@@ -1710,18 +1722,9 @@ void write_port_forwarding(FILE *fp, char *config, char *chain, char *lan_ip, ch
+ 					else if (cnt < 6)
+ 						srcip = "";
+ 
+-					// Handle source type format
+-					srcips[0] = '\0';
+-					if (srcip && *srcip) {
+-						char srcAddr[32];
+-						int src_type = addr_type_parse(srcip, srcAddr, sizeof(srcAddr));
+-						if (src_type == TYPE_IP)
+-							snprintf(srcips, sizeof(srcips), "-s %s", srcAddr);
+-						else if (src_type == TYPE_MAC)
+-							snprintf(srcips, sizeof(srcips), "-m mac --mac-source %s", srcAddr);
+-						else if (src_type == TYPE_IPRANGE)
+-							snprintf(srcips, sizeof(srcips), "-m iprange --src-range %s", srcAddr);
+-					}
++					/* Handle source type format: a forward whose source cannot be read is left out (REAPER-FWD-SRC) */
++					if (!_fw_fwd_src(desc, srcip, srcips, sizeof(srcips)))
++						continue;
+ 
+ 					// Handle port1,port2,port3 format
+ 					portp = portv = strdup(port);
+@@ -1767,18 +1770,9 @@ void write_port_forwarding(FILE *fp, char *config, char *chain, char *lan_ip, ch
+ 				else if (cnt < 6)
+ 					srcip = "";
+ 
+-				// Handle source type format
+-				srcips[0] = '\0';
+-				if (srcip && *srcip) {
+-					char srcAddr[32];
+-					int src_type = addr_type_parse(srcip, srcAddr, sizeof(srcAddr));
+-					if (src_type == TYPE_IP)
+-						snprintf(srcips, sizeof(srcips), "-s %s", srcAddr);
+-					else if (src_type == TYPE_MAC)
+-						snprintf(srcips, sizeof(srcips), "-m mac --mac-source %s", srcAddr);
+-					else if (src_type == TYPE_IPRANGE)
+-						snprintf(srcips, sizeof(srcips), "-m iprange --src-range %s", srcAddr);
+-				}
++				/* Handle source type format: a forward whose source cannot be read is left out (REAPER-FWD-SRC) */
++				if (!_fw_fwd_src(desc, srcip, srcips, sizeof(srcips)))
++					continue;
+ 
+ 				// Handle port1,port2,port3 format
+ 				portp = portv = strdup(port);
+@@ -5004,10 +4998,10 @@ static int reaper_nf_copy_supported(const char *src, FILE *out, int v6, int loud
+ 			buf[strcspn(buf, "\r\n")] = '\0';
+ 			if (loud) {
+ 				if (why[0] == 'h')
+-					logmessage("firewall", "kernel has no '%s' %s - dropped: %s",
++					reaper_log(LOG_ERR, "firewall", "kernel has no '%s' %s - dropped: %s",
+ 						   sink + 2, sink[0] == 'j' ? "target" : "match", buf);
+ 				else
+-					logmessage("firewall", "kernel refuses a rule using '%s' (probed alone in a scratch chain) - dropped: %s",
++					reaper_log(LOG_ERR, "firewall", "kernel refuses a rule using '%s' (probed alone in a scratch chain) - dropped: %s",
+ 						   sink, buf);
+ 			}
+ 			if (first && !first[0])
+@@ -5191,7 +5185,7 @@ static int reaper_restore_is_commit(const char *path, int lineno)
+ static void reaper_restore_log_race(const char *path, int tries)
+ {
+ 	if (tries > 1)
+-		logmessage("firewall", "%s applied on try %d of %d - another process changed the table while the restore was reading it (iptables has no lock on this firmware; a nat-start/firewall-start hook or a daemon such as tailscaled writes rules at the same moment); nothing was left out",
++		reaper_log(LOG_WARNING, "firewall", "%s applied on try %d of %d - another process changed the table while the restore was reading it (iptables has no lock on this firmware; a nat-start/firewall-start hook or a daemon such as tailscaled writes rules at the same moment); nothing was left out",
+ 			   basename((char *)path), tries, REAPER_RESTORE_RACE_TRIES);
+ }
+ 
+@@ -5287,7 +5281,7 @@ int reaper_fw_carry_restore(const char *bin, const char *path)
+ 		argv[2] = NULL;
+ 		ret = _eval(argv, ">/dev/null", 0, NULL);
+ 		if (ret != 0)
+-			logmessage("firewall", "%s: the table was refused with the Reaper chains carried inside it - loaded without them, they return when this rebuild ends", b);
++			reaper_log(LOG_WARNING, "firewall", "%s: the table was refused with the Reaper chains carried inside it - loaded without them, they return when this rebuild ends", b);
+ 	}
+ 	unlink(out);
+ 	unlink(live);
+@@ -5342,10 +5336,10 @@ static int reaper_restore_rules(const char *bin, const char *path, int caller_li
+ 		return 0;
+ 	}
+ 	rule_apply_checking("firewall", caller_line, (char *)path, ret);
+-	logmessage("firewall", "%s %s failed (rc %d): %s", bin, path, ret,
++	reaper_log(LOG_ERR, "firewall", "%s %s failed (rc %d): %s", bin, path, ret,
+ 		   msg[0] ? msg : "(no output - the restore did not run to completion)");
+ 	if (tries > 1)
+-		logmessage("firewall", "%s was refused at its COMMIT line on all %d tries (about 1.5 s) - a real refusal, not a passing collision with another iptables writer",
++		reaper_log(LOG_ERR, "firewall", "%s was refused at its COMMIT line on all %d tries (about 1.5 s) - a real refusal, not a passing collision with another iptables writer",
+ 			   basename((char *)path), tries);
+ 
+ 	snprintf(work, sizeof(work), "%s/%s.retry", REAPER_ERR_RULES, basename((char *)path));
+@@ -5358,13 +5352,13 @@ static int reaper_restore_rules(const char *bin, const char *path, int caller_li
+ 	 * before dropping anything: nothing is lost that way. */
+ 	hoisted = reaper_nf_forward_refs(path, hoistnames, sizeof(hoistnames));
+ 	if (hoisted > 0 && reaper_restore_hoist(path, work) == 0) {
+-		logmessage("firewall", "%d chain(s) of %s (%s) were declared after the first rule that jumps to them, which iptables-restore refuses at that rule; the declarations now come first",
++		reaper_log(LOG_INFO, "firewall", "%d chain(s) of %s (%s) were declared after the first rule that jumps to them, which iptables-restore refuses at that rule; the declarations now come first",
+ 			   hoisted, basename((char *)path), hoistnames);
+ 		onwork = 1;
+ 		ret = reaper_restore_run(argv, redir, errf, msg, sizeof(msg), &tries);
+ 		if (ret == 0) {
+ 			reaper_restore_log_race(path, tries);
+-			logmessage("firewall", "%s applied in full after moving %d chain declaration(s) ahead of the rules that jump to them - nothing was left out",
++			reaper_log(LOG_INFO, "firewall", "%s applied in full after moving %d chain declaration(s) ahead of the rules that jump to them - nothing was left out",
+ 				   basename((char *)path), hoisted);
+ 			return 0;
+ 		}
+@@ -5393,7 +5387,7 @@ static int reaper_restore_rules(const char *bin, const char *path, int caller_li
+ 					ret = reaper_restore_run(argv, redir, errf, msg, sizeof(msg), &tries);
+ 					if (ret == 0) {
+ 						reaper_restore_log_race(path, tries);
+-						logmessage("firewall", "%s applied with %d rule(s) skipped - the rest of the firewall is in force; please report the skipped line(s) above",
++						reaper_log(LOG_ERR, "firewall", "%s applied with %d rule(s) skipped - the rest of the firewall is in force; please report the skipped line(s) above",
+ 							   basename((char *)path), skipped);
+ 						return 0;
+ 					}
+@@ -5405,17 +5399,17 @@ static int reaper_restore_rules(const char *bin, const char *path, int caller_li
+ 		if (rename(tmp, work) != 0)
+ 			break;
+ 		skipped++;
+-		logmessage("firewall", "kernel refused rule %d of %s - applying the table without it: %s",
++		reaper_log(LOG_ERR, "firewall", "kernel refused rule %d of %s - applying the table without it: %s",
+ 			   lineno, basename((char *)path), text);
+ 		ret = reaper_restore_run(argv, redir, errf, msg, sizeof(msg), &tries);
+ 		if (ret == 0) {
+ 			reaper_restore_log_race(path, tries);
+-			logmessage("firewall", "%s applied with %d rule(s) skipped - the rest of the firewall is in force; please report the skipped line(s) above",
++			reaper_log(LOG_ERR, "firewall", "%s applied with %d rule(s) skipped - the rest of the firewall is in force; please report the skipped line(s) above",
+ 				   basename((char *)path), skipped);
+ 			return 0;
+ 		}
+ 	}
+-	logmessage("firewall", "%s NOT applied - the boot-time default filter is what is running (no port forwards, no VPN server chains, no DoS guard); the refused file and its error are under %s",
++	reaper_log(LOG_ERR, "firewall", "%s NOT applied - the boot-time default filter is what is running (no port forwards, no VPN server chains, no DoS guard); the refused file and its error are under %s",
+ 		   basename((char *)path), REAPER_ERR_RULES);
+ 	unlink(tmp);
+ 	return ret;
+@@ -5509,10 +5503,10 @@ static void reaper_write_extra_filter(FILE *fp)
+ 	unlink(REAPER_EXTRA_TMP);
+ 	if ((dropped > 0 || hoisted > 0) && !f_exists(REAPER_EXTRA_WARNED)) {
+ 		if (hoisted > 0)
+-			logmessage("firewall", "the ASUS anti-botnet blocklist declares %d chain(s) (%s) after the first rule that jumps to them - iptables-restore would take such a jump for a missing target module and refuse the whole filter table; the declarations now come first",
++			reaper_log(LOG_INFO, "firewall", "the ASUS anti-botnet blocklist declares %d chain(s) (%s) after the first rule that jumps to them - iptables-restore would take such a jump for a missing target module and refuse the whole filter table; the declarations now come first",
+ 				   hoisted, hoistnames);
+ 		if (dropped > 0)
+-			logmessage("firewall", "the kernel will not take '%s' - %d rule(s) of the ASUS anti-botnet blocklist (OUTPUT_DNS/OUTPUT_IP) left out of the filter table so the rest of it can load",
++			reaper_log(LOG_WARNING, "firewall", "the kernel will not take '%s' - %d rule(s) of the ASUS anti-botnet blocklist (OUTPUT_DNS/OUTPUT_IP) left out of the filter table so the rest of it can load",
+ 				   first, dropped);
+ 		f_write_string(REAPER_EXTRA_WARNED, "1", 0, 0);
+ 	}
+@@ -5541,10 +5535,10 @@ static void reaper_write_extra_filter6(FILE *fp)
+ 	unlink(REAPER_EXTRA6_TMP);
+ 	if ((dropped > 0 || hoisted > 0) && !f_exists(REAPER_EXTRA6_WARNED)) {
+ 		if (hoisted > 0)
+-			logmessage("firewall", "the ASUS anti-botnet blocklist (IPv6) declares %d chain(s) (%s) after the first rule that jumps to them - the declarations now come first",
++			reaper_log(LOG_INFO, "firewall", "the ASUS anti-botnet blocklist (IPv6) declares %d chain(s) (%s) after the first rule that jumps to them - the declarations now come first",
+ 				   hoisted, hoistnames);
+ 		if (dropped > 0)
+-			logmessage("firewall", "the kernel will not take '%s' - %d IPv6 rule(s) of the ASUS anti-botnet blocklist left out of the filter table so the rest of it can load",
++			reaper_log(LOG_WARNING, "firewall", "the kernel will not take '%s' - %d IPv6 rule(s) of the ASUS anti-botnet blocklist left out of the filter table so the rest of it can load",
+ 				   first, dropped);
+ 		f_write_string(REAPER_EXTRA6_WARNED, "1", 0, 0);
+ 	}
+diff --git a/release/src/router/reaper_fwsim/reaper_fwsim.c b/release/src/router/reaper_fwsim/reaper_fwsim.c
+index ba033896ca2..8da0a8dcc72 100644
+--- a/release/src/router/reaper_fwsim/reaper_fwsim.c
++++ b/release/src/router/reaper_fwsim/reaper_fwsim.c
+@@ -39,6 +39,7 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <arpa/inet.h>
++#include "../shared/reaper_fwdsrc.h"	/* REAPER-FWD-SRC: the source field of a port forward, read as the firewall reads it */
+ 
+ #ifndef FWSIM_HOST
+ #include <dirent.h>
+@@ -47,7 +48,8 @@
+ #include <shared.h>
+ #endif
+ 
+-#define FWSIM_VER	"1.17"
++#define FWSIM_VER	"1.18"
++/* v1.18 (2026-12-16, REAPER-FWD-SRC): a port forward whose source cannot be read is not in the firewall: a note, no rows. */
+ /* v1.16 (image 2, 2026-11-19): the opt-in paths across guest isolation - a guest network reaches its chosen
+  * main-network devices (G5), device discovery (G6), and Firewall > Zone policies may open one-way paths from the main
+  * network into isolated guest networks (F2 judged, plus a reverse-DROP companion). REAPER-FWSIM-GUESTCROSS below. */
+@@ -1980,7 +1982,7 @@ static int vts_forwards_tcp(int port, char *to, size_t tl)
+ 		while (k < 6 && q) { char *e = strchr(q, '>'); f[k++] = q; if (!e) break; *e = 0; q = e + 1; }
+ 		if (k < 5 || !f[1][0] || !f[2][0]) continue;
+ 		if (strcasecmp(f[4], "TCP") && strcasecmp(f[4], "BOTH")) continue;
+-		if (f[5][0] && strcmp(f[5], "0.0.0.0")) continue;
++		{ char fs[32]; if (reaper_fwdsrc(f[5], fs, sizeof(fs)) != RFS_ANY) continue; }
+ 		pl = f[1];
+ 		while ((t = strsep(&pl, ",")) != NULL) {
+ 			char *c = strchr(t, ':'); int a = atoi(t), b = c ? atoi(c + 1) : a;
+@@ -2332,7 +2334,13 @@ static void gen_witnesses(void)
+ 				char port[12]; snprintf(port, sizeof(port), "%.*s", (int)strcspn(f[1], ":,"), f[1]);
+ 				if (!strcasecmp(proto, "TCP")) { plist[0] = "tcp"; np = 1; } else if (!strcasecmp(proto, "UDP")) { plist[0] = "udp"; np = 1; }
+ 				else if (!strcasecmp(proto, "BOTH")) np = 2; else { plist[0] = proto; np = 1; }
+-				int restricted = (f[5][0] && strcmp(f[5], "0.0.0.0")) ? 1 : 0;
++				char fs[32]; int kind = reaper_fwdsrc(f[5], fs, sizeof(fs)), restricted = kind != RFS_ANY;
++				if (kind == RFS_BAD) {
++					snprintf(id, sizeof(id), "B1.%d", n);
++					snprintf(feat, sizeof(feat), "Port forward %s: left out of the firewall", f[0][0] ? f[0] : "(unnamed)");
++					wit_shape(id, feat, 4, "NOTE the source of this forward is not an IPv4 address, a network, an address range or a MAC address, so the firewall leaves the forward out - correct it on the Port Forwarding page", "OK");
++					continue;
++				}
+ 				for (j = 0; j < np; j++) {
+ 					const char *src = restricted ? f[5] : wansrc;
+ 					snprintf(id, sizeof(id), "B1.%d%s", n, np == 2 ? (j ? "u" : "t") : "");
+diff --git a/release/src/router/shared/reaper_fwdsrc.h b/release/src/router/shared/reaper_fwdsrc.h
+new file mode 100644
+index 00000000000..3b362f8d532
+--- /dev/null
++++ b/release/src/router/shared/reaper_fwdsrc.h
+@@ -0,0 +1,124 @@
++/* SPDX-License-Identifier: GPL-2.0-only
++ * Copyright (C) 2026 the Reaper project maintainer
++ * Part of the Reaper hardened Asuswrt-Merlin build. See LICENSE / LICENSE.reaper.
++ *
++ * reaper_fwdsrc.h - the source field of a port forward (REAPER-FWD-SRC, 2026-12-16).
++ *
++ * Stock built a forward WITHOUT a source when it could not read the text in this field: open to everyone, no log line.
++ * Now such a forward is left out. One reader for the three places that have to agree: the firewall build (rc/firewall.c),
++ * the Security Posture card (httpd/web.c) and Rule Status (reaper_fwsim). What comes out is always in a form iptables
++ * takes: one bad line makes iptables-restore refuse the whole nat table.
++ *
++ * "undefined" is no source: the Open NAT page (www/GameProfile.asp) and the network page (sdn.js) write that word when
++ * they save a record of five fields, which has none. */
++#ifndef REAPER_FWDSRC_H
++#define REAPER_FWDSRC_H
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <arpa/inet.h>
++
++#define RFS_BAD		-1	/* cannot be read: no rule */
++#define RFS_ANY		0	/* anyone: empty, ALL, 0.0.0.0, a /0, the whole range */
++#define RFS_ADDR	1	/* a.b.c.d or a.b.c.d/n */
++#define RFS_RANGE	2	/* a.b.c.d-e.f.g.h */
++#define RFS_MAC		3
++
++/* four numbers with dots; inet_aton() alone also takes three and puts the last one at the end of the address */
++static inline int rfs_quad(const char *s, struct in_addr *a)
++{
++	const char *p;
++	int dots = 0;
++
++	for (p = s; *p; p++) {
++		if (*p == '.')
++			dots++;
++		else if (*p < '0' || *p > '9')
++			return 0;
++	}
++	return dots == 3 && inet_aton(s, a) != 0;
++}
++
++/* returns RFS_*; out (32 bytes or more) gets the text for -s, --src-range or --mac-source, empty for BAD and ANY */
++static inline int reaper_fwdsrc(const char *text, char *out, size_t size)
++{
++	char s[64], t[16], u[16], *q;
++	struct in_addr a, b;
++	unsigned int m;
++	size_t n = 0, k;
++	int i;
++
++	if (size)
++		*out = '\0';
++	for (; text && *text; text++) {
++		if (*text == ' ' || *text == '\t')
++			continue;
++		if (n + 1 >= sizeof(s))
++			return RFS_BAD;
++		s[n++] = *text;
++	}
++	s[n] = '\0';
++	if (!*s || !strcmp(s, "ALL") || !strcmp(s, "undefined"))
++		return RFS_ANY;
++
++	if (strchr(s, ':')) {
++		for (i = 0, q = s; i < 6; i++) {
++			k = strspn(q, "0123456789abcdefABCDEF");
++			if (k < 1 || k > 2 || q[k] != (i < 5 ? ':' : '\0'))
++				return RFS_BAD;
++			q += k + 1;
++		}
++		snprintf(out, size, "%s", s);
++		return RFS_MAC;
++	}
++
++	if ((q = strchr(s, '-')) != NULL) {	/* a.b.c.d-e.f.g.h, or a.b.c.d-e for the last number */
++		*q++ = '\0';
++		if (!rfs_quad(s, &a))
++			return RFS_BAD;
++		if (!strchr(q, '.')) {
++			k = strlen(q);
++			if (k < 1 || k > 3 || strspn(q, "0123456789") != k || atoi(q) > 255)
++				return RFS_BAD;
++			b.s_addr = (a.s_addr & htonl(0xffffff00)) | htonl((unsigned int)atoi(q));
++		} else if (!rfs_quad(q, &b))
++			return RFS_BAD;
++		if (ntohl(a.s_addr) > ntohl(b.s_addr) || !b.s_addr)
++			return RFS_BAD;
++		if (!a.s_addr && b.s_addr == 0xffffffff)
++			return RFS_ANY;
++		inet_ntop(AF_INET, &a, t, sizeof(t));
++		inet_ntop(AF_INET, &b, u, sizeof(u));
++		snprintf(out, size, "%s-%s", t, u);
++		return RFS_RANGE;
++	}
++
++	i = -1;
++	if ((q = strchr(s, '/')) != NULL) {
++		*q++ = '\0';
++		if (rfs_quad(q, &b)) {	/* 255.255.255.0: ones, then zeros */
++			m = ntohl(b.s_addr);
++			if (~m & (~m + 1))
++				return RFS_BAD;
++			for (i = 0; m; m <<= 1)
++				i++;
++		} else {
++			k = strlen(q);
++			if (k < 1 || k > 2 || strspn(q, "0123456789") != k || (i = atoi(q)) > 32)
++				return RFS_BAD;
++		}
++	}
++	if (!rfs_quad(s, &a))
++		return RFS_BAD;
++	if (!i || (i < 0 && !a.s_addr))
++		return RFS_ANY;
++	inet_ntop(AF_INET, &a, t, sizeof(t));
++	if (i < 0)
++		snprintf(out, size, "%s", t);
++	else
++		snprintf(out, size, "%s/%d", t, i);
++	return RFS_ADDR;
++}
++
++#endif /* REAPER_FWDSRC_H */
+diff --git a/release/src/router/www/Main_ReaperDash.asp b/release/src/router/www/Main_ReaperDash.asp
+index f92f84f0d97..70a6abf73ff 100644
+--- a/release/src/router/www/Main_ReaperDash.asp
++++ b/release/src/router/www/Main_ReaperDash.asp
+@@ -724,6 +724,12 @@ main{min-width:0}
+               <div><div class="name"><#RDSH_13#></div><div class="sub2 rtip" id="s_ssh_sub">&mdash;</div></div></div><span class="tag ok" id="s_ssh_tag">&mdash;</span></div>
+             <div class="srow" data-go="Reaper_Internet.asp"><div class="l"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3v18M4 8l8-5 8 5"/></svg></div>
+               <div><div class="name">UPnP</div><div class="sub2 rtip" id="s_upnp_sub">&mdash;</div></div></div><span class="tag ok" id="s_upnp_tag">&mdash;</span></div>
++            <!-- REAPER-POSTURE-FWD (2026-12-16): the port forwards any address can use; painted by paintFwd() -->
++            <div class="srow" id="srow_fwd" data-go="Reaper_NAT.asp?tab=pf"><div class="l"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 12h12M11 8l4 4-4 4"/><path d="M19 4v16"/></svg></div>
++              <div><div class="name"><#RFW_276#></div><div class="sub2 rtip" id="s_fwd_sub">&mdash;</div></div></div><span class="tag ok" id="s_fwd_tag">&mdash;</span></div>
++            <!-- REAPER-POSTURE-VPNS (2026-12-16, owner): the router's own VPN servers - the other way in from outside; painted by paintVpns() -->
++            <div class="srow" id="srow_vpns" data-go="Reaper_VPNServer.asp"><div class="l"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><path d="M7 7.5h.01M12 11v5M6 20h12"/><circle cx="12" cy="18" r="2"/></svg></div>
++              <div><div class="name"><#RDSH_138#></div><div class="sub2 rtip" id="s_vpns_sub">&mdash;</div></div></div><span class="tag ok" id="s_vpns_tag">&mdash;</span></div>
+             <div class="srow" data-go="Reaper_WPS.asp"><div class="l"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></div>
+               <div><div class="name">WPS</div><div class="sub2 rtip" id="s_wps_sub">&mdash;</div></div></div><span class="tag ok" id="s_wps_tag">&mdash;</span></div>
+             <div class="srow" data-go="Reaper_QoS.asp"><div class="l"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V7M14 18v-8M19 18v-12"/></svg></div>
+@@ -903,6 +909,13 @@ var SSI = {
+   http_en:  <% nvram_get_js("http_enable"); %>,
+   wan_admin:<% nvram_get_js("misc_http_x"); %>,
+   cloud:    <% nvram_get_js("enable_cloudsync"); %>,
++  /* REAPER-POSTURE-VPNS: the switches the servers start from (wgsN_enable is the unit's own; wgs_enable is the page's copy) */
++  vs_wg1:   <% nvram_get_js("wgs1_enable"); %>,
++  vs_wg2:   <% nvram_get_js("wgs2_enable"); %>,
++  vs_ovpn:  <% nvram_get_js("vpn_serverx_start"); %>,
++  vs_ipsec: <% nvram_get_js("ipsec_server_enable"); %>,
++  vs_ig:    <% nvram_get_js("ipsec_ig_enable"); %>,
++  vs_pptp:  <% nvram_get_js("pptpd_enable"); %>,
+   jffs:     <% nvram_get_js("jffs2_on"); %>,
+   jffs_sc:  <% nvram_get_js("jffs2_scripts"); %>,
+   mlo:      <% nvram_get_js("mld_enable"); %>,
+@@ -1293,6 +1306,8 @@ function paintPosture(){
+       /* 2026-10-19: the security review row (its own painter - the state comes
+          from the cached report, not from nvram alone) */
+       paintReview();
++      paintFwd();
++      paintVpns();
+       /* .sub2 truncates now (standing rule 26): give a clipped row its full text as a
+          native tooltip. reaperTips is declared later in this same script block, so it
+          is hoisted and defined on the first paint too. */
+@@ -1306,6 +1321,47 @@ function paintPosture(){
+    keys); RVJ is the last report the amber bar's poll fetched, so the row and
+    the bar can never disagree. The sub-label separator is ASCII on purpose. */
+ var RVJ=null;
++/* REAPER-POSTURE-FWD (2026-12-16, field suggestion): forwards with no source restriction. FWDJ is httpd's count
++   (reaper_open_forwards), read with the other posture keys; until it is there the row keeps its dash. Amber, never red:
++   a public server is a choice - the row is there so that a forgotten one is seen. */
++var FWDJ=null;
++function fwdState(j){
++  var p=[], n=j.open||0, l=j.left||0, o=[], b=[];	/* b: left out of the firewall, their source cannot be read (REAPER-FWD-SRC) */
++  (j.list||[]).forEach(function(f){ (f.s===2?b:o).push((f.t?f.t+' ':'')+'('+f.p+')'); });
++  if(n>o.length) o.push('+'+(n-o.length));
++  if(l>b.length) b.push('+'+(l-b.length));
++  if(j.dmz) p.push(`<#RDSH_134#>`);
++  if(n) p.push(`<#RDSH_133#>`.replace('%1',n).replace('%2',j.total).replace('%3',function(){return o.join(', ');}));
++  else if(j.total) p.push(`<#RDSH_132#>`.replace('%1',j.total));
++  else if(!j.dmz&&!l) p.push(`<#RDSH_131#>`);
++  if(l) p.push(`<#RDSH_135#>`.replace('%1',function(){return b.join(', ');}));
++  return {sub:p.join(' \u00b7 '), tag:(n||j.dmz)?`<#CTL_open#>`:(j.total?`<#RDSH_136#>`:`<#RDSH_137#>`), cls:(n||j.dmz||l)?'warn':'ok',
++          go:j.dmz?'Reaper_NAT.asp?tab=dmz':(n&&!(j.list||[]).some(function(f){return f.w!=='fw';})?'Reaper_Firewall.asp?t=nat':'Reaper_NAT.asp?tab=pf')};
++}
++function paintFwd(){
++  var t=$id('s_fwd_tag'), s=$id('s_fwd_sub'), r=$id('srow_fwd'), v;
++  if(!t||!s||!FWDJ) return;
++  v=fwdState(FWDJ); t.textContent=v.tag; t.className='tag '+v.cls; s.textContent=v.sub; if(r) r.setAttribute('data-go',v.go);
++}
++/* REAPER-POSTURE-VPNS (2026-12-16, owner): which of the router's own VPN servers are switched on. Green: each asks for a
++   key or a certificate. PPTP alone is amber - MS-CHAPv2 can be broken by anyone who records a login. VPN clients the
++   router dials out with are no way in and not counted. */
++function vpnsState(s){
++  function on(v){ return String(v)==='1'; }
++  var n=[], o=' '+String(s.vs_ovpn||'').replace(/,/g,' ')+' ', p=on(s.vs_pptp), tab='';
++  if(on(s.vs_wg1)||on(s.vs_wg2)){ n.push('WireGuard'); tab='wg'; }
++  ['1','2'].forEach(function(u){ if(o.indexOf(' '+u+' ')>=0){ n.push('OpenVPN '+u); tab=tab||'ovpn'; } });
++  if(on(s.vs_ipsec)){ n.push('IPsec'); tab=tab||'ipsec'; }
++  if(on(s.vs_ig)){ n.push('Instant Guard'); tab=tab||'ipsec'; }
++  if(p){ n.push('PPTP'); tab='pptp'; }
++  return {sub:n.length?n.join(', ')+(p?' \u00b7 '+`<#RDSH_141#>`:''):`<#RDSH_139#>`, tag:p?`<#RDSH_142#>`:(n.length?`<#Reaper_c_on#>`:`<#RDSH_140#>`),
++          cls:p?'warn':'ok', go:'Reaper_VPNServer.asp'+(tab?'?tab='+tab:'')};
++}
++function paintVpns(){
++  var t=$id('s_vpns_tag'), s=$id('s_vpns_sub'), r=$id('srow_vpns'), v;
++  if(!t||!s) return;
++  v=vpnsState(SSI); t.textContent=v.tag; t.className='tag '+v.cls; s.textContent=v.sub; if(r) r.setAttribute('data-go',v.go);
++}
+ function paintReview(){
+   try{
+     var t=$id('s_rv_tag'), s=$id('s_rv_sub'); if(!t||!s) return;
+@@ -2087,7 +2143,8 @@ pollWit(); setInterval(function(){ if(!document.hidden) pollWit(); }, 60000); do
+ function refreshPosture(){
+   var keys=['fw_enable_x','ipv6_fw_enable','wan0_upnp_enable','wps_enable','qos_enable','qos_type',
+             'sshd_enable','fw_dos_x','http_enable','misc_http_x','enable_cloudsync','jffs2_on',
+-            'jffs2_scripts','mld_enable','dns_norebind','dnssec_enable','gk_enable','rwarden_enable','rwatch_review'];
++            'jffs2_scripts','mld_enable','dns_norebind','dnssec_enable','gk_enable','rwarden_enable','rwatch_review',
++            'wgs1_enable','wgs2_enable','vpn_serverx_start','ipsec_server_enable','ipsec_ig_enable','pptpd_enable'];
+   var i, hook=[];
+   for(i=0;i<keys.length;i++) hook.push('nvram_get('+keys[i]+')');
+   for(i=0;i<WL.length;i++){ hook.push('nvram_get(wl'+WL[i].idx+'_radio)'); hook.push('nvram_get(wl'+WL[i].idx+'_auth_mode_x)'); }
+@@ -2103,6 +2160,7 @@ function refreshPosture(){
+       hook.push('nvram_char_to_ascii(WLANConfig11b,'+v+'_ssid)');
+     });
+   }
++  hook.push('reaper_open_forwards()');	/* REAPER-POSTURE-FWD */
+   var x=new XMLHttpRequest(), fired=false;
+   function fin(ok){
+     if(fired) return; fired=true;
+@@ -2116,8 +2174,10 @@ function refreshPosture(){
+              qos_en:'qos_enable',qos_type:'qos_type',ssh:'sshd_enable',dos:'fw_dos_x',
+              http_en:'http_enable',wan_admin:'misc_http_x',cloud:'enable_cloudsync',
+              jffs:'jffs2_on',jffs_sc:'jffs2_scripts',mlo:'mld_enable',norebind:'dns_norebind',
+-             dnssec:'dnssec_enable',gk:'gk_enable',warden:'rwarden_enable',review:'rwatch_review'};
++             dnssec:'dnssec_enable',gk:'gk_enable',warden:'rwarden_enable',review:'rwatch_review',
++             vs_wg1:'wgs1_enable',vs_wg2:'wgs2_enable',vs_ovpn:'vpn_serverx_start',vs_ipsec:'ipsec_server_enable',vs_ig:'ipsec_ig_enable',vs_pptp:'pptpd_enable'};
+     for(var k in map){ if(j[map[k]]!=null) SSI[k]=String(j[map[k]]); }
++    if(j.reaper_open_forwards) FWDJ=j.reaper_open_forwards;
+     for(var w=0; w<WL.length; w++){
+       var r=j['wl'+WL[w].idx+'_radio'], a=j['wl'+WL[w].idx+'_auth_mode_x'];
+       if(r!=null) WL[w].radio=String(r);
+-- 
+2.25.1
+

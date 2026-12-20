@@ -301,6 +301,8 @@ static int locks, unlocks, logs;
 static int isValidMacAddress(const char *m) { return m && strlen(m) == 17 && m[2] == ':'; }
 static int file_lock(const char *n) { locks += !strcmp(n, "nmpvc"); return 7; }
 static void file_unlock(int l) { unlocks += (l == 7); }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *t, const char *f, ...) { (void)t; (void)f; logs++; }
 """ + svf[a:b].replace('"/jffs/nmp_vc_json.js"', '"%s"' % fpath) + r"""
 static void fill(long n) { FILE *f = fopen(REAPER_NMPVC_FILE, "w"); long i; for (i = 0; i < n; i++) fputc('x', f); fclose(f); }

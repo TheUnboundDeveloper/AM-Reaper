@@ -700,7 +700,7 @@ int main(int c, char **v)
           all('{ "%s", "%s", ' % kv in dfl for kv in (("rnotify_enable", "0"), ("rnotify_ev", ""), ("rnotify_detail", "0"), ("rnotify_ch", ""))))
     check("rwatch: events are queued through the guarded switch read, in the background; the tick never waits for an alert",
           '"_ntf() { [ -x $RV_NTF ] && [ \\"$(_nv rnotify_enable)\\" = 1 ] || return 0; ( $RV_NTF emit \\"$1\\" \\"$2\\" >/dev/null 2>&1 & ); return 0; }\\n"' in rw)
-    for ev, n in (("login-fail", 1), ("review-seal", 2), ("review-change", 1), ("watch-critical", 1), ("watch-fail", 3), ("watch-ok", 1)):   # watch-fail: +2 on 2026-12-11, a Reaper daemon that died and was started again (or keeps dying)
+    for ev, n in (("login-fail", 1), ("review-seal", 2), ("review-change", 1), ("watch-critical", 2), ("watch-fail", 3), ("watch-ok", 1)):   # watch-fail: +2 on 2026-12-11, a Reaper daemon that died and was started again (or keeps dying)
         check("rwatch: queues %s" % ev, rw.count("_ntf %s " % ev) == n, rw.count("_ntf %s " % ev))
     check("rwatch: a critical finding is one alert per change of the finding, not one per tick",
           '[ \\"$CRIT\\" = \\"$(cat /tmp/reaper/ntf.crit 2>/dev/null)\\" ] || { echo \\"$CRIT\\" > /tmp/reaper/ntf.crit; _ntf watch-critical \\"$CRIT\\"; }; else rm -f /tmp/reaper/ntf.crit; fi' in rw)
@@ -766,7 +766,8 @@ int main(int c, char **v)
           and "x.open('POST','/reaper_alerts.cgi?http_id='+encodeURIComponent(REAPER_HTTPID)" in al and "innerHTML" not in al and "document.write" not in al)
     check("page: a secret box is a password box that the browser does not fill; an empty one keeps the saved value (key=*), Clear drops it",
           "inp.type=f.sec?'password':'text'" in al and "inp.setAttribute('autocomplete',f.sec?'new-password':'off');" in al
-          and "else if(f.sec&&alSaved[key]&&!alClr[key]){parts.push(f.k+'=*');real=true;}" in al and "alClr[key]=1;inp.value='';" in al)
+          and "else if(f.sec&&alSaved[key]&&!alClr[key]){parts.push(f.k+'=*');real=true;}" in al and "alClr[key]=1;alVal(inp,'');" in al
+          and "alGuard(inp);" in al)   # 2026-12-17 REAPER-ALERT-AUTOFILL: the attribute alone did not keep a password manager out (test_alerts_autofill_20261217.py)
     check("page: Test and Find chat ID refuse to run over unsaved changes; a new topic comes from the browser's random source only",
           al.count("if(alDirty){alRes(") == 2 and "if(!(window.crypto&&window.crypto.getRandomValues))return;" in al and "Math.random" not in al)
     pg_fields, cur_ch = [], None
@@ -787,7 +788,7 @@ int main(int c, char **v)
     used = sorted(set(int(n) for n in re.findall(r"<#RALR_(\d+)#>", fw)))
     check("page: the RALR strings it uses are one unbroken run from 0", used == list(range(len(used))) and len(used) >= 80, used)
     NODE = shutil.which("node") or shutil.which("nodejs")
-    PH = set("RALR_%d" % n for n in (4, 6, 43, 46, 70, 72, 82, 86, 87, 88))    # the strings with a %1 (86-88: 2026-12-11)
+    PH = set("RALR_%d" % n for n in (4, 6, 43, 46, 70, 72, 82, 86, 87, 88, 95))    # the strings with a %1 (86-88: 2026-12-11; 95: 2026-12-16)
     if NODE and 0 < js0 < js1:
         stub = r'''
 var els={};
@@ -807,7 +808,7 @@ var root=mk('div');
 ['al_chs','al_evs','al_state','al_warn','al_msg','al_save'].forEach(function(i){var e=mk('div');e.id=i;root.appendChild(e);});
 ['al_en','al_detail'].forEach(function(i){var w=mk('span'),t=mk('span');t.id=i;t.className='tg';w.appendChild(t);root.appendChild(w);});
 var document={createElement:mk},window={crypto:{getRandomValues:function(a){for(var i=0;i<a.length;i++)a[i]=(i*37+11)&255;}}};
-var REAPER_HTTPID='tok',rvTimer=null,posts=[],gets=[];
+var REAPER_HTTPID='tok',rvTimer=null,posts=[],gets=[],AL_SRC={warden:'1',self:'1',dir:'both',dread:'1'};
 function rvLoad(){}
 function tgSet(el,on){el.classList.toggle('on',!!on);}
 function showSaved(el,ok,msg){el.textContent=(ok?'OK ':'ERR ')+msg;}
@@ -830,10 +831,13 @@ out.filled={en:alOn('al_en'),ntfyOn:alOn('al_on_ntfy'),min:$('al_min_ntfy').valu
   topicPh:$('al_ntfy_topic').placeholder,sec:$('al_mail_sec').value,evOn:[alOn('al_ev_review-change'),alOn('al_ev_login-lock'),alOn('al_ev_boot')],
   state:$('al_state').textContent,mailSt:$('al_st_mail').textContent,mailCls:$('al_st_mail').className,dirty:alDirty,clrShown:!$('al_ntfy_topic_clr').classList.contains('hidden')};
 out.c1=alCollect();
-$('al_mail_user').value='  me@x.example ';$('al_mail_pass').value=' p w"\\ ';$('al_tg_token_clr').onclick.call($('al_tg_token_clr'));
-$('al_hook_url').value='https://h.example/a?b=1&c=2';$('al_ev_boot').parentNode.fire('click');$('al_on_hook').parentNode.fire('click');
+/* typing: the value and the page's record of what was typed (alTyped keeps it in _v; since 2026-12-18 REAPER-ALERT-EDITGATE
+   a value without that record is a fill and is put back before a save) */
+function ty(id,v){var e=$(id);e.value=v;e._v=v;}
+ty('al_mail_user','  me@x.example ');ty('al_mail_pass',' p w"\\ ');$('al_tg_token_clr').onclick.call($('al_tg_token_clr'));
+ty('al_hook_url','https://h.example/a?b=1&c=2');$('al_ev_boot').parentNode.fire('click');$('al_on_hook').parentNode.fire('click');
 out.c2=alCollect();
-$('al_mail_user').value='caf\u00e9';out.c3bad=alCollect().bad;$('al_mail_user').value='me';
+ty('al_mail_user','caf\u00e9');out.c3bad=alCollect().bad;ty('al_mail_user','me');
 alGen();out.gen={v:$('al_ntfy_topic').value,type:$('al_ntfy_topic').type,sub:$('al_sub').textContent,dirty:alDirty};
 alTest('ntfy',mk('button'));out.testDirty=$('al_res_ntfy').textContent;
 REPLY={ok:1,changed:1};alSave();out.saved={msg:$('al_msg').textContent,post:posts[posts.length-1],dirty:alDirty};

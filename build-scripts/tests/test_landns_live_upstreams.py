@@ -128,7 +128,7 @@ check("the log line says when the silent upstreams are on the router itself, and
       "landns_all_local(ld->silent) ?" in tick and "on the router itself" in tick
       and '(f_exists(LDNS_CUSTOM) && !nvram_match("jffs2_scripts", "0")) ?' in tick
       and '#define LDNS_CUSTOM\t"/jffs/configs/dnsmasq.conf"' in rd)
-check("still four FAILING lines and one line per change of state", tick.count('logmessage(HC_TAG, "LAN name resolution FAILING') == 4)
+check("still four FAILING lines and one line per change of state", tick.count('reaper_log(LOG_ERR, HC_TAG, "LAN name resolution FAILING') == 4)
 check("status only: nothing is moved or reloaded by the new code", "update_resolvconf" not in fn and "hc_reload" not in fn and "nvram_set" not in fn)
 
 done()

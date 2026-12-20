@@ -102,13 +102,13 @@ check("Warden: start keeps the chains only when apply.sh runs at once (routing, 
 check("Warden: a deferred / failed apply tears the kept chains down (the state stop-then-apply left)",
       'int wbad = !reaper_script_ok(RW_APPLY) || system("sh " RW_APPLY) != 0;' in sr
       and "\t\tif (wbad && arm_now)\n\t\t\trw_teardown_rules();\n" in sr
-      and "\t\tif (wbad)\n\t\t\tlogmessage(\"rwarden\", \"LAN not ready at boot" in sr)
+      and "\t\tif (wbad)\n\t\t\treaper_log(LOG_INFO, \"rwarden\", \"LAN not ready at boot" in sr)
 # 2026-12-13 (surface review, REAPER-RW-LOCK): that run, and the teardown after a failed one, hold the firewall lock -
 # the one run of Warden's script that had none, while the WAN-up firewall build could be writing the same tables
 check("Warden: the apply at start and its teardown run under the firewall lock, released before the log line",
       sr.count('file_lock("firewall")') == 1
       and sr.index('int wlock = file_lock("firewall");') < sr.index("int wbad = ") < sr.index("rw_teardown_rules();", sr.index("int wbad = "))
-          < sr.index("file_unlock(wlock);") < sr.index('logmessage("rwarden", "LAN not ready at boot'))
+          < sr.index("file_unlock(wlock);") < sr.index('reaper_log(LOG_INFO, "rwarden", "LAN not ready at boot'))
 
 gm = sl(gk, "#define GK_SH_WRAPPERS", "static void gk_gen_apply(void)")
 check("Gatekeeper: batch shim collects -N/-A per stack AND table, passes every other verb through",
@@ -746,6 +746,8 @@ static void h_log(const char *file, const char *fmt, ...)
 	fputc('\n', f);
 	fclose(f);
 }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 #define logmessage(tag, fmt, ...) h_log(H_ROOT "/syslog", "%s: " fmt, tag, ##__VA_ARGS__)
 
 static int h_run(char *const argv[])
@@ -875,6 +877,7 @@ static void rw_seed_allow(void) { }
 static void rw_dns_sync(void) { }
 static void rw_gen_stats(void) { }
 static void rw_gen_fold(void) { }
+static void rw_gen_blocks(void) { }
 static void rw_gen_update(int w) { (void)w; }
 static void rw_gen_dns(void) { }
 static void rw_dns_exempt_sync(void) { }	/* v3.8.4 (REAPER-DREAD-EXEMPT): test_dreadwatch_exempt.py runs the real one */

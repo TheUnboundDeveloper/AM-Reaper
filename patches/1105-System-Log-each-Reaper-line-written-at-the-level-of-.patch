@@ -1,0 +1,2418 @@
+From f382e79d667492a75f97cee235165b76954e6ae2 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 19 Dec 2026 18:41:16 -0500
+Subject: [PATCH] System Log: each Reaper line written at the level of what it
+ says
+
+Error when something switched on is not working and the router did not put
+it right, warning when it is degraded, retried, left out or put right by the
+router itself, info for routine counts and progress. A change that took
+effect follows the router's own message level, as the firmware's lines do.
+reaper_log.h gives rc one helper for it; the shell scripts call logger -p.
+
+rc.h also declares the DNS local-names helper a later commit uses.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/rc/encdns.c                |   6 +-
+ release/src/router/rc/gatekeeper.c            |  30 ++--
+ release/src/router/rc/init.c                  |   2 +-
+ release/src/router/rc/qos.c                   |  38 ++---
+ release/src/router/rc/rc.h                    |   6 +
+ release/src/router/rc/rc_ipsec.c              |  24 +--
+ release/src/router/rc/rdnshc.c                |  36 ++---
+ release/src/router/rc/reaper_bwfloor.c        |  16 +-
+ release/src/router/rc/reaper_fw.c             | 150 +++++++++---------
+ release/src/router/rc/reaper_fwlog.c          |   6 +-
+ release/src/router/rc/reaper_hook.c           |   6 +-
+ release/src/router/rc/reaper_ledns.c          |   6 +-
+ release/src/router/rc/reaper_meshchan.c       |  10 +-
+ release/src/router/rc/reaper_mloboot.c        |   2 +-
+ release/src/router/rc/reaper_mountflags.c     |   4 +-
+ release/src/router/rc/reaper_pbr.c            |  80 +++++-----
+ release/src/router/rc/reaper_punct.c          |   4 +-
+ release/src/router/rc/reaper_usbmon.c         |  16 +-
+ release/src/router/rc/reaper_usbrel.c         |   8 +-
+ release/src/router/rc/reaper_wanpin.c         |   2 +-
+ release/src/router/rc/rexport.c               |  10 +-
+ release/src/router/rc/rv6names.c              |   2 +-
+ release/src/router/rc/ssh.c                   |   2 +-
+ release/src/router/rc/usb.c                   |   6 +-
+ release/src/router/rc/wan.c                   |  10 +-
+ release/src/router/rc/watchdog.c              |   6 +-
+ release/src/router/rednsd/encdns.sh           |   8 +-
+ .../rom/webs_scripts/reaper_webs_update.sh    |   8 +-
+ .../rom/webs_scripts/reaper_webs_upgrade.sh   |  10 +-
+ release/src/router/shared/reaper_log.h        |  47 ++++++
+ release/src/router/wallguard/wallguard.sh     |  36 +++--
+ 31 files changed, 331 insertions(+), 266 deletions(-)
+ create mode 100644 release/src/router/shared/reaper_log.h
+
+diff --git a/release/src/router/rc/encdns.c b/release/src/router/rc/encdns.c
+index ab4acd915dd..476be93fa93 100644
+--- a/release/src/router/rc/encdns.c
++++ b/release/src/router/rc/encdns.c
+@@ -727,7 +727,7 @@ static void red_start(void)
+ 		return;
+ 	}
+ 	if (red_doh_on() && red_doh_busy()) {
+-		logmessage("rednsd", "DNS-over-HTTPS for devices is not started: TCP %d on the router is in use (%s)%s",
++		reaper_log(LOG_ERR, "rednsd", "DNS-over-HTTPS for devices is not started: TCP %d on the router is in use (%s)%s",
+ 			   RED_DOH_PORT, red_doh_busy(), red_dot_on() ? "; DNS-over-TLS is not affected" : "");
+ 		if (!red_dot_on()) {	/* nothing left to listen on */
+ 			unlink(RED_CONF);
+@@ -737,7 +737,7 @@ static void red_start(void)
+ 		}
+ 	}
+ 	if (!f_exists(RED_CERT) || !f_exists(RED_KEY)) {
+-		logmessage("rednsd", "Encrypted DNS for devices waits for the router's certificate");
++		reaper_log(LOG_WARNING, "rednsd", "Encrypted DNS for devices waits for the router's certificate");
+ 		unlink(RED_CONF);	/* rwatch respawns rednsd only while rc has a config out */
+ 		red_status_note("no_cert");
+ 		return;
+@@ -749,7 +749,7 @@ static void red_start(void)
+ 	/* root's directory (the config); rednsd, after dropping to nobody, writes its status in run/ */
+ 	if (reaper_secure_dir(RED_DIR, 0755) != 0 || !(pw = getpwnam("nobody")) ||
+ 	    reaper_secure_dir_for(RED_RUN, 0700, pw->pw_uid, pw->pw_gid) != 0) {
+-		logmessage("rednsd", "Encrypted DNS for devices cannot set up " RED_DIR " - not started");
++		reaper_log(LOG_ERR, "rednsd", "Encrypted DNS for devices cannot set up " RED_DIR " - not started");
+ 		return;
+ 	}
+ 	unlink(RED_NOTE);
+diff --git a/release/src/router/rc/gatekeeper.c b/release/src/router/rc/gatekeeper.c
+index 93130db69a5..3a262675f71 100644
+--- a/release/src/router/rc/gatekeeper.c
++++ b/release/src/router/rc/gatekeeper.c
+@@ -378,7 +378,7 @@ static void gk_emit_relist(FILE *f)
+ 		 * STA MACs fall through to the quarantine tail - which is exactly the AiMesh
+ 		 * incident this function exists to prevent. Owner decision (2026-08-26):
+ 		 * keep the cap, log the truncation. */
+-		logmessage("gatekeeper", "cfg_relist exemption table full at %d - %d AiMesh MAC(s) NOT exempted (a large tri-band mesh can exceed this)", REAPER_AIMESH_MAX, dropped);
++		reaper_log(LOG_WARNING, "gatekeeper", "cfg_relist exemption table full at %d - %d AiMesh MAC(s) NOT exempted (a large tri-band mesh can exceed this)", REAPER_AIMESH_MAX, dropped);
+ 	/* REAPER-NODE-MAINLAN (review 2026-12-10 C-2): the exemption holds on the MAIN bridge ($LANIF) only. A node
+ 	 * manages itself over the main network; the same MAC on a guest, IoT or other network's bridge is a device
+ 	 * like any other there (the argument REAPER-GUEST-NONODE made for the guest chains). These chains are hooked
+@@ -394,7 +394,7 @@ static void gk_emit_relist(FILE *f)
+ 			seen[i], seen[i], seen[i], seen[i]);
+ 	fprintf(f, "echo %d > " GK_DIR "/relist.n\n", nseen);
+ 	if (nseen)
+-		fprintf(f, "logger -t gatekeeper 'AiMesh registry: %d infrastructure MAC(s) exempt'\n", nseen);
++		fprintf(f, "logger -p user.info -t gatekeeper 'AiMesh registry: %d infrastructure MAC(s) exempt'\n", nseen);
+ }
+ #endif /* RTCONFIG_CFGSYNC */
+ 
+@@ -435,7 +435,7 @@ static void gk_emit_relist(FILE *f)
+    * again, after every replacement of the nat table. Refused: no file, the next apply writes a new one. */ \
+   "  if _e=$(/usr/sbin/$_b-restore --noflush < \"$GKB.$_s.$_t\" 2>&1); then [ \"$_t\" != nat ] || mv -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst; return 0; fi\n" \
+   "  [ \"$_t\" != nat ] || rm -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst\n" \
+-  "  logger -t gatekeeper \"batched $_b $_t rebuild refused ($_e) - replaying rule by rule\"\n" \
++  "  logger -p user.warning -t gatekeeper \"batched $_b $_t rebuild refused ($_e) - replaying rule by rule\"\n" \
+   "  while read -r _c; do _n=${_c#:}; _n=${_n%% *}; /usr/sbin/$_b $_o -N \"$_n\" 2>/dev/null; /usr/sbin/$_b $_o -F \"$_n\" 2>/dev/null; done < \"$GKB.$_s.$_t.h\"\n" \
+   "  [ -f \"$GKB.$_s.$_t.r\" ] && while read -r _r; do eval \"_rt_add /usr/sbin/$_b $_o $_r\"; done < \"$GKB.$_s.$_t.r\"\n" \
+   "  return 0\n" \
+@@ -530,7 +530,7 @@ static void gk_gen_apply(void)
+ 
+ 	gk_gen_sink(gkifs);	/* 2026-10-20 (F-6): the sinkhole conf follows the same network set */
+ 	f_write_string(GK_DIR "/exempt", gkex, 0, 0600);	/* reaper 2026-11-10: for gkd (empty = none) */
+-	if (gkex[0]) logmessage("gatekeeper", "Guest Portal network(s)%s: exempt, the portal sign-in is their gate", gkex);
++	if (gkex[0]) reaper_log(LOG_INFO, "gatekeeper", "Guest Portal network(s)%s: exempt, the portal sign-in is their gate", gkex);
+ 
+ 	f = fopen(GK_APPLY ".tmp", "w");
+ 	if (!f) return;
+@@ -556,7 +556,7 @@ static void gk_gen_apply(void)
+ 	   * (-C/-D/-nL/-F/-X, which fail by design in the idempotent flow) passes
+ 	   * straight through. The count is left in a file for the watchdog. */
+ 	  "GK_FAIL=0\n"
+-	  "_rt_add() { \"$@\" 2>/dev/null && return 0; usleep 50000 2>/dev/null; \"$@\" 2>/dev/null && return 0; GK_FAIL=$((GK_FAIL+1)); logger -t gatekeeper \"rule add failed twice: $*\"; return 1; }\n"
++	  "_rt_add() { \"$@\" 2>/dev/null && return 0; usleep 50000 2>/dev/null; \"$@\" 2>/dev/null && return 0; GK_FAIL=$((GK_FAIL+1)); logger -p user.err -t gatekeeper \"rule add failed twice: $*\"; return 1; }\n"
+ 	  GK_SH_WRAPPERS
+ 	  "ebtables()  { case \" $* \" in *\" -A \"*|*\" -I \"*) _rt_add /usr/sbin/ebtables \"$@\";;  *) /usr/sbin/ebtables \"$@\";; esac; }\n"
+ 		   "LANIF=\"$(_nv lan_ifname)\"\n"
+@@ -573,14 +573,14 @@ static void gk_gen_apply(void)
+ 		   "[ \"$GKHTTPEN\" = \"0\" ] && GKADMIN=\"$(_nv http_lanport)\"\n"
+ 		   "case \"$GKADMIN\" in ''|0|*[!0-9]*) if [ \"$GKHTTPEN\" = \"0\" ]; then GKADMIN=80; else GKADMIN=443; fi;; esac\n"
+ 		   "if [ -z \"$LANIF\" ]; then\n"
+-		   "  logger -t gatekeeper 'lan_ifname not ready - enforcement deferred' 2>/dev/null\n"
++		   "  logger -p user.info -t gatekeeper 'lan_ifname not ready - enforcement deferred' 2>/dev/null\n"
+ 		   "  exit 1\n"
+ 		   "fi\n"
+ 		   /* hardening (S7): LANIF/LANIP are run-time `nvram get` values spliced
+ 		      UNQUOTED into root iptables rules below; a metachar would inject.
+ 		      Reject anything outside the expected charset before use. */
+-		   "case \"$LANIF\" in *[!A-Za-z0-9._-]*) logger -t gatekeeper 'bad lan_ifname' 2>/dev/null; exit 1;; esac\n"
+-		   "case \"$LANIP\" in *[!0-9.]*) logger -t gatekeeper 'bad lan_ipaddr' 2>/dev/null; exit 1;; esac\n"
++		   "case \"$LANIF\" in *[!A-Za-z0-9._-]*) logger -p user.err -t gatekeeper 'bad lan_ifname' 2>/dev/null; exit 1;; esac\n"
++		   "case \"$LANIP\" in *[!0-9.]*) logger -p user.err -t gatekeeper 'bad lan_ipaddr' 2>/dev/null; exit 1;; esac\n"
+ 		   /* GKIFS: where enforcement is installed. GKALL additionally sweeps
+ 		    * every bridge present, so a network deleted since the last arm still
+ 		    * gets its stale hook torn down. */
+@@ -762,8 +762,8 @@ static void gk_gen_apply(void)
+ 		fprintf(f,
+ 			"_sl=$(ls -ln " GK_SINK_CONF " 2>/dev/null)\n"
+ 			"case \"$_sl\" in\n"
+-			"  -rw-------*) [ \"$(echo \"$_sl\" | awk '{print $3}')\" = 0 ] && { ln -sf " GK_SINK_EXE " " GK_SINK_BIN " && " GK_SINK_BIN " -C " GK_SINK_CONF " || logger -t gatekeeper 'DNS sinkhole for held devices failed to start'; };;\n"
+-			"  *) logger -t gatekeeper 'DNS sinkhole conf is not a private root file - not started';;\n"
++			"  -rw-------*) [ \"$(echo \"$_sl\" | awk '{print $3}')\" = 0 ] && { ln -sf " GK_SINK_EXE " " GK_SINK_BIN " && " GK_SINK_BIN " -C " GK_SINK_CONF " || logger -p user.err -t gatekeeper 'DNS sinkhole for held devices failed to start'; };;\n"
++			"  *) logger -p user.err -t gatekeeper 'DNS sinkhole conf is not a private root file - not started';;\n"
+ 			"esac\n");
+ 	}
+ 
+@@ -837,7 +837,7 @@ void gk_nat_reassert(void)
+ 			put++;
+ 	}
+ 	if (put)
+-		logmessage("gatekeeper", "the nat table was replaced - the held devices' DNS and waiting-room redirects are put back");
++		reaper_log(LOG_INFO, "gatekeeper", "the nat table was replaced - the held devices' DNS and waiting-room redirects are put back");
+ }
+ 
+ static void gk_teardown_rules(void)
+@@ -948,7 +948,7 @@ void start_gk(void)
+ 	 * or corrupt - and restarts us; gkd's amas_watch/self-heal paths never run
+ 	 * while we return here, so nothing re-arms behind this check. */
+ 	if (f_exists("/jffs/reaper/restore_pending.json")) {
+-		logmessage("gatekeeper", "settings restore pending - enforcement held OFF until the restore completes (finish it on the Administration backup page)");
++		reaper_log(LOG_WARNING, "gatekeeper", "settings restore pending - enforcement held OFF until the restore completes (finish it on the Administration backup page)");
+ 		return;
+ 	}
+ 	reaper_secure_dir(GK_DIR, 0700);
+@@ -962,7 +962,7 @@ void start_gk(void)
+ 		/* batch B: apply.sh defers BEFORE its teardown, so the chains gk_stop(0) kept are still up - remove them */
+ 		if (gk_arming)
+ 			gk_teardown_rules();
+-		logmessage("gatekeeper", "LAN not ready at boot - enforcement deferred, will arm automatically once the bridge is up");
++		reaper_log(LOG_INFO, "gatekeeper", "LAN not ready at boot - enforcement deferred, will arm automatically once the bridge is up");
+ 	}
+ 	xstart("gkd");
+ 	/* review 2026-11-03: the waiting page needs the plain-HTTP instance, which an HTTPS-only GUI does not run -
+@@ -983,7 +983,7 @@ void gk_refresh(void)
+ 		return;
+ 	gk_gen_apply();
+ 	if (gk_apply_locked() != 0)
+-		logmessage("gatekeeper", "network set changed - re-apply deferred (LAN not ready)");
++		reaper_log(LOG_INFO, "gatekeeper", "network set changed - re-apply deferred (LAN not ready)");
+ 	else
+-		logmessage("gatekeeper", "network set changed - enforcement re-applied on every bridge");
++		reaper_log(LOG_INFO, "gatekeeper", "network set changed - enforcement re-applied on every bridge");
+ }
+diff --git a/release/src/router/rc/init.c b/release/src/router/rc/init.c
+index fd5375b5821..6cf1b8b0c6b 100644
+--- a/release/src/router/rc/init.c
++++ b/release/src/router/rc/init.c
+@@ -24662,7 +24662,7 @@ int init_nvram2(void)
+ 	   reaper 2026-10-23: asuscomm.com is removed from Reaper too (owner decision), so a saved WWW.ASUS.COM is cleared the
+ 	   same way, once, with a log line. The DDNS page offers the other providers. */
+ 	if(!strncmp(nvram_safe_get("ddns_server_x"), "WWW.ASUS.COM", 12)){
+-		logmessage("ddns", "ASUS DDNS (%s, %s) is not supported on this firmware - DDNS was turned off; choose another provider on the DDNS page",
++		reaper_log(LOG_WARNING, "ddns", "ASUS DDNS (%s, %s) is not supported on this firmware - DDNS was turned off; choose another provider on the DDNS page",
+ 		           nvram_safe_get("ddns_server_x"), nvram_safe_get("ddns_hostname_x"));
+ 		nvram_set("ddns_enable_x", "0");
+ 		nvram_set("ddns_hostname_x", "");
+diff --git a/release/src/router/rc/qos.c b/release/src/router/rc/qos.c
+index 50ee463b02d..2b7bdf3f8cb 100644
+--- a/release/src/router/rc/qos.c
++++ b/release/src/router/rc/qos.c
+@@ -3292,12 +3292,12 @@ static const char *hwqos_tm_ifname(int unit)
+ 	}
+ 	if (name && (isp || strcmp(buf, name))) {
+ 		if (hwqos_lan_port(buf)) {
+-			logmessage("qos", "hardware QoS not applied: WAN %s rides %s, which also carries the LAN ports - "
++			reaper_log(LOG_ERR, "qos", "hardware QoS not applied: WAN %s rides %s, which also carries the LAN ports - "
+ 					  "shaping it would throttle the wired LAN and a wired backhaul. "
+ 					  "Use the 10G WAN port for hardware QoS, or a software engine on this jack.", isp ? get_wan_ifname(unit) : name, buf);
+ 			buf[0] = '\0';
+ 		} else
+-			logmessage("qos", "hardware QoS shapes %s, the port under %s", buf, get_wan_ifname(unit));
++			reaper_log(LOG_INFO, "qos", "hardware QoS shapes %s, the port under %s", buf, get_wan_ifname(unit));
+ 	}
+ 	return buf;
+ }
+@@ -3315,7 +3315,7 @@ int start_hwqos(void)
+ 	 * nothing to shape, and arming would only apply PI2 to qid 0 for no
+ 	 * benefit. Refuse, and say why. */
+ 	if (obw == 0) {
+-		logmessage("qos", "hardware QoS not started: no upload bandwidth set "
++		reaper_log(LOG_ERR, "qos", "hardware QoS not started: no upload bandwidth set "
+ 				  "(qos_obw is empty). Enter your measured upload speed to enable shaping.");
+ 		_dprintf("[%s] refusing to arm: qos_obw empty\n", __FUNCTION__);
+ 		return -1;
+@@ -3336,7 +3336,7 @@ int start_hwqos(void)
+ 	/* reaper 2026-10-10: no port to shape (the WAN rides a LAN trunk, or the
+ 	 * name was not a plain interface name) - do not arm; the reason was logged. */
+ 	if (!*wan_ifname) {
+-		logmessage("qos", "hardware QoS not started: no port to shape");
++		reaper_log(LOG_ERR, "qos", "hardware QoS not started: no port to shape");
+ 		return -1;
+ 	}
+ 
+@@ -3364,9 +3364,9 @@ int start_hwqos(void)
+ 		/* tmctl exit codes were silently ignored (same audit): a half-failed
+ 		 * rewrite left whatever the blob left, unlogged. Log + bail, and only
+ 		 * record applied-state after full success so the next run retries. */
+-		"\ttmctl setqdropalg --devtype 0 --if $WANIF --qid $QID --dropalg 4 || { logger -t hwqos \"setqdropalg FAILED (rc=$?) on $WANIF qid $QID\"; exit 1; }\n"
++		"\ttmctl setqdropalg --devtype 0 --if $WANIF --qid $QID --dropalg 4 || { logger -p user.err -t hwqos \"setqdropalg FAILED (rc=$?) on $WANIF qid $QID\"; exit 1; }\n"
+ 		"\tif [ \"$OBW\" -gt 0 ]; then\n"
+-		"\t\ttmctl setqshaper --devtype 0 --if $WANIF --qid $QID --shapingrate $OBW || { logger -t hwqos \"setqshaper FAILED (rc=$?) on $WANIF qid $QID\"; exit 1; }\n"
++		"\t\ttmctl setqshaper --devtype 0 --if $WANIF --qid $QID --shapingrate $OBW || { logger -p user.err -t hwqos \"setqshaper FAILED (rc=$?) on $WANIF qid $QID\"; exit 1; }\n"
+ 		"\tfi\n"
+ 		"\techo \"$WANIF:$OBW\" > $HWST\n"
+ 		"\t;;\n"
+@@ -3385,7 +3385,7 @@ int start_hwqos(void)
+ 	chmod(qosfn, 0755);
+ 	run_custom_script("qos-start", 120, "init", NULL);
+ 	if (eval((char *)qosfn, "start") != 0)
+-		logmessage("qos", "hardware QoS apply script failed - shaping may not be active");
++		reaper_log(LOG_ERR, "qos", "hardware QoS apply script failed - shaping may not be active");
+ 
+ 	return 0;
+ }
+@@ -3440,7 +3440,7 @@ int start_hwqos_classful(void)
+ 	 * empty, qos_enable=1, qos_type=11). Bail loudly and leave the queues in
+ 	 * stock configuration so the box behaves exactly as QoS-off. */
+ 	if (obw == 0) {
+-		logmessage("qos", "hardware QoS (classful) not started: no upload bandwidth set "
++		reaper_log(LOG_ERR, "qos", "hardware QoS (classful) not started: no upload bandwidth set "
+ 				  "(qos_obw is empty). Enter your measured upload speed to enable shaping.");
+ 		_dprintf("[%s] refusing to arm: qos_obw empty\n", __FUNCTION__);
+ 		return -1;
+@@ -3460,7 +3460,7 @@ int start_hwqos_classful(void)
+ 	/* reaper 2026-10-10: no port to shape (the WAN rides a LAN trunk, or the
+ 	 * name was not a plain interface name) - do not arm; the reason was logged. */
+ 	if (!*wan_ifname) {
+-		logmessage("qos", "hardware QoS not started: no port to shape");
++		reaper_log(LOG_ERR, "qos", "hardware QoS not started: no port to shape");
+ 		return -1;
+ 	}
+ 
+@@ -3509,11 +3509,11 @@ int start_hwqos_classful(void)
+ 		"\t_PL=\"$1\"\n"
+ 		"\tfor q in 1 2 3 4 5; do\n"
+ 		"\t\t_S=$(tmctl getqcfg --devtype 0 --if $WANIF --qid $q 2>/dev/null | grep qsize | awk '{print $3}')\n"
+-		"\t\tif [ -z \"$_S\" ]; then logger -t hwqos \"class-queue priority correction skipped (qid $q readback failed)\"; return 1; fi\n"
++		"\t\tif [ -z \"$_S\" ]; then logger -p user.warning -t hwqos \"class-queue priority correction skipped (qid $q readback failed)\"; return 1; fi\n"
+ 		"\t\teval _QSZ$q=\"$_S\"\n"
+ 		"\tdone\n"
+ 		"\tfor q in 1 2 3 4 5; do\n"
+-		"\t\ttmctl delqcfg --devtype 0 --if $WANIF --qid $q >/dev/null 2>&1 || logger -t hwqos \"delqcfg qid $q failed (rc=$?) - continuing\"\n"
++		"\t\ttmctl delqcfg --devtype 0 --if $WANIF --qid $q >/dev/null 2>&1 || logger -p user.warning -t hwqos \"delqcfg qid $q failed (rc=$?) - continuing\"\n"
+ 		"\tdone\n"
+ 		"\trq_create \"$_PL\" && return 0\n"
+ 		"\tlogger -t hwqos \"setqcfg $RQ_BAD REJECTED - reverting all class queues to the stock layout\"\n"
+@@ -3527,9 +3527,9 @@ int start_hwqos_classful(void)
+ 		"\t\ttmctl setqcfg --devtype 0 --if $WANIF --qid $q --priority $q --qsize $_S --schedmode 1 --weight 1 --l4s 0 >/dev/null 2>&1 \\\n"
+ 		"\t\t|| tmctl setqcfg --devtype 0 --if $WANIF --qid $q --priority $q --qsize $_S --schedmode 1 --weight 1 >/dev/null 2>&1 \\\n"
+ 		"\t\t|| tmctl setqcfg --devtype 0 --if $WANIF --qid $q --priority $q --qsize $_S >/dev/null 2>&1 \\\n"
+-		"\t\t|| logger -t hwqos \"FATAL: qid $q could not be recreated even at stock priority - IPv4 traffic classified into class $q WILL BE DROPPED; switch QoS off/on or reboot\"\n"
++		"\t\t|| logger -p user.err -t hwqos \"FATAL: qid $q could not be recreated even at stock priority - IPv4 traffic classified into class $q WILL BE DROPPED; switch QoS off/on or reboot\"\n"
+ 		"\tdone\n"
+-		"\ttmctl getqcfg --devtype 0 --if $WANIF --qid 1 >/dev/null 2>&1 && logger -t hwqos \"class queues restored at the stock priority layout (priority order correction NOT applied on this port)\"\n"
++		"\ttmctl getqcfg --devtype 0 --if $WANIF --qid 1 >/dev/null 2>&1 && logger -p user.warning -t hwqos \"class queues restored at the stock priority layout (priority order correction NOT applied on this port)\"\n"
+ 		"\treturn 1\n"
+ 		"}\n\n"
+ 		"case \"$1\" in\n"
+@@ -3597,7 +3597,7 @@ int start_hwqos_classful(void)
+ 	for (i = 0; i < 5; ++i)
+ 		if (cvalid[i] && crate[i] >= 1 && crate[i] <= 100) mtot += crate[i];
+ 	if (minrates && mtot > QOS_MINRATE_BUDGET_PCT) {
+-		logmessage("qos", "class guarantees total %u%% of upload; scaling to %u%% so "
++		reaper_log(LOG_WARNING, "qos", "class guarantees total %u%% of upload; scaling to %u%% so "
+ 				  "unclassified and LAN/multicast queues keep a share",
+ 			   mtot, (unsigned)QOS_MINRATE_BUDGET_PCT);
+ 		for (i = 0; i < 5; ++i)
+@@ -3652,7 +3652,7 @@ int start_hwqos_classful(void)
+ 		if (cap > 0) {
+ 			if (minr > 0)
+ 				fprintf(f, "\ttmctl setqshaper --devtype 0 --if $WANIF --qid %d --minrate %u --shapingrate %u"
+-					   " || logger -t hwqos \"setqshaper FAILED (rc=$?) qid %d\"\n", qid, minr, cap, qid);
++					   " || logger -p user.err -t hwqos \"setqshaper FAILED (rc=$?) qid %d\"\n", qid, minr, cap, qid);
+ 			else
+ 				fprintf(f, "\ttmctl setqshaper --devtype 0 --if $WANIF --qid %d --shapingrate %u\n", qid, cap);
+ 		}
+@@ -3673,7 +3673,7 @@ int start_hwqos_classful(void)
+ 	 * classes saturate at once). qos_pshaper="0" kills. */
+ 	if (obw > 0 && !nvram_match("qos_pshaper", "0"))
+ 		fprintf(f, "\ttmctl setportshaper --devtype 0 --if $WANIF --shapingrate %u"
+-			   " || logger -t hwqos \"setportshaper FAILED (rc=$?) on $WANIF\"\n", obw);
++			   " || logger -p user.err -t hwqos \"setportshaper FAILED (rc=$?) on $WANIF\"\n", obw);
+ 
+ 	/* v5: download cap - WAN ingress RX policer (kbps, same units as the egress
+ 	 * shapers; backed by an rdpa policer object, so the flow accelerator stays
+@@ -3730,7 +3730,7 @@ int start_hwqos_classful(void)
+ 	chmod(qosfn, 0755);
+ 	run_custom_script("qos-start", 120, "init", NULL);
+ 	if (eval((char *)qosfn, "start") != 0)
+-		logmessage("qos", "hardware QoS (classful) apply script failed - shaping may not be active");
++		reaper_log(LOG_ERR, "qos", "hardware QoS (classful) apply script failed - shaping may not be active");
+ 
+ 	/* The script above deletes and recreates the class queues. In restart_qos
+ 	 * it runs after add_iQosRules(), so flows learned between that flush and
+@@ -3763,7 +3763,7 @@ int start_bcm_tm(void)
+ #if defined(BCM4912)
+ 	dropalg = 2;
+ #elif defined(BCM6765) || defined(BCM6764)
+-	logmessage("qos", "%s: Model not supported", __FUNCTION__);
++	reaper_log(LOG_ERR, "qos", "%s: Model not supported", __FUNCTION__);
+ 	return -1; // Archer Unsupported
+ #elif defined(RTCONFIG_HND_ROUTER_BE_4916)
+ 	dropalg = 4;
+@@ -3796,7 +3796,7 @@ int start_bcm_tm(void)
+ 	snprintf(nvname, sizeof(nvname), "wan%d_proto", wan_primary_ifunit());
+ 	wan_proto = nvram_safe_get(nvname);
+ 	if (strcmp(wan_proto, "dhcp") && strcmp(wan_proto, "static") && strcmp(wan_proto, "bridge")) {
+-		logmessage("qos", "WAN protocol %s is not supported by HW AQM", wan_proto);
++		reaper_log(LOG_ERR, "qos", "WAN protocol %s is not supported by HW AQM", wan_proto);
+ 		return -1;
+ 	}
+ 
+diff --git a/release/src/router/rc/rc.h b/release/src/router/rc/rc.h
+index e23d6590b32..92304fe5ebb 100644
+--- a/release/src/router/rc/rc.h
++++ b/release/src/router/rc/rc.h
+@@ -35,6 +35,7 @@
+ #include <bcmparams.h>
+ #include <shutils.h>
+ #include <shared.h>
++#include <reaper_log.h>	/* REAPER-LOGLEVEL: reaper_log(level, tag, fmt, ...) */
+ 
+ #include "sysdeps.h"
+ #include <linux/version.h>
+@@ -3179,6 +3180,11 @@ extern void start_rv6names(void);
+ extern void stop_rv6names(void);
+ extern int reaper_aimesh_sync_main(int argc, char *argv[]);	/* 2026-11-01: refresh the shared AiMesh node set (rc/reaper_aimesh.c) */
+ extern int reaper_aimesh_macs(char macs[][18], int max, int *dropped);	/* the cfg_relist parser every enforcement surface shares */
++/* REAPER-DNS-LOCALHOST (2026-12-16, field report 12-14): names that never leave the router - "localhost" and everything
++ * under it (RFC 6761 6.3), "invalid" (6.4) and "onion" (RFC 7686). One text for every DNS server rc configures, written
++ * whatever dns_fwd_local says. local= is needed beside address=: address= alone still forwards TXT, HTTPS and the rest,
++ * and with DNSSEC on an upstream that answers localhost itself ran the validation out of its budget (SERVFAIL). */
++#define REAPER_DNS_NEVER_OUT "local=/localhost/\naddress=/localhost/127.0.0.1\naddress=/localhost/::1\nlocal=/invalid/\nlocal=/onion/\n"
+ #define REAPER_AIMESH_SET "reaper_aimesh"	/* hash:mac, matched `src` by the rules engine and Policy Routing */
+ #define REAPER_AIMESH_MAX 256	/* 2026-11-08 (owner: next release): was 64, about 16 tri-band nodes; a node is 3-5 registry MACs */
+ #ifdef RTCONFIG_MULTILAN_CFG
+diff --git a/release/src/router/rc/rc_ipsec.c b/release/src/router/rc/rc_ipsec.c
+index a9b4275bf73..a0d9d6952d5 100644
+--- a/release/src/router/rc/rc_ipsec.c
++++ b/release/src/router/rc/rc_ipsec.c
+@@ -573,11 +573,11 @@ static void ipsec_profile_gate_apply(ipsec_prof_t *slot, int is_svr, int idx, in
+     if(bad == NULL)
+         bad = "a field";
+     if(why == IPSEC_GATE_SHAPE)
+-        logmessage("ipsec", "%s profile %d skipped: malformed saved value", who, idx);
++        reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: malformed saved value", who, idx);
+     else if(why == IPSEC_GATE_INCLUDE)
+-        logmessage("ipsec", "%s profile %d skipped: include directive in %s", who, idx, bad);
++        reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: include directive in %s", who, idx, bad);
+     else
+-        logmessage("ipsec", "%s profile %d skipped: unsafe character in %s", who, idx, bad);
++        reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: unsafe character in %s", who, idx, bad);
+ }
+ /* reaper 2026-11-10: a VPN user of ipsec_client_list_N. The name opens an ipsec.secrets line unquoted (whitespace,
+  * ':' and '#' would split or end it), the password sits inside double quotes. */
+@@ -1556,7 +1556,7 @@ void rc_ipsec_cert_import(char *asus_cert, char *ipsec_cli_cert,
+      * original strncpy was unbounded and underflowed for names shorter than 4). */
+     base_len = strlen(pks12);
+     if(base_len <= 4 || 0 != strcmp(pks12 + base_len - 4, ".p12")){
+-        logmessage("ipsec", "pkcs12 import rejected: bad filename");
++        reaper_log(LOG_ERR, "ipsec", "pkcs12 import rejected: bad filename");
+         return;
+     }
+     base_len -= 4;                          /* strip ".p12" */
+@@ -1565,7 +1565,7 @@ void rc_ipsec_cert_import(char *asus_cert, char *ipsec_cli_cert,
+     for(i = 0; i < base_len; i++){
+         char c = pks12[i];
+         if(!(isalnum((unsigned char)c) || c=='.' || c=='_' || c=='-')){
+-            logmessage("ipsec", "pkcs12 import rejected: bad filename");
++            reaper_log(LOG_ERR, "ipsec", "pkcs12 import rejected: bad filename");
+             return;
+         }
+         p_file[i] = c;
+@@ -1579,7 +1579,7 @@ void rc_ipsec_cert_import(char *asus_cert, char *ipsec_cli_cert,
+     snprintf(pwd_path, sizeof(pwd_path), "%s%s.pwd", FILE_PATH_CA_ETC, p_file);
+     fp = fopen(pwd_path, "w");
+     if(NULL == fp){
+-        logmessage("ipsec", "pkcs12 import: cannot create password file");
++        reaper_log(LOG_ERR, "ipsec", "pkcs12 import: cannot create password file");
+         return;
+     }
+     fprintf(fp, "%s", pwd);
+@@ -1705,7 +1705,7 @@ void rc_ipsec_gen_cert(int skip_checking)
+          * check wants a real IPv4 address. */
+         if(strlen(remote_id) == 0 || !ipsec_wan_addr_ok(remote_id) || !validate_apply_input_value(prefix, remote_id)){
+             DBG(("[Error]wan ip is not set yet, no any CAs will be created.\n"));
+-            logmessage("ipsec", "No usable WAN address yet, CA files are not created.");
++            reaper_log(LOG_WARNING, "ipsec", "No usable WAN address yet, CA files are not created.");
+             return;
+         }
+     }else
+@@ -1717,7 +1717,7 @@ void rc_ipsec_gen_cert(int skip_checking)
+      * strict host/IP token, and strip shell metacharacters from the cosmetic CN,
+      * so a crafted ddns_hostname_x (or hostname) cannot inject commands. */
+     if(!ipsec_token_is_strict(remote_id)){
+-        logmessage("ipsec", "CA generation aborted: unsafe identity");
++        reaper_log(LOG_ERR, "ipsec", "CA generation aborted: unsafe identity");
+         return;
+     }
+     ipsec_strip_shell_meta(device_cn);
+@@ -1928,7 +1928,7 @@ void rc_ipsec_secrets_set()
+ 								continue;
+ 							/* reaper 2026-11-10: the name opens an ipsec.secrets line unquoted, the password is quoted */
+ 							if(!ipsec_cli_user_ok(name) || !ipsec_cli_pass_ok(passwd)){
+-								logmessage("ipsec", "VPN user %d of %s skipped: unsafe character in the %s", cl_n,
++								reaper_log(LOG_ERR, "ipsec", "VPN user %d of %s skipped: unsafe character in the %s", cl_n,
+ 								           ipsec_client_list_name, ipsec_cli_user_ok(name) ? "password" : "user name");
+ 								continue;
+ 							}
+@@ -1953,7 +1953,7 @@ void rc_ipsec_secrets_set()
+ 								   the Instant Guard name rule here too; a client whose name fails it gets no credential */
+ 								if(!is_valid_ig_client_name(name)){
+ 									if(!ig_told)
+-										logmessage("ipsec", "Instant Guard client %d skipped: unsafe name", ig_n);
++										reaper_log(LOG_ERR, "ipsec", "Instant Guard client %d skipped: unsafe name", ig_n);
+ 									continue;
+ 								}
+ 								snprintf(ig_client_buf, sizeof(ig_client_buf), "\n%s : %s \"%s\""
+@@ -1973,7 +1973,7 @@ void rc_ipsec_secrets_set()
+                                    get no credential either - with one it would log in on the parent conn */
+                                 if(!is_valid_ig_client_name(name)){
+                                     if(!ig_told)
+-                                        logmessage("ipsec", "Instant Guard guest %d skipped: unsafe name", ig_n);
++                                        reaper_log(LOG_ERR, "ipsec", "Instant Guard guest %d skipped: unsafe name", ig_n);
+                                     continue;
+                                 }
+                                 snprintf(ig_client_buf, sizeof(ig_client_buf), "\n%s : %s \"%s\""
+@@ -2622,7 +2622,7 @@ void rc_ipsec_config_init(void)
+         int n = 0;
+         for (; *l1; l1++) if (*l1 == '<') n++;
+         for (; *l2; l2++) if (*l2 == '<') n++;
+-        logmessage("ipsec", "Instant Guard: a saved profile still runs an IPsec server for %d account(s); its app is gone - review it on VPN Server > IPsec", n);
++        reaper_log(LOG_WARNING, "ipsec", "Instant Guard: a saved profile still runs an IPsec server for %d account(s); its app is gone - review it on VPN Server > IPsec", n);
+     }
+ #endif
+     //rc_ipsec_secrets_set();
+diff --git a/release/src/router/rc/rdnshc.c b/release/src/router/rc/rdnshc.c
+index 03e2164e014..ef037a09346 100644
+--- a/release/src/router/rc/rdnshc.c
++++ b/release/src/router/rc/rdnshc.c
+@@ -1312,11 +1312,11 @@ static void ut_log_change(int prev, const struct ut_sm *m, long dur)
+ 	int st = m->st, bad = m->bad, good = m->good;
+ 
+ 	if (st == UT_FB)
+-		logmessage(HC_TAG, "Encrypted DNS: the upstream DNS-over-TLS forwarder %s (%d checks) - Opportunistic profile: dnsmasq now asks the plain WAN DNS servers (%d), and DNS-over-TLS comes back by itself when the forwarder answers again", fwd, prev == UT_PLAIN ? m->kbad : bad, ut_file_upstreams());
++		reaper_log(LOG_WARNING, HC_TAG, "Encrypted DNS: the upstream DNS-over-TLS forwarder %s (%d checks) - Opportunistic profile: dnsmasq now asks the plain WAN DNS servers (%d), and DNS-over-TLS comes back by itself when the forwarder answers again", fwd, prev == UT_PLAIN ? m->kbad : bad, ut_file_upstreams());
+ 	else if (st == UT_PLAIN)
+-		logmessage(HC_TAG, "Encrypted DNS: no upstream DNS-over-TLS server completes an encrypted lookup (%d checks) - Opportunistic profile: the forwarder asks them in the clear until one does%s", prev == UT_FB ? m->kbad : bad, prev == UT_FB ? "; dnsmasq asks the forwarder again" : "");
++		reaper_log(LOG_WARNING, HC_TAG, "Encrypted DNS: no upstream DNS-over-TLS server completes an encrypted lookup (%d checks) - Opportunistic profile: the forwarder asks them in the clear until one does%s", prev == UT_FB ? m->kbad : bad, prev == UT_FB ? "; dnsmasq asks the forwarder again" : "");
+ 	else if (st == UT_DOWN)
+-		logmessage(HC_TAG, "Encrypted DNS: the upstream DNS-over-TLS forwarder %s (%d checks) - Strict profile: nothing is sent in the clear, so lookups fail until it answers", fwd, bad);
++		reaper_log(LOG_ERR, HC_TAG, "Encrypted DNS: the upstream DNS-over-TLS forwarder %s (%d checks) - Strict profile: nothing is sent in the clear, so lookups fail until it answers", fwd, bad);
+ 	else if (prev == UT_FB)
+ 		logmessage(HC_TAG, "Encrypted DNS: the upstream DNS-over-TLS forwarder answers again (%d checks) after %ld s - dnsmasq asks it again", good, dur);
+ 	else if (prev == UT_PLAIN)
+@@ -1483,15 +1483,15 @@ static void landns_tick(struct landns *ld)
+ 
+ 	if (landns_is_bad(ld->st) && ld->st != prev) {
+ 		if (ld->st == LDNS_SVC)
+-			logmessage(HC_TAG, "LAN name resolution FAILING: the router's DNS service is not answering on %s:53 (%d checks) - LAN devices cannot look up any name", lan, ld->bad);
++			reaper_log(LOG_ERR, HC_TAG, "LAN name resolution FAILING: the router's DNS service is not answering on %s:53 (%d checks) - LAN devices cannot look up any name", lan, ld->bad);
+ 		else if (ld->st == LDNS_DFAIL)
+-			logmessage(HC_TAG, "LAN name resolution FAILING: the DNS servers LAN devices are handed by DHCP (%s) do not resolve new names (%d checks)", ld->silent, ld->bad);
++			reaper_log(LOG_ERR, HC_TAG, "LAN name resolution FAILING: the DNS servers LAN devices are handed by DHCP (%s) do not resolve new names (%d checks)", ld->silent, ld->bad);
+ 		else if (*ld->silent)
+-			logmessage(HC_TAG, "LAN name resolution FAILING: the router's DNS answers, but no upstream resolves new names (%d checks) - not answering: %s%s%s", ld->bad, ld->silent,
++			reaper_log(LOG_ERR, HC_TAG, "LAN name resolution FAILING: the router's DNS answers, but no upstream resolves new names (%d checks) - not answering: %s%s%s", ld->bad, ld->silent,
+ 				   landns_all_local(ld->silent) ? " (on the router itself: a local resolver or forwarder that is not running or has no working upstream)" : "",
+ 				   (f_exists(LDNS_CUSTOM) && !nvram_match("jffs2_scripts", "0")) ? "; " LDNS_CUSTOM " is in use and replaces the router's own DNS configuration" : "");
+ 		else
+-			logmessage(HC_TAG, "LAN name resolution FAILING: the router's DNS answers, but does not resolve new names (%d checks) - every upstream answered when asked directly", ld->bad);
++			reaper_log(LOG_ERR, HC_TAG, "LAN name resolution FAILING: the router's DNS answers, but does not resolve new names (%d checks) - every upstream answered when asked directly", ld->bad);
+ 	} else if (landns_is_bad(prev) && ld->st == LDNS_OK)
+ 		logmessage(HC_TAG, "LAN name resolution restored after %ld s", t - prev_since);
+ 	landns_publish(ld, t);
+@@ -1557,7 +1557,7 @@ int rdnshc_main(int argc, char *argv[])
+ 		enabled = c.enable && *c.target && !c.v6_off;
+ 		if (c.enable && *c.target && c.v6_off) {
+ 			if (!v6_warned)
+-				logmessage(HC_TAG, "DNS Health Check: %s is an IPv6 address, and the router has no usable IPv6 (disabled, or no address from the ISP) - the check stays idle until IPv6 comes back, or until the server's IPv4 address is filled in as well", c.target);
++				reaper_log(LOG_WARNING, HC_TAG, "DNS Health Check: %s is an IPv6 address, and the router has no usable IPv6 (disabled, or no address from the ISP) - the check stays idle until IPv6 comes back, or until the server's IPv4 address is filled in as well", c.target);
+ 			v6_warned = 1;
+ 		} else
+ 			v6_warned = 0;
+@@ -1626,7 +1626,7 @@ int rdnshc_main(int argc, char *argv[])
+ 			if (alive) { hits++; misses = 0; }
+ 			else if (!uplink_down) { misses++; hits = 0; }
+ 			if (uplink_down && !held) {
+-				logmessage(HC_TAG, "DNS Health Check HOLD: %s - misses are not counted until then",
++				reaper_log(LOG_WARNING, HC_TAG, "DNS Health Check HOLD: %s - misses are not counted until then",
+ 					ok < 0 ? "the router's clock is not set yet, and DNS-over-TLS cannot be checked before it is" : "the uplink is down");
+ 				held = 1;
+ 			} else if (!uplink_down && held) {
+@@ -1634,10 +1634,10 @@ int rdnshc_main(int argc, char *argv[])
+ 				held = 0;
+ 			}
+ 			if (!alive && !down && !uplink_down)
+-				logmessage(HC_TAG, "DNS Health Check: %s did not answer over DNS-over-TLS within %d ms (miss %d of %d)", who, c.timeout_ms * HC_DOT_MULT, misses, c.fail);
++				reaper_log(LOG_INFO, HC_TAG, "DNS Health Check: %s did not answer over DNS-over-TLS within %d ms (miss %d of %d)", who, c.timeout_ms * HC_DOT_MULT, misses, c.fail);
+ 			if (!down && misses >= c.fail) {
+ 				down = 1; since = now_s(); hits = 0;
+-				logmessage(HC_TAG, "DNS Health Check: %s is NOT answering over DNS-over-TLS (%d misses) - nothing is moved; the DNS-over-TLS forwarder uses its other servers by itself", who, misses);
++				reaper_log(LOG_WARNING, HC_TAG, "DNS Health Check: %s is NOT answering over DNS-over-TLS (%d misses) - nothing is moved; the DNS-over-TLS forwarder uses its other servers by itself", who, misses);
+ 			} else if (down && hits >= c.recover) {
+ 				logmessage(HC_TAG, "DNS Health Check: %s answers over DNS-over-TLS again (%d hits) after %ld s", who, hits, now_s() - since);
+ 				down = 0; misses = 0; since = now_s();
+@@ -1664,7 +1664,7 @@ int rdnshc_main(int argc, char *argv[])
+ 			c.v6_on = v6_ready;
+ 
+ 			if (a6 && !v6_ready && a4 && !v6skip_warned) {
+-				logmessage(HC_TAG, "DNS Health Check: skipping the IPv6 address %s - the router has no usable IPv6 right now (disabled, or no address from the ISP); watching %s over IPv4 instead", a6, a4);
++				reaper_log(LOG_WARNING, HC_TAG, "DNS Health Check: skipping the IPv6 address %s - the router has no usable IPv6 right now (disabled, or no address from the ISP); watching %s over IPv4 instead", a6, a4);
+ 				v6skip_warned = 1;
+ 			} else if (v6_ready)
+ 				v6skip_warned = 0;
+@@ -1701,14 +1701,14 @@ int rdnshc_main(int argc, char *argv[])
+ 			}
+ 		}
+ 		if (uplink_down && !held) {
+-			logmessage(HC_TAG, "DNS Health Check HOLD: the uplink is down (link_wan=%s wan0_state_t=%s) - a probe cannot reach %s from here, so misses are not counted until it is back", nvram_safe_get("link_wan"), nvram_safe_get("wan0_state_t"), c.target);
++			reaper_log(LOG_WARNING, HC_TAG, "DNS Health Check HOLD: the uplink is down (link_wan=%s wan0_state_t=%s) - a probe cannot reach %s from here, so misses are not counted until it is back", nvram_safe_get("link_wan"), nvram_safe_get("wan0_state_t"), c.target);
+ 			held = 1;
+ 		} else if (!uplink_down && held) {
+ 			logmessage(HC_TAG, "DNS Health Check: the uplink is back - %s is judged normally again", c.target);
+ 			held = 0;
+ 		}
+ 		if (!alive && !down && !uplink_down)
+-			logmessage(HC_TAG, "DNS Health Check: %s did not answer within %d ms on any configured address (miss %d of %d)", c.target, c.timeout_ms, misses, c.fail);
++			reaper_log(LOG_INFO, HC_TAG, "DNS Health Check: %s did not answer within %d ms on any configured address (miss %d of %d)", c.target, c.timeout_ms, misses, c.fail);
+ 
+ 		if (!down && misses >= c.fail) {
+ 			int changed = 0, nup;
+@@ -1719,9 +1719,9 @@ int rdnshc_main(int argc, char *argv[])
+ 			face_marks(fdown[0], fdown[1]);
+ 			hc_gate();
+ 			if (nup <= 1)
+-				logmessage(HC_TAG, "DNS Health Check FAILOVER: %s is down (%d misses) but it is the only upstream in the router's DNS list - nothing to fall back to, queries keep going to it", c.target, misses);
++				reaper_log(LOG_ERR, HC_TAG, "DNS Health Check FAILOVER: %s is down (%d misses) but it is the only upstream in the router's DNS list - nothing to fall back to, queries keep going to it", c.target, misses);
+ 			else
+-				logmessage(HC_TAG, "DNS Health Check FAILOVER: %s is down (%d misses) - moved to the end of the router's DNS list (%d upstreams), dnsmasq reloaded; lookups go to the next server at once", c.target, misses, nup);
++				reaper_log(LOG_WARNING, HC_TAG, "DNS Health Check FAILOVER: %s is down (%d misses) - moved to the end of the router's DNS list (%d upstreams), dnsmasq reloaded; lookups go to the next server at once", c.target, misses, nup);
+ 		} else if (down && hits >= c.recover) {
+ 			const char *tail = "";
+ 			down = 0; misses = 0;
+@@ -1744,7 +1744,7 @@ int rdnshc_main(int argc, char *argv[])
+ 			int changed = 0;
+ 			assert_order(&c, 1, 1, 1, &changed);
+ 			if (changed)
+-				logmessage(HC_TAG, "DNS Health Check FAILOVER re-applied: the router's DNS list was rewritten in stock order while %s is still down - moved to the end again", c.target);
++				reaper_log(LOG_INFO, HC_TAG, "DNS Health Check FAILOVER re-applied: the router's DNS list was rewritten in stock order while %s is still down - moved to the end again", c.target);
+ 		} else {
+ 			/* the server answers: one face may still have gone quiet, or come
+ 			 * back. The flip to "down" needs the OTHER face alive this tick (else
+@@ -1757,7 +1757,7 @@ int rdnshc_main(int argc, char *argv[])
+ 				if (!fseen[i]) continue;
+ 				if (!fdown[i] && fmiss[i] >= c.fail && alive) {
+ 					fdown[i] = 1;
+-					logmessage(HC_TAG, "DNS Health Check: %s stopped answering over %s (%d misses) but still answers over %s - its %s line moved behind the other servers, the %s line takes its place", c.target, fam_name(i), fmiss[i], fam_name(1 - i), fam_name(i), fam_name(1 - i));
++					reaper_log(LOG_WARNING, HC_TAG, "DNS Health Check: %s stopped answering over %s (%d misses) but still answers over %s - its %s line moved behind the other servers, the %s line takes its place", c.target, fam_name(i), fmiss[i], fam_name(1 - i), fam_name(i), fam_name(1 - i));
+ 				} else if (fdown[i] && fhit[i] >= c.recover) {
+ 					fdown[i] = 0;
+ 					logmessage(HC_TAG, "DNS Health Check: %s answers over %s again (%d hits) - its %s line is back in the server's place", c.target, fam_name(i), fhit[i], fam_name(i));
+diff --git a/release/src/router/rc/reaper_bwfloor.c b/release/src/router/rc/reaper_bwfloor.c
+index a14d69ca486..4383e12ff98 100644
+--- a/release/src/router/rc/reaper_bwfloor.c
++++ b/release/src/router/rc/reaper_bwfloor.c
+@@ -450,7 +450,7 @@ static int excl_unit(int u)
+ 		}
+ 		if (!avail) {
+ 			res_write(u, "unavailable");
+-			logmessage("reaper_bwfloor", "wl%d: no %d MHz or wider channel is left after the existing exclusions (DFS off?) - the minimum width is not applied", u, fl);
++			reaper_log(LOG_ERR, "reaper_bwfloor", "wl%d: no %d MHz or wider channel is left after the existing exclusions (DFS off?) - the minimum width is not applied", u, fl);
+ 			ret = 2;
+ 		} else {
+ 			/* 3. exclude every narrower chanspec that is not excluded already */
+@@ -474,7 +474,7 @@ static int excl_unit(int u)
+ 			}
+ 			if (strlen(cur) > BF_LISTMAX) {
+ 				res_write(u, "error-long");
+-				logmessage("reaper_bwfloor", "wl%d: the exclusion list would exceed %d bytes - the minimum width is not applied", u, BF_LISTMAX);
++				reaper_log(LOG_ERR, "reaper_bwfloor", "wl%d: the exclusion list would exceed %d bytes - the minimum width is not applied", u, BF_LISTMAX);
+ 				return -1;
+ 			}
+ 			res_write(u, "applied n=%d", n);
+@@ -494,7 +494,7 @@ static int excl_unit(int u)
+ 	 * same run; a later plan that changes the lifted set alone would not have) */
+ 	if (strcmp(cur, orig) != 0) {
+ 		if (strlen(cur) > BF_LISTMAX) {
+-			logmessage("reaper_bwfloor", "wl%d: the exclusion list would exceed %d bytes with the node fit - nothing added this run", u, BF_LISTMAX);
++			reaper_log(LOG_WARNING, "reaper_bwfloor", "wl%d: the exclusion list would exceed %d bytes with the node fit - nothing added this run", u, BF_LISTMAX);
+ 			return ret;
+ 		}
+ 		nvram_set(key, cur);
+@@ -510,7 +510,7 @@ static int excl_unit(int u)
+ 			time_t t0 = time(NULL);
+ 			_eval(av, NULL, 10, NULL);
+ 			if (time(NULL) - t0 >= 10)
+-				logmessage("reaper_bwfloor", "%s: the channel picker did not answer in 10 s - the exclusion list reaches it at its next start", ifn);
++				reaper_log(LOG_WARNING, "reaper_bwfloor", "%s: the channel picker did not answer in 10 s - the exclusion list reaches it at its next start", ifn);
+ 		}
+ 	}
+ 	return ret;
+@@ -539,7 +539,7 @@ static void repick_one(const char *ifn)
+ 		time_t t0 = time(NULL);
+ 		_eval(av, NULL, 10, NULL);
+ 		if (time(NULL) - t0 >= 10)
+-			logmessage("reaper_bwfloor", "%s: the channel picker did not answer in 10 s - no re-pick this time", ifn);
++			reaper_log(LOG_WARNING, "reaper_bwfloor", "%s: the channel picker did not answer in 10 s - no re-pick this time", ifn);
+ 	} else
+ 		restart_picker();
+ }
+@@ -654,7 +654,7 @@ static void lift(int u, struct esc e[BF_MAXU], const char *reason, int fl)
+ 	esc_save(e);
+ 	excl_unit(u);		/* escaped() is now true: strips our entries and adds nothing */
+ 	restart_picker();
+-	logmessage("reaper_bwfloor", "wl%d: the %d MHz minimum width could not be held (%s) - lifted for %ld min so the radio can use any width; it re-arms by itself",
++	reaper_log(LOG_WARNING, "reaper_bwfloor", "wl%d: the %d MHz minimum width could not be held (%s) - lifted for %ld min so the radio can use any width; it re-arms by itself",
+ 		u, fl, reason, hold / 60);
+ }
+ 
+@@ -762,7 +762,7 @@ int reaper_bwfloor_main(int argc, char *argv[])
+ 				if (reaper_meshchan_nondfs(u) == 0) {
+ 					if (!fit_nold[u]) {
+ 						fit_nold[u] = 1;
+-						logmessage("reaper_bwfloor", "wl%d: on 0x%04x, a channel none of the AiMesh nodes can use - not re-picking: no channel the nodes could use at the floor is known to be non-DFS (all DFS, or DFS status unknown), and after a DFS check the driver falls back to a channel of its own choice, so a re-pick would repeat this; a fixed bandwidth or a manual channel on the Wireless page is the way out", u, cs);
++						reaper_log(LOG_WARNING, "reaper_bwfloor", "wl%d: on 0x%04x, a channel none of the AiMesh nodes can use - not re-picking: no channel the nodes could use at the floor is known to be non-DFS (all DFS, or DFS status unknown), and after a DFS check the driver falls back to a channel of its own choice, so a re-pick would repeat this; a fixed bandwidth or a manual channel on the Wireless page is the way out", u, cs);
+ 					}
+ 					strlcat(fitf[u], " hold=nolanding", sizeof(fitf[u]));
+ 					continue;
+@@ -770,7 +770,7 @@ int reaper_bwfloor_main(int argc, char *argv[])
+ 				if (fit_fix[u] >= BF_FIT_MAXFIX) {
+ 					if (fit_fix[u] == BF_FIT_MAXFIX) {
+ 						fit_fix[u]++;
+-						logmessage("reaper_bwfloor", "wl%d: the channel picker keeps landing outside the channels the AiMesh nodes can use (%d re-runs) - giving up until the plan changes; a fixed bandwidth or a manual channel on the Wireless page is the way out", u, BF_FIT_MAXFIX);
++						reaper_log(LOG_ERR, "reaper_bwfloor", "wl%d: the channel picker keeps landing outside the channels the AiMesh nodes can use (%d re-runs) - giving up until the plan changes; a fixed bandwidth or a manual channel on the Wireless page is the way out", u, BF_FIT_MAXFIX);
+ 					}
+ 					strlcat(fitf[u], " gaveup=1", sizeof(fitf[u]));
+ 					continue;
+diff --git a/release/src/router/rc/reaper_fw.c b/release/src/router/rc/reaper_fw.c
+index 31b4486c9c9..a148179e0bd 100644
+--- a/release/src/router/rc/reaper_fw.c
++++ b/release/src/router/rc/reaper_fw.c
+@@ -683,7 +683,7 @@ static int rfw_field(const char *rec, int idx, char *out, size_t ol)
+ 		 * lost its tail with no log line). Refuse it like an absent field and
+ 		 * say so, once per record, so the operator can see which object it was. */
+ 		if (n >= ol) {
+-			logmessage("reaper_fw", "record field %d is longer than %u bytes - record IGNORED (shorten the list or split it)",
++			reaper_log(LOG_WARNING, "reaper_fw", "record field %d is longer than %u bytes - record IGNORED (shorten the list or split it)",
+ 			           idx, (unsigned)(ol - 1));
+ 			return 0;
+ 		}
+@@ -837,7 +837,7 @@ static int rfw_resolve(const rfw_cfg_t *c, const char *ref, int v6,
+ 		}
+ 		if (tok && !(rfw_caplog & RFW_CAPLOG_SETS)) {
+ 			rfw_caplog |= RFW_CAPLOG_SETS;
+-			logmessage("reaper_fw", "group '%s' resolves to more than %d sets - the rest are IGNORED (split the group)", ref, max);
++			reaper_log(LOG_WARNING, "reaper_fw", "group '%s' resolves to more than %d sets - the rest are IGNORED (split the group)", ref, max);
+ 		}
+ 		free(dup);
+ 	}
+@@ -973,7 +973,7 @@ static void rfw_emit_one_set(FILE *f, const char *type, const char *name,
+ 	}
+ 	free(dup);
+ 	if (bad)
+-		logmessage("reaper_fw", "object %s: %d invalid value(s) IGNORED", name, bad);
++		reaper_log(LOG_WARNING, "reaper_fw", "object %s: %d invalid value(s) IGNORED", name, bad);
+ }
+ 
+ /* REAPER-FW-LISTS D-BEGIN */
+@@ -1007,7 +1007,7 @@ static void rfw_emit_sets(FILE *f, const rfw_cfg_t *c, char *keep, size_t keeple
+ 	for (tok = strtok_r(dup, "<", &save); tok; tok = strtok_r(NULL, "<", &save)) {
+ 		char name[RFW_NAME_MAX + 2], type[16], val[RFW_VAL_MAX];
+ 		if (++n > RFW_MAX_OBJ) {
+-			logmessage("reaper_fw", "more than %d objects - the rest are IGNORED", RFW_MAX_OBJ);
++			reaper_log(LOG_WARNING, "reaper_fw", "more than %d objects - the rest are IGNORED", RFW_MAX_OBJ);
+ 			break;
+ 		}
+ 		if (!rfw_field(tok, 0, name, sizeof(name)) ||
+@@ -1015,7 +1015,7 @@ static void rfw_emit_sets(FILE *f, const rfw_cfg_t *c, char *keep, size_t keeple
+ 		    !rfw_field(tok, 2, val,  sizeof(val)))
+ 			continue;
+ 		if (!rfw_valid_name(name)) {
+-			logmessage("reaper_fw", "object with invalid name IGNORED");
++			reaper_log(LOG_WARNING, "reaper_fw", "object with invalid name IGNORED");
+ 			continue;
+ 		}
+ 		/* REAPER-FW-LISTS E: an ASN list, or a country list Policy Routing uses, gets its own set. S5 stands for
+@@ -1028,7 +1028,7 @@ static void rfw_emit_sets(FILE *f, const rfw_cfg_t *c, char *keep, size_t keeple
+ 		}
+ 		if (strcmp(type, "host") && strcmp(type, "cidr") && strcmp(type, "range") &&
+ 		    strcmp(type, "mac")  && strcmp(type, "fqdn")) {
+-			logmessage("reaper_fw", "object %s: unknown type IGNORED", name);
++			reaper_log(LOG_WARNING, "reaper_fw", "object %s: unknown type IGNORED", name);
+ 			continue;
+ 		}
+ 		rfw_emit_one_set(f, type, name, val, keep, keeplen);
+@@ -1040,13 +1040,13 @@ static void rfw_emit_sets(FILE *f, const rfw_cfg_t *c, char *keep, size_t keeple
+ 	 * from the validators above - set names, set types and address / MAC / range tokens only. */
+ 	fprintf(f,
+ 	  "if [ -s \"$RFWSB\" ] && ! ipset restore -exist < \"$RFWSB\" 2>/dev/null; then\n"
+-	  "  logger -t reaper_fw 'batched object load refused - loading entry by entry'\n"
++	  "  logger -p user.warning -t reaper_fw 'batched object load refused - loading entry by entry'\n"
+ 	  "  while read -r _c _s _r; do\n"
+ 	  "    case \"$_c\" in\n"
+ 	  "      create) ipset create \"$_s\" $_r -exist;;\n"
+ 	  "      flush) ipset flush \"$_s\";;\n"
+ 	  "      add) _o=\"${_s#" RFW_SET6 "}\"; _o=\"${_o#" RFW_SET4 "}\"\n"
+-	  "           ipset add \"$_s\" $_r -exist || logger -t reaper_fw \"object $_o: entry rejected by ipset: $_r\";;\n"
++	  "           ipset add \"$_s\" $_r -exist || logger -p user.warning -t reaper_fw \"object $_o: entry rejected by ipset: $_r\";;\n"
+ 	  "    esac\n"
+ 	  "  done < \"$RFWSB\"\n"
+ 	  "fi\n"
+@@ -1123,7 +1123,7 @@ static void rfw_gen_dnsmasq(const rfw_cfg_t *c)
+ 			 * ipset= lines for objects past the limit whose sets are never
+ 			 * created, so dnsmasq logged an add failure on every answer. */
+ 			if (++nobj > RFW_MAX_OBJ) {
+-				logmessage("reaper_fw", "more than %d objects - no dnsmasq directives "
++				reaper_log(LOG_WARNING, "reaper_fw", "more than %d objects - no dnsmasq directives "
+ 				           "for the rest", RFW_MAX_OBJ);
+ 				break;
+ 			}
+@@ -1158,7 +1158,7 @@ static void rfw_gen_dnsmasq(const rfw_cfg_t *c)
+ 			}
+ 			free(d2);
+ 			if (dropped)
+-				logmessage("reaper_fw", "object %s: %d domain name(s) OMITTED from the "
++				reaper_log(LOG_WARNING, "reaper_fw", "object %s: %d domain name(s) OMITTED from the "
+ 				           "dnsmasq directive - a single name was too long",
+ 				           name, dropped);
+ 			if (n)
+@@ -1360,6 +1360,9 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "ST=\"$D/lists.status\"\n"
+ 	  "NOW=$(date +%s)\n"
+ 	  "log() { logger -t reaper_fw \"lists: $*\"; }\n"
++	  "loge() { logger -p user.err -t reaper_fw \"lists: $*\"; }\n"	/* REAPER-LOGLEVEL */
++	  "logw() { logger -p user.warning -t reaper_fw \"lists: $*\"; }\n"
++	  "logi() { logger -p user.info -t reaper_fw \"lists: $*\"; }\n"
+ 	  "KEYS=$(echo \"$OBJS\" | awk '{ for (i = 4; i <= NF; i++) print $i }' | sort -u | tr '\\n' ' ')\n"
+ 	  "SETS=$(echo \"$OBJS\" | awk 'NF >= 4 { print \"rwfw_\" $1; print \"rwfw6_\" $1 }' | tr '\\n' ' ')\n"
+ 	  "\n"
+@@ -1425,7 +1428,7 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "  if cmp -s \"$1\" \"$C/$2\" 2>/dev/null; then rm -f \"$W/c/$2\"; return 1; fi\n"
+ 	  "  if put \"$1\" \"$C/$2\"; then rm -f \"$W/c/$2\"; return 0; fi\n"
+ 	  "  cmp -s \"$1\" \"$W/c/$2\" 2>/dev/null && return 1\n"
+-	  "  [ -n \"$NOFLASH\" ] || { log \"the lists cannot be saved on /jffs (full or read-only) - kept in memory until the next restart\"; NOFLASH=1; }\n"
++	  "  [ -n \"$NOFLASH\" ] || { logw \"the lists cannot be saved on /jffs (full or read-only) - kept in memory until the next restart\"; NOFLASH=1; }\n"
+ 	  "  cp \"$1\" \"$W/c/$2\"\n"
+ 	  "  return 0\n"
+ 	  "}\n"
+@@ -1449,7 +1452,7 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "  { if ($1 ~ /:/) { if ($2 <= 64) w6 += p[64 - $2] } else w4 += p[32 - $2] } END { exit !(w4 > p[31] || w6 > p[60]) }'; }\n"
+ 	  "ext() {\n"
+ 	  "  WIDE=''; x4 < \"$W/body\" > \"$W/n4\"; x6 < \"$W/body\" > \"$W/n6\"\n"
+-	  "  if wide; then WIDE=1; : > \"$W/n4\"; : > \"$W/n6\"; log \"$_k: a reply covers more than half of the Internet - not used\"; return 1; fi\n"
++	  "  if wide; then WIDE=1; : > \"$W/n4\"; : > \"$W/n6\"; logw \"$_k: a reply covers more than half of the Internet - not used\"; return 1; fi\n"
+ 	  "  [ -s \"$W/n4\" ] || [ -s \"$W/n6\" ]\n"
+ 	  "}\n"
+ 	  "# what a failed source says when both of its requests are counted: the first real failure, else \"empty\"\n"
+@@ -1509,10 +1512,10 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "    _e=1; for _x in $E1 $E2 $E3; do case \"$_x\" in -|empty|http) ;; *) _e='';; esac; done\n"
+ 	  "    if [ -n \"$_e\" ]; then : > \"$W/e.$_k\"; else rm -f \"$W/e.$_k\"; fi\n"
+ 	  "    echo \"$(date +%s) fail $E1 $E2 $E3\" > \"$W/r.$_k\"\n"
+-	  "    if [ -f \"$(cf \"$_k.meta\")\" ]; then log \"$_k: no source answered ($E1 / $E2 / $E3) - keeping the list already saved\"\n"
+-	  "    else log \"$_k: no source answered ($E1 / $E2 / $E3) - nothing loaded yet\"; fi\n"
++	  "    if [ -f \"$(cf \"$_k.meta\")\" ]; then logw \"$_k: no source answered ($E1 / $E2 / $E3) - keeping the list already saved\"\n"
++	  "    else loge \"$_k: no source answered ($E1 / $E2 / $E3) - nothing loaded yet\"; fi\n"
+ 	  "    case \" $E1 $E2 $E3 \" in *\" conn \"*)\n"
+-	  "      [ \"$(nvram get rwarden_self 2>/dev/null)\" = 1 ] && log \"Warden's router-traffic filter is on - a blocked country that covers a list host stops the router's own downloads\";;\n"
++	  "      [ \"$(nvram get rwarden_self 2>/dev/null)\" = 1 ] && logw \"Warden's router-traffic filter is on - a blocked country that covers a list host stops the router's own downloads\";;\n"
+ 	  "    esac\n"
+ 	  "    rm -f \"$W/n4\" \"$W/n6\"\n"
+ 	  "    return\n"
+@@ -1525,14 +1528,14 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "      { [ -f \"$C/$_k.$_f\" ] || [ -f \"$W/c/$_k.$_f\" ]; } && _ch=1\n"
+ 	  "      rm -f \"$C/$_k.$_f\" \"$W/c/$_k.$_f\" 2>/dev/null\n"
+ 	  "    elif [ -f \"$(cf \"$_k.$_f\")\" ]; then\n"
+-	  "      log \"$_k: the IPv$_f request did not answer - keeping the IPv$_f list already saved\"\n"
++	  "      logw \"$_k: the IPv$_f request did not answer - keeping the IPv$_f list already saved\"\n"
+ 	  "    fi\n"
+ 	  "  done\n"
+ 	  "  _m=''; [ -f \"$(cf \"$_k.meta\")\" ] && read -r _m _x < \"$(cf \"$_k.meta\")\"\n"
+ 	  "  if [ \"$_ch\" = 1 ] || [ \"$_m\" != \"$SRC\" ]; then\n"
+ 	  "    echo \"$SRC $(date +%s) $(lines \"$(cf \"$_k.4\")\") $(lines \"$(cf \"$_k.6\")\")\" > \"$W/meta\"\n"
+ 	  "    keep \"$W/meta\" \"$_k.meta\"\n"
+-	  "    log \"$_k: $(lines \"$(cf \"$_k.4\")\") IPv4 + $(lines \"$(cf \"$_k.6\")\") IPv6 prefixes from $SRC\"\n"
++	  "    logi \"$_k: $(lines \"$(cf \"$_k.4\")\") IPv4 + $(lines \"$(cf \"$_k.6\")\") IPv6 prefixes from $SRC\"\n"
+ 	  "  fi\n"
+ 	  "  echo \"$(date +%s) ok $E1 $E2 $E3\" > \"$W/r.$_k\"\n"
+ 	  "  rm -f \"$W/n4\" \"$W/n6\" \"$W/meta\"\n"
+@@ -1555,7 +1558,7 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "      [ \"$MODE\" = missing ] && [ -n \"$_t\" ] && [ $((NOW - _t)) -lt 600 ] && continue\n"
+ 	  "      [ \"$MODE\" = missing ] && [ -f \"$W/e.$_key\" ] && continue\n"
+ 	  "    fi\n"
+-	  "    if [ \"$(date +%s)\" -ge \"$DEADLINE\" ]; then log \"the update time budget (600 s) ran out - the remaining lists are tried next time\"; break; fi\n"
++	  "    if [ \"$(date +%s)\" -ge \"$DEADLINE\" ]; then logw \"the update time budget (600 s) ran out - the remaining lists are tried next time\"; break; fi\n"
+ 	  "    fetch_key \"$_key\"\n"
+ 	  "  done\n"
+ 	  "  # a list that has never arrived is asked for again every 15 minutes until it has (REAPER-FW-LISTS-RETRY); the\n"
+@@ -1581,12 +1584,12 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "    BS=\"none 0\"; rm -f \"$W/u\" \"$W/v\"; return\n"
+ 	  "  fi\n"
+ 	  "  if [ \"$_n\" -gt \"$_mx\" ]; then\n"
+-	  "    log \"$_s: $_n prefixes is over the limit of $_mx - not loaded, the set stays as it was\"\n"
++	  "    loge \"$_s: $_n prefixes is over the limit of $_mx - not loaded, the set stays as it was\"\n"
+ 	  "    BS=\"big $_n\"; rm -f \"$W/u\" \"$W/v\"; return\n"
+ 	  "  fi\n"
+ 	  "  _ma=$(awk '/^MemAvailable:/ { print $2 }' \"$MEMINFO\" 2>/dev/null)\n"
+ 	  "  if [ \"${_ma:-0}\" -gt 0 ] 2>/dev/null && [ $((_n * 200 / 1024)) -gt $((_ma / 4)) ]; then\n"
+-	  "    log \"$_s: not enough free memory for $_n prefixes - not loaded, the set stays as it was\"\n"
++	  "    loge \"$_s: not enough free memory for $_n prefixes - not loaded, the set stays as it was\"\n"
+ 	  "    BS=\"mem $_n\"; rm -f \"$W/u\" \"$W/v\"; return\n"
+ 	  "  fi\n"
+ 	  "  _t=\"rwfx$_f\"\n"
+@@ -1601,7 +1604,7 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 	  "  _l=$(cnt \"$_t\")\n"
+ 	  "  if [ \"${_l:-0}\" -gt 0 ] 2>/dev/null && ipset swap \"$_t\" \"$_s\" 2>/dev/null; then BS=\"ok $_l\"\n"
+ 	  "  elif [ \"${_l:-0}\" -gt 0 ] 2>/dev/null && ipset destroy \"$_s\" 2>/dev/null && ipset rename \"$_t\" \"$_s\" 2>/dev/null; then BS=\"ok $_l\"\n"
+-	  "  else log \"$_s could not be replaced - the set stays as it was\"; BS=\"busy 0\"; fi\n"
++	  "  else logw \"$_s could not be replaced - the set stays as it was\"; BS=\"busy 0\"; fi\n"
+ 	  "  ipset destroy \"$_t\" 2>/dev/null\n"
+ 	  "  rm -f \"$W/u\" \"$W/v\" \"$W/r\"\n"
+ 	  "}\n"
+@@ -1688,7 +1691,7 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 					if (!strcmp(seencc[i], keys + 3)) break;
+ 				if (i == ncc) {
+ 					if (ncc >= RFW_CC_TOTAL) {
+-						logmessage("reaper_fw", "country list %s NOT loaded: more than %d different countries are in use", name, RFW_CC_TOTAL);
++						reaper_log(LOG_ERR, "reaper_fw", "country list %s NOT loaded: more than %d different countries are in use", name, RFW_CC_TOTAL);
+ 						continue;
+ 					}
+ 					strlcpy(seencc[ncc++], keys + 3, sizeof(seencc[0]));
+@@ -1707,7 +1710,7 @@ static void rfw_gen_lists(const rfw_cfg_t *c)
+ 				}
+ 				free(kd);
+ 				if (nseen + nn > RFW_ASN_TOTAL) {
+-					logmessage("reaper_fw", "ASN list %s NOT loaded: more than %d different AS numbers are in use", name, RFW_ASN_TOTAL);
++					reaper_log(LOG_ERR, "reaper_fw", "ASN list %s NOT loaded: more than %d different AS numbers are in use", name, RFW_ASN_TOTAL);
+ 					continue;
+ 				}
+ 				for (i = 0; i < nn; i++) seen[nseen++] = nw[i];
+@@ -1852,7 +1855,7 @@ static int rfw_zone_ifaces(const rfw_cfg_t *c, const char *zname,
+ 	}
+ 	if (tok && !(rfw_caplog & RFW_CAPLOG_IFACE)) {
+ 		rfw_caplog |= RFW_CAPLOG_IFACE;
+-		logmessage("reaper_fw", "zone '%s' lists more than %d interfaces - the rest are IGNORED", zname, max);
++		reaper_log(LOG_WARNING, "reaper_fw", "zone '%s' lists more than %d interfaces - the rest are IGNORED", zname, max);
+ 	}
+ 	free(dup);
+ 	return n;
+@@ -1966,7 +1969,7 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 	    !rfw_field(rec, 8, sched, sizeof(sched)) ||
+ 	    !rfw_field(rec, 9, rate,  sizeof(rate))  ||
+ 	    !rfw_field(rec, 10, logf, sizeof(logf))) {
+-		logmessage("reaper_fw", "rule %d: a field exceeds its limit - DROPPED", ridx);
++		reaper_log(LOG_ERR, "reaper_fw", "rule %d: a field exceeds its limit - DROPPED", ridx);
+ 		return;
+ 	}
+ 	/* defense in depth atop the rfw_obj_set() gate: a reference that is not
+@@ -1975,18 +1978,18 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 	 * the operator is not left wondering where the rule went. */
+ 	if ((sobj[0] && !rfw_valid_name(sobj)) ||
+ 	    (dobj[0] && !rfw_valid_name(dobj))) {
+-		logmessage("reaper_fw", "rule %d: invalid object reference - DROPPED", ridx);
++		reaper_log(LOG_ERR, "reaper_fw", "rule %d: invalid object reference - DROPPED", ridx);
+ 		return;
+ 	}
+ 
+ 	/* rule-level rejections are reported once, on the v4 pass, so a single bad
+ 	 * rule does not produce a pair of identical syslog lines */
+ 	if (!rfw_valid_sched(sched)) {
+-		if (!v6) logmessage("reaper_fw", "rule %d: invalid schedule - rule DROPPED", ridx);
++		if (!v6) reaper_log(LOG_ERR, "reaper_fw", "rule %d: invalid schedule - rule DROPPED", ridx);
+ 		return;
+ 	}
+ 	if (!rfw_valid_rate(rate)) {
+-		if (!v6) logmessage("reaper_fw", "rule %d: invalid rate (or above the firewall's limit of %d/sec, %d/min, %d/hour) - rule DROPPED",
++		if (!v6) reaper_log(LOG_ERR, "reaper_fw", "rule %d: invalid rate (or above the firewall's limit of %d/sec, %d/min, %d/hour) - rule DROPPED",
+ 		                    ridx, RFW_RATE_MAX_SEC, RFW_RATE_MAX_MIN, RFW_RATE_MAX_HOUR);
+ 		return;
+ 	}
+@@ -1994,11 +1997,11 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 
+ 	/* a MAC match only exists on an ingress path and only as a source */
+ 	if (sobj[0] && rfw_ref_is_mac(c, sobj) && d == RFW_D_OUT) {
+-		if (!v6) logmessage("reaper_fw", "rule %d: MAC source is not matchable on output - rule DROPPED", ridx);
++		if (!v6) reaper_log(LOG_ERR, "reaper_fw", "rule %d: MAC source is not matchable on output - rule DROPPED", ridx);
+ 		return;
+ 	}
+ 	if (dobj[0] && rfw_ref_is_mac(c, dobj)) {
+-		if (!v6) logmessage("reaper_fw", "rule %d: MAC object cannot be a destination - rule DROPPED", ridx);
++		if (!v6) reaper_log(LOG_ERR, "reaper_fw", "rule %d: MAC object cannot be a destination - rule DROPPED", ridx);
+ 		return;
+ 	}
+ 	/* hash:mac sets carry no address family, so ipset creates ONE set and the v6
+@@ -2030,14 +2033,14 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 	 * set/service constraint is kept (it just loses the unmatchable zone). */
+ 	if (d == RFW_D_OUT) {
+ 		if (szone[0] && ndi == 0 && nss == 0 && nds == 0) {
+-			if (!v6) logmessage("reaper_fw", "rule %d: source zone cannot match on OUTPUT and no other constraint remains - DROPPED", ridx);
++			if (!v6) reaper_log(LOG_ERR, "reaper_fw", "rule %d: source zone cannot match on OUTPUT and no other constraint remains - DROPPED", ridx);
+ 			return;
+ 		}
+ 		nsi = 0;
+ 	}
+ 	if (d == RFW_D_IN) {
+ 		if (dzone[0] && nsi == 0 && nss == 0 && nds == 0) {
+-			if (!v6) logmessage("reaper_fw", "rule %d: destination zone cannot match on INPUT and no other constraint remains - DROPPED", ridx);
++			if (!v6) reaper_log(LOG_ERR, "reaper_fw", "rule %d: destination zone cannot match on INPUT and no other constraint remains - DROPPED", ridx);
+ 			return;
+ 		}
+ 		ndi = 0;
+@@ -2048,13 +2051,13 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 	if (svc[0]) {
+ 		char srec[512], sp[12], spo[160];
+ 		if (!rfw_find(c->svc, svc, srec, sizeof(srec))) {
+-			logmessage("reaper_fw", "rule %d: unknown service '%s' - rule DROPPED", ridx, svc);
++			reaper_log(LOG_ERR, "reaper_fw", "rule %d: unknown service '%s' - rule DROPPED", ridx, svc);
+ 			return;
+ 		}
+ 		if (!rfw_field(srec, 1, sp, sizeof(sp)) || !rfw_valid_proto(sp)) return;
+ 		if (!rfw_field(srec, 2, spo, sizeof(spo)) || !rfw_valid_ports(spo)) return;
+ 		if (rfw_count_ports(spo) > RFW_MAX_PORTS) {
+-			logmessage("reaper_fw", "rule %d: service '%s' exceeds %d port entries - rule DROPPED",
++			reaper_log(LOG_ERR, "reaper_fw", "rule %d: service '%s' exceeds %d port entries - rule DROPPED",
+ 			           ridx, svc, RFW_MAX_PORTS);
+ 			return;
+ 		}
+@@ -2081,7 +2084,7 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 		char pre[768];
+ 		int n = 0;
+ 		if (++emitted > RFW_MAX_PER_RULE) {
+-			logmessage("reaper_fw", "rule %d expands past %d lines - remainder DROPPED",
++			reaper_log(LOG_ERR, "reaper_fw", "rule %d expands past %d lines - remainder DROPPED",
+ 			           ridx, RFW_MAX_PER_RULE);
+ 			return;
+ 		}
+@@ -2096,7 +2099,7 @@ static void rfw_emit_rule(FILE *f, const rfw_cfg_t *c, const char *rec, int ridx
+ 				n += snprintf(pre + n, sizeof(pre) - n, " -m multiport --dports %s", ports);
+ 		}
+ 		if (n < 0 || n >= (int)sizeof(pre)) {
+-			logmessage("reaper_fw", "rule %d: match too long - rule DROPPED", ridx);
++			reaper_log(LOG_ERR, "reaper_fw", "rule %d: match too long - rule DROPPED", ridx);
+ 			return;
+ 		}
+ 		rfw_emit_line(f, ipt, ch, pre, schedfrag, rate, action,
+@@ -2120,7 +2123,7 @@ static void rfw_emit_zpol(FILE *f, const rfw_cfg_t *c, int v6)
+ 		if (++n > RFW_MAX_ZPOL) {
+ 			if (!(rfw_caplog & RFW_CAPLOG_ZPOL)) {
+ 				rfw_caplog |= RFW_CAPLOG_ZPOL;
+-				logmessage("reaper_fw", "more than %d zone policies - the rest are IGNORED", RFW_MAX_ZPOL);
++				reaper_log(LOG_ERR, "reaper_fw", "more than %d zone policies - the rest are IGNORED", RFW_MAX_ZPOL);
+ 			}
+ 			break;
+ 		}
+@@ -2184,7 +2187,7 @@ static void rfw_emit_edef(FILE *f, const rfw_cfg_t *c, int v6)
+ 		int ns, i;
+ 
+ 		if (++n > RFW_MAX_EDEF) {
+-			if (!v6) logmessage("reaper_fw", "more than %d egress defaults - the rest are IGNORED", RFW_MAX_EDEF);
++			if (!v6) reaper_log(LOG_ERR, "reaper_fw", "more than %d egress defaults - the rest are IGNORED", RFW_MAX_EDEF);
+ 			break;
+ 		}
+ 		if (!rfw_field(tok, 0, en, sizeof(en)) || strcmp(en, "1") != 0) continue;
+@@ -2192,7 +2195,7 @@ static void rfw_emit_edef(FILE *f, const rfw_cfg_t *c, int v6)
+ 		if (!rfw_field(tok, 2, act, sizeof(act)) || !rfw_valid_zpol_action(act)) continue;
+ 		if (!rfw_field(tok, 3, sched, sizeof(sched))) sched[0] = 0;
+ 		if (!rfw_valid_sched(sched)) {
+-			if (!v6) logmessage("reaper_fw", "egress default for %s: invalid schedule - DROPPED", obj);
++			if (!v6) reaper_log(LOG_ERR, "reaper_fw", "egress default for %s: invalid schedule - DROPPED", obj);
+ 			continue;
+ 		}
+ 		/* A MAC object is fine here - this is a source match on a forward path.
+@@ -2281,8 +2284,9 @@ static int rfw_hc_target6(char *out, size_t n)
+ }
+ 
+ /* record-rejection logs fire once, on the v4 pass; the v6-only notes use RFW_V6LOG */
+-#define RFW_NATLOG(...) do { if (!v6) logmessage("reaper_fw", __VA_ARGS__); } while (0)
+-#define RFW_V6LOG(...)  logmessage("reaper_fw", __VA_ARGS__)
++/* REAPER-LOGLEVEL: a record left out is an error; an IPv6 twin not emitted, a warning */
++#define RFW_NATLOG(...) do { if (!v6) reaper_log(LOG_ERR, "reaper_fw", __VA_ARGS__); } while (0)
++#define RFW_V6LOG(...)  reaper_log(LOG_WARNING, "reaper_fw", __VA_ARGS__)
+ static void rfw_emit_nat(FILE *f, const rfw_cfg_t *c, int v6)
+ {
+ 	char *dup, *tok, *save = NULL;
+@@ -2669,7 +2673,7 @@ static void rfw_emit_rules(FILE *f, const rfw_cfg_t *c, int v6, int want)
+ 		n++;
+ 	}
+ 	if (n == RFW_MAX_RULES && !v6 && want == RFW_D_IN)
+-		logmessage("reaper_fw", "rule list is longer than %d - the rest are IGNORED", RFW_MAX_RULES);
++		reaper_log(LOG_ERR, "reaper_fw", "rule list is longer than %d - the rest are IGNORED", RFW_MAX_RULES);
+ 	qsort(arr, n, sizeof(*arr), rfw_cmp);
+ 	for (i = 0; i < n; i++)
+ 		rfw_emit_rule(f, c, arr[i].rec, arr[i].idx + 1, v6, want);
+@@ -2744,8 +2748,8 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  "LANMASK=\"$(_nvc lan_netmask)\"\n"
+ 	  /* S2: these run-time values are spliced into root iptables commands.
+ 	   * Reject anything outside the expected charset before use. */
+-	  "case \"$LANIF\" in ''|*[!A-Za-z0-9._-]*) logger -t reaper_fw 'bad lan_ifname'; exit 1;; esac\n"
+-	  "case \"$LANIP\" in ''|*[!0-9.]*) logger -t reaper_fw 'lan not ready - deferred'; exit 1;; esac\n"
++	  "case \"$LANIF\" in ''|*[!A-Za-z0-9._-]*) logger -p user.err -t reaper_fw 'bad lan_ifname'; exit 1;; esac\n"
++	  "case \"$LANIP\" in ''|*[!0-9.]*) logger -p user.info -t reaper_fw 'lan not ready - deferred'; exit 1;; esac\n"
+ 	  /* v2.8.5: compute the network from LANIP AND LANMASK instead of
+ 	   * pattern-matching the mask. The table this replaces was wrong for every
+ 	   * mask that is not /24, /16 or /8: /25 got the wrong half, and /22 and
+@@ -2768,7 +2772,7 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  "    LANNET=\"$((_ip1&_m1)).$((_ip2&_m2)).$((_ip3&_m3)).$((_ip4&_m4))/$_plen\"\n"
+ 	  "  fi\n"
+ 	  ";; esac\n"
+-	  "[ -n \"$LANNET\" ] || logger -t reaper_fw \"could not derive the LAN network from $LANIP/$LANMASK - anti-lockout RETURN skipped\"\n"
++	  "[ -n \"$LANNET\" ] || logger -p user.warning -t reaper_fw \"could not derive the LAN network from $LANIP/$LANMASK - anti-lockout RETURN skipped\"\n"
+ 	  /* Phase 2/3: the egress defaults and the hardened forwards are both
+ 	   * anchored to the WAN interface, resolved at RUN time like every other
+ 	   * interface value here (a WAN reconnect can rename it). Every consumer is
+@@ -2863,7 +2867,7 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  " --hashlimit-name rfwprobe -j RETURN 2>/dev/null && RFW_HL=1\n"
+ 	  "  iptables -F RFW_PROBE 2>/dev/null; iptables -X RFW_PROBE 2>/dev/null\n"
+ 	  "fi\n"
+-	  "[ \"$RFW_HL\" = 1 ] || logger -t reaper_fw 'xt_hashlimit unavailable - rate-limited rules SKIPPED'\n\n");
++	  "[ \"$RFW_HL\" = 1 ] || logger -p user.err -t reaper_fw 'xt_hashlimit unavailable - rate-limited rules SKIPPED'\n\n");
+ 
+ 	/* P2-H3: every rule below is emitted through RFWR so a failure is counted
+ 	 * instead of vanishing. The script has no set -e, and its last command was
+@@ -2900,8 +2904,8 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  "  done; echo \"${_ql# }\" >> \"$_qf\"; }\n"
+ 	  "_rfwb() { [ \"$RFWB\" != 0 ] || return 1; _qb=$1; shift; _qt=filter; if [ \"$1\" = -t ]; then _qt=$2; shift 2; fi\n"
+ 	  "  case \"$1\" in -A|-I) _rfwq \"$RFWBD.$_qb.$_qt\" \"$@\"; return 0;; esac; return 1; }\n"
+-	  "RFWR() { _rfwb \"$@\" && return 0; \"$@\" || { RFW_FAIL=$((RFW_FAIL+1)); logger -t reaper_fw \"rule failed: $*\"; }; }\n"
+-	  "RFWH() { _rfwb \"$@\" && return 0; \"$@\" || { RFW_HARD=$((RFW_HARD+1)); logger -t reaper_fw \"structural step failed: $*\"; }; }\n"
++	  "RFWR() { _rfwb \"$@\" && return 0; \"$@\" || { RFW_FAIL=$((RFW_FAIL+1)); logger -p user.err -t reaper_fw \"rule failed: $*\"; }; }\n"
++	  "RFWH() { _rfwb \"$@\" && return 0; \"$@\" || { RFW_HARD=$((RFW_HARD+1)); logger -p user.err -t reaper_fw \"structural step failed: $*\"; }; }\n"
+ 	  /* reaper 2026-12-11 (review 2026-12-10 C-7) REAPER-FW-NOTEAR. RFWC <tool> [-t <table>] <chain>: batched, the
+ 	   * chain is DECLARED in the header of its tool / table commit (`:<chain> - [0:0]`: created, or emptied and
+ 	   * refilled in the same step - never empty while hooked); rule by rule, -N and -F at once as before.
+@@ -3025,9 +3029,9 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  "  done\n"
+ 	  "  rm -f \"$RFWBD\".*\n"
+ 	  "  if [ \"$_qok\" != 1 ]; then\n"
+-	  "    logger -t reaper_fw \"batched rule load refused ($_qe) - loading rule by rule\"\n"
++	  "    logger -p user.warning -t reaper_fw \"batched rule load refused ($_qe) - loading rule by rule\"\n"
+ 	  "    if [ -f \"$0\" ]; then export RFW_NOBATCH=1; exec sh \"$0\" \"$@\"; fi\n"
+-	  "    RFW_HARD=$((RFW_HARD+1)); logger -t reaper_fw 'this script could not be run again rule by rule'\n"
++	  "    RFW_HARD=$((RFW_HARD+1)); logger -p user.err -t reaper_fw 'this script could not be run again rule by rule'\n"
+ 	  "  fi\n"
+ 	  "fi\n\n");
+ 
+@@ -3060,7 +3064,7 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	fprintf(f,
+ 	  "echo \"$RFW_FAIL\" > " RFW_FAILCOUNT "\n"
+ 	  "if [ \"$RFW_HARD\" -gt 0 ]; then\n"
+-	  "  logger -t reaper_fw \"$RFW_HARD structural step(s) failed - firewall not active\"\n"
++	  "  logger -p user.err -t reaper_fw \"$RFW_HARD structural step(s) failed - firewall not active\"\n"
+ 	  "  exit 1\n"
+ 	  "fi\n"
+ 	  /* 2026-10-04 (backlog "chain-integrity watchdog covers the Warden drop
+@@ -3082,7 +3086,7 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	  "iptables -t nat -S " RFW_CHAIN_MASQ " >/dev/null 2>&1 && echo \"iptables nat " RFW_CHAIN_MASQ " $(iptables -t nat -S " RFW_CHAIN_MASQ " 2>/dev/null | md5sum | cut -d' ' -f1)\" >> " RFW_DIR "/chainsig.tmp\n"
+ 	  "mv -f " RFW_DIR "/chainsig.tmp " RFW_DIR "/chainsig 2>/dev/null\n"
+ 	  "if [ \"$RFW_FAIL\" -gt 0 ]; then\n"
+-	  "  logger -t reaper_fw \"$RFW_FAIL rule(s) failed to load\"\n"
++	  "  logger -p user.err -t reaper_fw \"$RFW_FAIL rule(s) failed to load\"\n"
+ 	  "  exit 3\n"
+ 	  "fi\n");
+ 	fclose(f);
+@@ -3121,7 +3125,7 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 			  "  if [ -e " RFW_HC_STATE " ] || [ -e $M ]; then\n"
+ 			  "    $T -t nat -C " RFW_CHAIN_HC " -j RETURN 2>/dev/null && continue\n"
+ 			  "    $T -t nat -I " RFW_CHAIN_HC " 1 -j RETURN\n"
+-			  "    logger -t reaper_fw \"intercept gate CLOSED ($F): the watched resolver is not answering over $F (rdnshc) - intercepted ports%s fall through to the router's own DNS until it does\"\n"
++			  "    logger -p user.warning -t reaper_fw \"intercept gate CLOSED ($F): the watched resolver is not answering over $F (rdnshc) - intercepted ports%s fall through to the router's own DNS until it does\"\n"
+ 			  "  else\n"
+ 			  "    $T -t nat -C " RFW_CHAIN_HC " -j RETURN 2>/dev/null || continue\n"
+ 			  "    while $T -t nat -D " RFW_CHAIN_HC " -j RETURN 2>/dev/null; do :; done\n"
+@@ -3213,11 +3217,11 @@ static int rfw_write_lastgood(void)
+ 			 * source left. Abort and leave the previous snapshot standing. */
+ 			const char *bad = rfw_keys[i].file;	/* i is clobbered by the unwind below */
+ 			while (i--) free(vals[i]);
+-			logmessage("reaper_fw", "lastgood snapshot ABORTED: list '%s' exists but could not be read", bad);
++			reaper_log(LOG_ERR, "reaper_fw", "lastgood snapshot ABORTED: list '%s' exists but could not be read", bad);
+ 			return 0;
+ 		}
+ 		vals[i] = strdup(cur);
+-		if (!vals[i]) { while (i--) free(vals[i]); logmessage("reaper_fw", "lastgood snapshot: out of memory"); return 0; }
++		if (!vals[i]) { while (i--) free(vals[i]); reaper_log(LOG_ERR, "reaper_fw", "lastgood snapshot: out of memory"); return 0; }
+ 	}
+ 	/* stage: every key to <key>.tmp. Nothing confirmed is touched yet. */
+ 	for (i = 0; i < RFW_NKEYS; i++) {
+@@ -3238,7 +3242,7 @@ static int rfw_write_lastgood(void)
+ 			snprintf(tmp, sizeof(tmp), "%s/%s.tmp", RFW_LASTGOOD, rfw_keys[i].file);
+ 			unlink(tmp);
+ 		}
+-		logmessage("reaper_fw", "lastgood snapshot NOT saved (write to %s failed - is /jffs full?)"
++		reaper_log(LOG_ERR, "reaper_fw", "lastgood snapshot NOT saved (write to %s failed - is /jffs full?)"
+ 		                        " - the previous confirmed ruleset stays in place", RFW_LASTGOOD);
+ 		return 0;
+ 	}
+@@ -3270,7 +3274,7 @@ static int rfw_write_lastgood(void)
+ 		}
+ 	}
+ 	if (!ok)
+-		logmessage("reaper_fw", "lastgood snapshot incomplete (marker not written) - the next boot re-adopts the files on %s", RFW_LASTGOOD);
++		reaper_log(LOG_ERR, "reaper_fw", "lastgood snapshot incomplete (marker not written) - the next boot re-adopts the files on %s", RFW_LASTGOOD);
+ 	return ok;
+ }
+ 
+@@ -3298,18 +3302,18 @@ static int rfw_readopt_lastgood(void)
+ 	if (have < RFW_NKEYS && nv) return 0;	/* interrupted first migration: nvram still wins */
+ 	snprintf(marker, sizeof(marker), "%s/.committed", RFW_LASTGOOD);
+ 	if ((m = fopen(marker, "w")) == NULL) {
+-		logmessage("reaper_fw", "lastgood marker missing and could not be re-written - firewall lists kept on %s, engine not started from them", RFW_LASTGOOD);
++		reaper_log(LOG_ERR, "reaper_fw", "lastgood marker missing and could not be re-written - firewall lists kept on %s, engine not started from them", RFW_LASTGOOD);
+ 		return -1;
+ 	}
+ 	fchmod(fileno(m), 0600);
+ 	if (fputs("1\n", m) == EOF || fflush(m) != 0 || fsync(fileno(m)) != 0) {
+ 		fclose(m); unlink(marker);
+-		logmessage("reaper_fw", "lastgood marker missing and could not be re-written - firewall lists kept on %s, engine not started from them", RFW_LASTGOOD);
++		reaper_log(LOG_ERR, "reaper_fw", "lastgood marker missing and could not be re-written - firewall lists kept on %s, engine not started from them", RFW_LASTGOOD);
+ 		return -1;
+ 	}
+ 	fclose(m);
+ 	rjf_syncdir(marker);
+-	logmessage("reaper_fw", "WARNING: lastgood marker was missing (an interrupted save) - re-adopted the firewall lists on %s", RFW_LASTGOOD);
++	reaper_log(LOG_WARNING, "reaper_fw", "WARNING: lastgood marker was missing (an interrupted save) - re-adopted the firewall lists on %s", RFW_LASTGOOD);
+ 	return 1;
+ }
+ 
+@@ -3353,7 +3357,7 @@ static void rfw_gen_rollback(void)
+ 	  /* S3 last resort: if even the known-good ruleset will not build, remove
+ 	   * our jumps so the base firewall alone governs the box. Fail OPEN for our
+ 	   * layer, never leave a half-built chain in the path. */
+-	  "  logger -t reaper_fw 'rollback rebuild FAILED - removing our jumps (fail-open)'\n"
++	  "  logger -p user.err -t reaper_fw 'rollback rebuild FAILED - removing our jumps (fail-open)'\n"
+ 	  "  for T in iptables ip6tables; do\n"
+ 	  "    for P in INPUT:" RFW_CHAIN_IN " FORWARD:" RFW_CHAIN_FWD " OUTPUT:" RFW_CHAIN_OUT "; do\n"
+ 	  "      H=\"${P%%%%:*}\"; C=\"${P##*:}\"\n"
+@@ -3667,7 +3671,7 @@ void start_reaper_fw(void)
+ 		 * nvram fallback; stay down and say why - the stock firewall still runs. */
+ 		nvram_set("reaper_fw_active", "0");
+ 		nvram_set("reaper_fw_err", "firewall lists could not be loaded from /jffs (marker missing, /jffs not writable) - engine not started; free space on /jffs and reboot");
+-		logmessage("reaper_fw", "engine NOT started: confirmed lists present on %s but unmarked, and the marker could not be re-written", RFW_LASTGOOD);
++		reaper_log(LOG_ERR, "reaper_fw", "engine NOT started: confirmed lists present on %s but unmarked, and the marker could not be re-written", RFW_LASTGOOD);
+ 		return;
+ 	}
+ 	if (!nvram_match("reaper_fw_enable", "1")) {
+@@ -3717,7 +3721,7 @@ void start_reaper_fw(void)
+ 	 * arm did not survive - this is a boot, and that change was never
+ 	 * confirmed. Clear it so the single-arm CAS is not wedged by a stale flag. */
+ 	if (nvram_match("reaper_fw_armed", "1") && !d_exists(RFW_ARMED)) {
+-		logmessage("reaper_fw", "a change was still awaiting confirmation at reboot"
++		reaper_log(LOG_WARNING, "reaper_fw", "a change was still awaiting confirmation at reboot"
+ 		                        " - booting the last confirmed ruleset instead");
+ 		nvram_set("reaper_fw_armed", "0");
+ 	}
+@@ -3757,11 +3761,11 @@ void start_reaper_fw(void)
+ 			         "%s rule(s) failed to load - the active set is incomplete",
+ 			         n[0] ? n : "some");
+ 			nvram_set("reaper_fw_err", msg);
+-			logmessage("reaper_fw", "%s", msg);
++			reaper_log(LOG_ERR, "reaper_fw", "%s", msg);
+ 			applied = 1;
+ 		}
+ 		else if (code != 0)
+-			logmessage("reaper_fw", "LAN not ready at boot - rules deferred, re-arm on the firewall hook");
++			reaper_log(LOG_INFO, "reaper_fw", "LAN not ready at boot - rules deferred, re-arm on the firewall hook");
+ 		else
+ 			applied = 1;
+ 	}
+@@ -3807,7 +3811,7 @@ void reaper_fw_apply(void)
+ 
+ 	if (!rfw_cfg_load(&c, 0)) return;
+ 	if (!rfw_preflight(&c, why, sizeof(why))) {
+-		logmessage("reaper_fw", "apply REFUSED: %s", why);
++		reaper_log(LOG_ERR, "reaper_fw", "apply REFUSED: %s", why);
+ 		nvram_set("reaper_fw_err", why);
+ 		rfw_cfg_free(&c);
+ 		return;
+@@ -3818,7 +3822,7 @@ void reaper_fw_apply(void)
+ 	/* R5: single-arm compare-and-set. A second apply while one is pending is
+ 	 * refused rather than silently replacing the pending deadline. */
+ 	if (mkdir(RFW_ARMED, 0700) != 0) {
+-		logmessage("reaper_fw", "apply REFUSED: a change is already awaiting confirmation");
++		reaper_log(LOG_WARNING, "reaper_fw", "apply REFUSED: a change is already awaiting confirmation");
+ 		nvram_set("reaper_fw_err", "a change is already awaiting confirmation");
+ 		rfw_cfg_free(&c);
+ 		return;
+@@ -3839,7 +3843,7 @@ void reaper_fw_apply(void)
+ 	 * back is the whole undo (Policy Routing stamps after its work and rolls back instead, rc/reaper_pbr.c). */
+ 	if (!rfw_write_deadline(secs)) {
+ 		rmdir(RFW_ARMED);
+-		logmessage("reaper_fw", "apply REFUSED: the confirm deadline could not be written (is /tmp full?) - nothing was changed");
++		reaper_log(LOG_ERR, "reaper_fw", "apply REFUSED: the confirm deadline could not be written (is /tmp full?) - nothing was changed");
+ 		nvram_set("reaper_fw_err", "the confirm deadline could not be written - nothing was changed");
+ 		rfw_cfg_free(&c);
+ 		return;
+@@ -3861,7 +3865,7 @@ void reaper_fw_apply(void)
+ 		if (code != 0 && code != 3) {
+ 			file_unlock(lock);
+ 			nvram_set("reaper_fw_err", "candidate ruleset failed to build - rolled back");
+-			logmessage("reaper_fw", "candidate ruleset FAILED to build - rolling back now");
++			reaper_log(LOG_ERR, "reaper_fw", "candidate ruleset FAILED to build - rolling back now");
+ 			(void)(reaper_script_ok(RFW_ROLLBACK) && system("sh " RFW_ROLLBACK " 2>/dev/null"));
+ 	reaper_fwsim_kick(1);
+ 			rfw_cfg_free(&c);
+@@ -3877,7 +3881,7 @@ void reaper_fw_apply(void)
+ 			         "%s rule(s) failed to load - review before confirming",
+ 			         n[0] ? n : "some");
+ 			nvram_set("reaper_fw_err", msg);
+-			logmessage("reaper_fw", "%s", msg);
++			reaper_log(LOG_ERR, "reaper_fw", "%s", msg);
+ 		}
+ 	}
+ 	file_unlock(lock);
+@@ -3917,7 +3921,7 @@ void reaper_fw_confirm(void)
+ 		logmessage("reaper_fw", "ruleset confirmed and saved");
+ 	} else {
+ 		nvram_set("reaper_fw_err", "ruleset is live but could not be saved to /jffs - it will not survive a reboot; free space on /jffs, then Apply and Keep again");
+-		logmessage("reaper_fw", "ruleset confirmed but NOT saved - the previous confirmed ruleset is what boots");
++		reaper_log(LOG_ERR, "reaper_fw", "ruleset confirmed but NOT saved - the previous confirmed ruleset is what boots");
+ 	}
+ 	/* the confirmed candidate becomes the boot-time ruleset */
+ 	rename(RFW_CAND, RFW_APPLY);
+@@ -3930,7 +3934,7 @@ void reaper_fw_rollback(void)
+ {
+ 	rfw_cfg_t good;
+ 	if (!f_exists(RFW_ROLLBACK)) {
+-		logmessage("reaper_fw", "rollback requested but no recovery script exists");
++		reaper_log(LOG_ERR, "reaper_fw", "rollback requested but no recovery script exists");
+ 		return;
+ 	}
+ 	(void)(reaper_script_ok(RFW_ROLLBACK) && system("sh " RFW_ROLLBACK " 2>/dev/null"));
+@@ -4001,7 +4005,7 @@ void reaper_fw_nat_reassert(void)
+ 		snprintf(cmd, sizeof(cmd), "grep -q -- '-t nat -I PREROUTING -j " RFW_CHAIN_NAT "' %s 2>/dev/null", live);
+ 		if (f_exists(live) && reaper_script_ok(live) && system(cmd) == 0 &&
+ 		    system("iptables -t nat -C PREROUTING -j " RFW_CHAIN_NAT " 2>/dev/null") != 0) {
+-			logmessage("reaper_fw", "the nat table was replaced - the rules engine's nat chains are put back");
++			reaper_log(LOG_INFO, "reaper_fw", "the nat table was replaced - the rules engine's nat chains are put back");
+ 			snprintf(cmd, sizeof(cmd), "sh %s", live);
+ 			system(cmd);
+ 		}
+diff --git a/release/src/router/rc/reaper_fwlog.c b/release/src/router/rc/reaper_fwlog.c
+index b818e24094b..dfbe791edcf 100644
+--- a/release/src/router/rc/reaper_fwlog.c
++++ b/release/src/router/rc/reaper_fwlog.c
+@@ -152,7 +152,7 @@ static void rfl_set_path(int nflog, const char *why)
+ 	if (nflog && last && now - last < RFL_UPGUARD && now >= last)
+ 		return;
+ 	if (rfl_write(RFL_PATH, nflog ? "nflog\n" : "log\n") != 0) {
+-		logmessage("fwlog", "could not write %s: %s", RFL_PATH, strerror(errno));
++		reaper_log(LOG_ERR, "fwlog", "could not write %s: %s", RFL_PATH, strerror(errno));
+ 		return;
+ 	}
+ 	snprintf(t, sizeof(t), "%ld\n", (long)now);
+@@ -247,7 +247,7 @@ void reaper_fwlog_watch(void)
+ 			seen_upd = rfl_upd;
+ 			seen_at = up ? up : 1;
+ 		} else if (up - seen_at >= RFL_HUNG) {
+-			logmessage("fwlog", "the firewall log collector runs but has reported nothing for %ld s - replacing it", up - seen_at);
++			reaper_log(LOG_WARNING, "fwlog", "the firewall log collector runs but has reported nothing for %ld s - replacing it", up - seen_at);
+ 			if (rfl_pid > 1)
+ 				kill(rfl_pid, SIGKILL);
+ 			seen_at = 0;
+@@ -257,7 +257,7 @@ void reaper_fwlog_watch(void)
+ 	if (rfl_nflog()) {
+ 		if (alive != 1 && now - kicked >= 4) {
+ 			/* lines are being lost right now: restart it (rflog_sync falls back if that fails) */
+-			logmessage("fwlog", "the firewall log collector stopped - restarting it");
++			reaper_log(LOG_WARNING, "fwlog", "the firewall log collector stopped - restarting it");
+ 			notify_rc("restart_rflog");
+ 			kicked = now;
+ 		}
+diff --git a/release/src/router/rc/reaper_hook.c b/release/src/router/rc/reaper_hook.c
+index ac97fa73e37..d61396c4d6e 100644
+--- a/release/src/router/rc/reaper_hook.c
++++ b/release/src/router/rc/reaper_hook.c
+@@ -34,7 +34,7 @@ void reaper_hook_gen(void)
+ 	  "GKIFS=\"\"; [ -r " GK_IFS_FILE " ] && GKIFS=\"$(head -c 512 " GK_IFS_FILE " 2>/dev/null)\"\n"
+ 	  /* charset gate: interface names only (the file is ours, but it is on tmpfs) */
+ 	  "[ -n \"$(printf '%s' \"$GKIFS\" | tr -d -- '-A-Za-z0-9_. ')\" ] && GKIFS=\"\"\n"
+-	  "if [ -z \"$GKIFS\" ] && iptables -nL REAPER_GKF >/dev/null 2>&1; then logger -t reaper 'hook: Gatekeeper chains present but no interface list - gkd self-heal will re-apply'; fi\n"
++	  "if [ -z \"$GKIFS\" ] && iptables -nL REAPER_GKF >/dev/null 2>&1; then logger -p user.warning -t reaper 'hook: Gatekeeper chains present but no interface list - gkd self-heal will re-apply'; fi\n"
+ 	  /* 2026-09-17: WHERE to pin. Position 1 was the rule since v2.6.2, and
+ 	   * rwatch 3d learned in v3.1.3 that it is stronger than what it protects:
+ 	   * a narrow carve-out, or a chain the operator declared in front_exempt,
+@@ -126,7 +126,7 @@ void reaper_hook_gen(void)
+ 	  "    # delete-all-then-insert: -C is position-blind, and a raced apply\n"
+ 	  "    # could have left two jumps\n"
+ 	  "    while $T -D \"$H\" -j \"$C\" 2>/dev/null; do :; done\n"
+-	  "    $T -I \"$H\" \"$_pos\" -j \"$C\" 2>/dev/null || $T -I \"$H\" 1 -j \"$C\" 2>/dev/null || logger -t reaper \"hook: $T -I $H -j $C FAILED\"\n"
++	  "    $T -I \"$H\" \"$_pos\" -j \"$C\" 2>/dev/null || $T -I \"$H\" 1 -j \"$C\" 2>/dev/null || logger -p user.err -t reaper \"hook: $T -I $H -j $C FAILED\"\n"
+ 	  "  done\n"
+ 	  "}\n"
+ 	  /* REAPER-HOOK-ATOMIC (review 2026-12-10 C-1). Every layer apply ends with this script, and it used to empty
+@@ -202,7 +202,7 @@ void reaper_hook_gen(void)
+ 	  "    usleep 50000 2>/dev/null\n"
+ 	  "  done\n"
+ 	  "  if [ \"$_ok\" != 1 ]; then\n"
+-	  "    $T -S INPUT >/dev/null 2>&1 && logger -t reaper \"hook: $T front chains were not loaded in one step - rule by rule\"\n"
++	  "    $T -S INPUT >/dev/null 2>&1 && logger -p user.warning -t reaper \"hook: $T front chains were not loaded in one step - rule by rule\"\n"
+ 	  "    _hook_legacy \"$T\"\n"
+ 	  "  fi\n"
+ 	  "done\n"
+diff --git a/release/src/router/rc/reaper_ledns.c b/release/src/router/rc/reaper_ledns.c
+index 50ab850889b..b700b255024 100644
+--- a/release/src/router/rc/reaper_ledns.c
++++ b/release/src/router/rc/reaper_ledns.c
+@@ -353,7 +353,7 @@ static int ld_run(void)
+ 	snprintf(prov, sizeof(prov), "%s", nvram_safe_get("reaper_ledns_provider"));
+ 	if (!(p = ld_prov_of(prov)) || !reaper_ledns_domain_ok(dom, prov) || !reaper_ledns_token_ok(tok)) {
+ 		ld_state("fail", "The provider, domain name or API token is missing or not valid", 1);
+-		logmessage("ledns", "Let's Encrypt (DNS): not requested - provider, domain name or API token missing or not valid");
++		reaper_log(LOG_ERR, "ledns", "Let's Encrypt (DNS): not requested - provider, domain name or API token missing or not valid");
+ 		return 1;
+ 	}
+ 	if (reaper_secure_dir(REAPER_TMPDIR, 0700) != 0 || ld_home() != 0)
+@@ -391,7 +391,7 @@ static int ld_run(void)
+ 	if (rc != 0 && rc != 2) {
+ 		ld_last_error(err, sizeof(err), rc);
+ 		ld_state("fail", err, 1);
+-		logmessage("ledns", "Let's Encrypt (DNS): %s failed - %s", dom, nvram_safe_get("reaper_ledns_err"));
++		reaper_log(LOG_ERR, "ledns", "Let's Encrypt (DNS): %s failed - %s", dom, nvram_safe_get("reaper_ledns_err"));
+ 		close(lock);
+ 		return 1;
+ 	}
+@@ -399,7 +399,7 @@ static int ld_run(void)
+ 	r = ld_install();
+ 	if (r < 0) {
+ 		ld_state("fail", "The new certificate could not be installed", 1);
+-		logmessage("ledns", "Let's Encrypt (DNS): %s - the certificate could not be installed", dom);
++		reaper_log(LOG_ERR, "ledns", "Let's Encrypt (DNS): %s - the certificate could not be installed", dom);
+ 	} else if (r > 0) {
+ 		ld_state("ok", "", 1);
+ 		logmessage("ledns", "Let's Encrypt (DNS): certificate for %s installed", dom);
+diff --git a/release/src/router/rc/reaper_meshchan.c b/release/src/router/rc/reaper_meshchan.c
+index d5300b34097..2a7ce2c40d3 100644
+--- a/release/src/router/rc/reaper_meshchan.c
++++ b/release/src/router/rc/reaper_meshchan.c
+@@ -943,7 +943,7 @@ static int mc_load(struct mc_nodes *nds, int held[MC_NB])
+ 		close(lock);
+ 	} else {
+ 		n = 0;	/* the kept snapshot, below */
+-		logmessage("reaper_bwfloor", "the AiMesh controller holds its channel file - the kept node plan is used this time");
++		reaper_log(LOG_INFO, "reaper_bwfloor", "the AiMesh controller holds its channel file - the kept node plan is used this time");
+ 	}
+ 	m = mc_snap_load(have, sizeof(have));
+ 	if (n) {
+@@ -953,7 +953,7 @@ static int mc_load(struct mc_nodes *nds, int held[MC_NB])
+ 			const struct mc_nodes *pp = (changed && m && mc_parse_json(have, &prev) == 0) ? &prev : NULL;
+ 
+ 			if (mc_nop_update(rec, sizeof(rec), pp, nds, now, MC_NOP_HOLD, fresh, sizeof(fresh)) > 0)
+-				logmessage("reaper_bwfloor", "an AiMesh node stopped listing channels it had (a radar detection's 30 min lock-out on the node, most likely): %s - held out of the plan for %ld h after the last drop, so the picker does not follow the cycle",
++				reaper_log(LOG_WARNING, "reaper_bwfloor", "an AiMesh node stopped listing channels it had (a radar detection's 30 min lock-out on the node, most likely): %s - held out of the plan for %ld h after the last drop, so the picker does not follow the cycle",
+ 					   fresh, MC_NOP_HOLD / 3600);
+ 			if (changed) {
+ 				mkdir(MC_REC, 0755);
+@@ -1244,7 +1244,7 @@ int reaper_meshchan_excl(int u, const char *ifn, int band, int floor,
+ 		mc_write(u, &st, list, ndlist, lifted);
+ 		mc_status(u, "unavailable");
+ 		if (!mc_said(u, "unavail", st.sig))
+-			logmessage("reaper_bwfloor", "wl%d: no channel both this radio and the %d AiMesh node(s) can use is left%s after the existing exclusions - the node fit is not applied", u, st.nodes, floor ? " at 80 MHz or wider" : "");
++			reaper_log(LOG_WARNING, "reaper_bwfloor", "wl%d: no channel both this radio and the %d AiMesh node(s) can use is left%s after the existing exclusions - the node fit is not applied", u, st.nodes, floor ? " at 80 MHz or wider" : "");
+ 		return -1;
+ 	}
+ 
+@@ -1274,10 +1274,10 @@ int reaper_meshchan_excl(int u, const char *ifn, int band, int floor,
+ 			u, st.nodes, st.how, compat, n, excl, hs, st.mld ? ", MLO on" : "");
+ 	/* the count is 0 for either reason; say which, or the log claims DFS it cannot know */
+ 	if (loaded && !nondfs && dfsunk && !mc_said(u, "dfsunk", st.sig))
+-		logmessage("reaper_bwfloor", "wl%d: this router's own channel list is missing from the AiMesh lists, so the DFS status of %d node-usable chanspec(s) is unknown - they count as DFS: nothing is allowed again and the radio is not moved until the list returns; the picker still chooses",
++		reaper_log(LOG_WARNING, "reaper_bwfloor", "wl%d: this router's own channel list is missing from the AiMesh lists, so the DFS status of %d node-usable chanspec(s) is unknown - they count as DFS: nothing is allowed again and the radio is not moved until the list returns; the picker still chooses",
+ 			u, dfsunk);
+ 	else if (loaded && !nondfs && !mc_said(u, "nondfs", st.sig))
+-		logmessage("reaper_bwfloor", "wl%d: every channel the %d AiMesh node(s) can use%s is a DFS channel after the existing exclusions%s - the radio has no non-DFS channel to fall back to for them; a fixed bandwidth or a manual channel lifts the stock Auto-width exclusions",
++		reaper_log(LOG_WARNING, "reaper_bwfloor", "wl%d: every channel the %d AiMesh node(s) can use%s is a DFS channel after the existing exclusions%s - the radio has no non-DFS channel to fall back to for them; a fixed bandwidth or a manual channel lifts the stock Auto-width exclusions",
+ 			u, st.nodes, floor ? " at 80 MHz or wider" : "", st.mld ? " (MLO on)" : "");
+ 	return excl;
+ }
+diff --git a/release/src/router/rc/reaper_mloboot.c b/release/src/router/rc/reaper_mloboot.c
+index 7912d915190..f61a4aaa6b6 100644
+--- a/release/src/router/rc/reaper_mloboot.c
++++ b/release/src/router/rc/reaper_mloboot.c
+@@ -152,7 +152,7 @@ void reaper_mlo_coldboot_check(void)
+ 	free(klog);
+ 	nvram_set("reaper_mlo_coldboot_owed", owed ? "1" : "0");
+ 	if (owed)
+-		logmessage("mlo", "MLO is on, but this start was a restart without a power-off (reset status %s) and the "
++		reaper_log(LOG_ERR, "mlo", "MLO is on, but this start was a restart without a power-off (reset status %s) and the "
+ 			   "radios' MLO link did not form: Wi-Fi may accept no devices. Unplug the router for about 10 seconds "
+ 			   "and plug it back in; a restart from the web page is not enough.", rs);
+ }
+diff --git a/release/src/router/rc/reaper_mountflags.c b/release/src/router/rc/reaper_mountflags.c
+index b5e792777e1..0a21ac4ce4d 100644
+--- a/release/src/router/rc/reaper_mountflags.c
++++ b/release/src/router/rc/reaper_mountflags.c
+@@ -62,7 +62,7 @@ void reaper_mount_harden(const char *path)
+ 		return;
+ 	if (statvfs(path, &vf) != 0) {
+ 		e = errno;
+-		logmessage("reaper", "cannot read the mount flags of %s: %s (errno %d)", path, strerror(e), e);
++		reaper_log(LOG_WARNING, "reaper", "cannot read the mount flags of %s: %s (errno %d)", path, strerror(e), e);
+ 		return;
+ 	}
+ 	if ((vf.f_flag & ST_NOSUID) && (vf.f_flag & ST_NODEV))
+@@ -86,6 +86,6 @@ void reaper_mount_harden(const char *path)
+ 
+ 	if (mount(NULL, path, NULL, fl, NULL) != 0) {
+ 		e = errno;
+-		logmessage("reaper", "cannot set nosuid,nodev on %s: %s (errno %d)", path, strerror(e), e);
++		reaper_log(LOG_WARNING, "reaper", "cannot set nosuid,nodev on %s: %s (errno %d)", path, strerror(e), e);
+ 	}
+ }
+diff --git a/release/src/router/rc/reaper_pbr.c b/release/src/router/rc/reaper_pbr.c
+index 46066ba4d0b..f527972da7e 100644
+--- a/release/src/router/rc/reaper_pbr.c
++++ b/release/src/router/rc/reaper_pbr.c
+@@ -478,21 +478,21 @@ static void ppbr_emit_skip_helpers(FILE *f)
+ 	  "    case \"$_qa\" in ''|*[!A-Za-z0-9_./:,+=@!-]*) _ql=\"$_ql \\\"$_qa\\\"\";; *) _ql=\"$_ql $_qa\";; esac\n"
+ 	  "  done; echo \"${_ql# }\" >> \"$_qf\"; }\n"
+ 	  "pbr_add() { if [ \"$PBRB\" = 1 ]; then _pbrq \"$@\"; else \"$@\"; fi; }\n"
+-	  "pbr_rule() { NEXPECT=$((NEXPECT+1)); if [ \"$PBRB\" = 1 ]; then _pbrq \"$@\"; return 0; fi; \"$@\" || { NFAIL=$((NFAIL+1)); logger -t reaper_pbr \"rule failed: $*\"; }; }\n"
++	  "pbr_rule() { NEXPECT=$((NEXPECT+1)); if [ \"$PBRB\" = 1 ]; then _pbrq \"$@\"; return 0; fi; \"$@\" || { NFAIL=$((NFAIL+1)); logger -p user.err -t reaper_pbr \"rule failed: $*\"; }; }\n"
+ 	  /* v3.1.5 (review R07): the `ip rule` lines were the one thing this script
+ 	   * never checked, and expect_rules was a COUNT OF WHAT SURVIVED (`ip rule
+ 	   * show | grep -c`), so a routing rule that failed to install matched its
+ 	   * own absence: exit 0, no E_PARTIAL, nothing for rwatch to heal - mark
+ 	   * rules live, the lookup/prohibit they point at missing. Same shape as
+ 	   * pbr_rule: count what was MEANT to load, per family, name what did not. */
+-	  "pbr_route() { case \"$1\" in -4) NROUTE4=$((NROUTE4+1));; -6) NROUTE6=$((NROUTE6+1));; esac; ip \"$@\" || { NFAIL=$((NFAIL+1)); logger -t reaper_pbr \"route failed: ip $*\"; }; }\n"
++	  "pbr_route() { case \"$1\" in -4) NROUTE4=$((NROUTE4+1));; -6) NROUTE6=$((NROUTE6+1));; esac; ip \"$@\" || { NFAIL=$((NFAIL+1)); logger -p user.err -t reaper_pbr \"route failed: ip $*\"; }; }\n"
+ 	  "pbr_skip_add() {\n"
+ 	  "  [ -w \"$SKIP\" ] || return 0\n"
+ 	  /* v3.1.7: a down interface is not a failure, but it is not nothing either -
+ 	   * record the entry as `pending` so the diag can show it; start_wgc() now
+ 	   * re-runs this script when the interface appears, which turns it into
+ 	   * `new`. */
+-	  "  if [ -n \"$2\" ] && [ ! -d /sys/class/net/\"$2\" ]; then echo \"$1 pending\" >> \"$SKIPREC\"; logger -t reaper_pbr \"WireGuard iface $2 down - $1 skip-bypass not installed yet (installed when the client starts)\"; return 0; fi\n"
++	  "  if [ -n \"$2\" ] && [ ! -d /sys/class/net/\"$2\" ]; then echo \"$1 pending\" >> \"$SKIPREC\"; logger -p user.info -t reaper_pbr \"WireGuard iface $2 down - $1 skip-bypass not installed yet (installed when the client starts)\"; return 0; fi\n"
+ 	  /* v3.3.4 (R07 second half): an entry that is already in the table and that
+ 	   * the PREVIOUS apply added is still OURS - record it `new` again, so the
+ 	   * next prune may drop it; `pre` stays what it was: somebody else's. */
+@@ -518,11 +518,11 @@ static void ppbr_emit_skip_helpers(FILE *f)
+ 	   * routing rules still go in: for a non-accelerated flow they are right,
+ 	   * and withholding them would send everything out the WAN instead. */
+ 	  "  if [ \"$_u\" -ge 8 ]; then\n"
+-	  "    logger -t reaper_pbr \"blog skip table full for IPv$_fam ($_u/8) - WireGuard bypass for $1 NOT installed: accelerated flows may miss the tunnel (free a VPN Director/WireGuard slot, then apply again)\"; NFAIL=$((NFAIL+1)); SKIPFAIL=1; return 1\n"
++	  "    logger -p user.err -t reaper_pbr \"blog skip table full for IPv$_fam ($_u/8) - WireGuard bypass for $1 NOT installed: accelerated flows may miss the tunnel (free a VPN Director/WireGuard slot, then apply again)\"; NFAIL=$((NFAIL+1)); SKIPFAIL=1; return 1\n"
+ 	  "  fi\n"
+ 	  "  printf 'add %%s ' \"$1\" > \"$SKIP\" 2>/dev/null\n"
+ 	  "  if grep -qsx -- \"$1\" \"$SKIP\"; then echo \"$1 new\" >> \"$SKIPREC\"\n"
+-	  "  else logger -t reaper_pbr \"blog skip table rejected $1 - WireGuard bypass NOT installed: accelerated flows may miss the tunnel\"; NFAIL=$((NFAIL+1)); SKIPFAIL=1; return 1; fi\n"
++	  "  else logger -p user.err -t reaper_pbr \"blog skip table rejected $1 - WireGuard bypass NOT installed: accelerated flows may miss the tunnel\"; NFAIL=$((NFAIL+1)); SKIPFAIL=1; return 1; fi\n"
+ 	  "}\n");
+ }
+ 
+@@ -583,7 +583,7 @@ static int ppbr_resolve_object(const char *name, char *out, size_t ol)
+ 	out[0] = 0;
+ 	for (tok = strtok_r(members, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+ 		if (!ppbr_obj_type(tok, type, sizeof(type)) || !ppbr_obj_routable(type)) {
+-			logmessage("reaper_pbr", "group %s: member %s skipped (not an address, domain, ASN or country object)", name, tok);
++			reaper_log(LOG_WARNING, "reaper_pbr", "group %s: member %s skipped (not an address, domain, ASN or country object)", name, tok);
+ 			continue;
+ 		}
+ 		if (len + strlen(tok) + 2 > ol) break;
+@@ -757,7 +757,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 
+ 			if (!*rec) continue;                    /* empty record between separators */
+ 			if (nrules >= PPBR_MAX_RULES) {
+-				logmessage("reaper_pbr", "rule cap (%d) reached - extra rules dropped", PPBR_MAX_RULES);
++				reaper_log(LOG_ERR, "reaper_pbr", "rule cap (%d) reached - extra rules dropped", PPBR_MAX_RULES);
+ 				break;
+ 			}
+ 			/* split on '>' into exactly 7 fields; vstrsep PRESERVES empty fields
+@@ -775,7 +775,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 			int multi = !strcmp(seltype, "src");
+ 			if (!strcmp(seltype, "ipset") || !strcmp(seltype, "domain")) {
+ 				if (ppbr_resolve_object(selval, objnames, sizeof(objnames)) <= 0) {
+-					logmessage("reaper_pbr", "rule '%s': %s - rule dropped", desc, objnames);
++					reaper_log(LOG_ERR, "reaper_pbr", "rule '%s': %s - rule dropped", desc, objnames);
+ 					continue;
+ 				}
+ 				entsrc = objnames; multi = 1;
+@@ -783,7 +783,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 
+ 			tr = ppbr_target(target, &code, &tbl, &fc, &wg);
+ 			if (tr == 0) {
+-				logmessage("reaper_pbr", "unknown target '%s' - rule dropped", target);
++				reaper_log(LOG_ERR, "reaper_pbr", "unknown target '%s' - rule dropped", target);
+ 				continue;
+ 			}
+ 			{
+@@ -800,7 +800,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 				if (!*ent) continue;
+ 				if (!multi && nent) break;   /* single-valued types */
+ 				if (!ppbr_selector(sel4, sel6, sizeof(sel4), seltype, ent, skipnet, sizeof(skipnet))) {
+-					logmessage("reaper_pbr", "bad selector %s/%s - entry dropped", seltype, ent);
++					reaper_log(LOG_WARNING, "reaper_pbr", "bad selector %s/%s - entry dropped", seltype, ent);
+ 					nbad++;
+ 					continue;
+ 				}
+@@ -835,7 +835,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 			}
+ 			free(ents);
+ 			if (!nent) {
+-				logmessage("reaper_pbr", "rule '%s' has no usable selector entry - rule dropped", desc);
++				reaper_log(LOG_ERR, "reaper_pbr", "rule '%s' has no usable selector entry - rule dropped", desc);
+ 				continue;
+ 			}
+ 			if (wg) wg_rules++;
+@@ -874,7 +874,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 	  "  for T in iptables ip6tables; do\n"
+ 	  "    $T -t mangle -C PREROUTING -j " PPBR_CHAIN " 2>/dev/null || PBR_RULES_ONLY=\n"
+ 	  "  done\n"
+-	  "  [ -n \"$PBR_RULES_ONLY\" ] || { logger -t reaper_pbr 'the mark chain is not hooked - doing the whole job, not the routing rules alone'; [ -n \"$PBR_SETS_DONE\" ] || pbr_sets; }\n"
++	  "  [ -n \"$PBR_RULES_ONLY\" ] || { logger -p user.info -t reaper_pbr 'the mark chain is not hooked - doing the whole job, not the routing rules alone'; [ -n \"$PBR_SETS_DONE\" ] || pbr_sets; }\n"
+ 	  "fi\n"
+ 	  "if [ -z \"$PBR_RULES_ONLY\" ]; then\n", nrules);
+ 	fprintf(f,
+@@ -948,7 +948,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 		/* P6: VPN Director's "all LAN" bypass, computed at run time so a LAN
+ 		 * re-address is followed on the next apply. */
+ 		fprintf(f,
+-		  "if [ -n \"$LANNET\" ]; then pbr_skip_add \"$LANNET\"; else logger -t reaper_pbr \"LAN network unknown - the LAN-wide WireGuard bypass could not be installed\"; NFAIL=$((NFAIL+1)); SKIPFAIL=1; fi\n");
++		  "if [ -n \"$LANNET\" ]; then pbr_skip_add \"$LANNET\"; else logger -p user.err -t reaper_pbr \"LAN network unknown - the LAN-wide WireGuard bypass could not be installed\"; NFAIL=$((NFAIL+1)); SKIPFAIL=1; fi\n");
+ 	}
+ 
+ 	fprintf(f,
+@@ -969,9 +969,9 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 	  "  done\n"
+ 	  "  rm -f \"$PBRBD\".*\n"
+ 	  "  if [ \"$_qok\" != 1 ]; then\n"
+-	  "    logger -t reaper_pbr \"batched rule load refused ($_qe) - loading rule by rule\"\n"
++	  "    logger -p user.warning -t reaper_pbr \"batched rule load refused ($_qe) - loading rule by rule\"\n"
+ 	  "    if [ -f \"$0\" ]; then export PBR_NOBATCH=1 PBR_SETS_DONE=1; exec sh \"$0\" \"$@\"; fi\n"
+-	  "    NFAIL=$((NFAIL+1)); logger -t reaper_pbr 'this script could not be run again rule by rule'\n"
++	  "    NFAIL=$((NFAIL+1)); logger -p user.err -t reaper_pbr 'this script could not be run again rule by rule'\n"
+ 	  "  fi\n"
+ 	  "fi\n");
+ 
+@@ -987,9 +987,9 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 	  "  while $T -t mangle -D PREROUTING -j $O 2>/dev/null; do :; done\n"
+ 	  "  [ \"$PBR_NRULES\" -gt 0 ] || while $T -t mangle -D PREROUTING -j $C 2>/dev/null; do :; done\n"
+ 	  "  $T -t mangle -F $O 2>/dev/null; $T -t mangle -X $O 2>/dev/null\n"
+-	  "  [ \"$C\" = " PPBR_CHAIN " ] || $T -t mangle -E $C " PPBR_CHAIN " 2>/dev/null || logger -t reaper_pbr \"$T: could not rename $C to " PPBR_CHAIN " - the live chain keeps the staging name until the next apply\"\n"
++	  "  [ \"$C\" = " PPBR_CHAIN " ] || $T -t mangle -E $C " PPBR_CHAIN " 2>/dev/null || logger -p user.err -t reaper_pbr \"$T: could not rename $C to " PPBR_CHAIN " - the live chain keeps the staging name until the next apply\"\n"
+ 	  /* the jump is what makes any of this matter: its absence is a counted failure (E_PARTIAL, rwatch heals) */
+-	  "  if [ \"$PBR_NRULES\" -gt 0 ] && ! $T -t mangle -S PREROUTING 2>/dev/null | grep -qE '^-A PREROUTING -j " PPBR_CHAIN "(_N)?$'; then NFAIL=$((NFAIL+1)); logger -t reaper_pbr \"$T: the PREROUTING jump to " PPBR_CHAIN " is missing after the swap-in\"; fi\n"
++	  "  if [ \"$PBR_NRULES\" -gt 0 ] && ! $T -t mangle -S PREROUTING 2>/dev/null | grep -qE '^-A PREROUTING -j " PPBR_CHAIN "(_N)?$'; then NFAIL=$((NFAIL+1)); logger -p user.err -t reaper_pbr \"$T: the PREROUTING jump to " PPBR_CHAIN " is missing after the swap-in\"; fi\n"
+ 	  "done\n"
+ 	  "fi\n");	/* REAPER-PBR-ONCE: end of the first part the routing-rules-only mode skips */
+ 
+@@ -1104,7 +1104,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 		  "  case $T in iptables) _g=\"$_g4\";; *) _g=\"$_g6\";; esac\n"
+ 		  "  if [ -n \"$_g\" ]; then\n"
+ 		  "    { echo '*filter'; echo ':REAPER_PBRD - [0:0]'; printf '%%s' \"$_g\"; echo COMMIT; } | $T-restore --noflush 2>/dev/null \\\n"
+-		  "      || { NFAIL=$((NFAIL+1)); logger -t reaper_pbr \"$T: the lookup guard of the tunnels could not be loaded\"; }\n"
++		  "      || { NFAIL=$((NFAIL+1)); logger -p user.err -t reaper_pbr \"$T: the lookup guard of the tunnels could not be loaded\"; }\n"
+ 		  "  elif $T -nL REAPER_PBRD >/dev/null 2>&1; then\n"
+ 		  "    while $T -D " REAPER_HOOK_IN " -j REAPER_PBRD 2>/dev/null; do :; done\n"
+ 		  "    $T -F REAPER_PBRD 2>/dev/null; $T -X REAPER_PBRD 2>/dev/null\n"
+@@ -1130,7 +1130,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 	   * (expect, above) and the last whole run's failure count stay what that run wrote; a routing rule that did
+ 	   * not go back in is named above, counted in expect_rules for the watchdog, and is this run's exit 2. */
+ 	  "if [ -n \"$PBR_RULES_ONLY\" ]; then\n"
+-	  "  if [ \"$NFAIL\" -gt 0 ]; then logger -t reaper_pbr \"$NFAIL routing rule(s) could not be put back after the routing table was rebuilt - see the lines above; the watchdog retries\"; exit 2; fi\n"
++	  "  if [ \"$NFAIL\" -gt 0 ]; then logger -p user.err -t reaper_pbr \"$NFAIL routing rule(s) could not be put back after the routing table was rebuilt - see the lines above; the watchdog retries\"; exit 2; fi\n"
+ 	  "  exit 0\n"
+ 	  "fi\n"
+ 	  "echo $NFAIL > " PPBR_DIR "/failcount\n"
+@@ -1140,7 +1140,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 	   * ppbr_run()'s callers keep the old arm-and-let-rwatch-retry behaviour
+ 	   * on 2 (only a hard failure rolls back) but now SAY so (E_PARTIAL);
+ 	   * the revert script treats it as a failed revert. */
+-	  "if [ \"$NFAIL\" -gt 0 ]; then logger -t reaper_pbr \"$NFAIL failure(s) loading $NEXPECT mark rule(s), $((NROUTE4+NROUTE6)) routing rule(s) and the WireGuard bypasses - see the lines above; the watchdog retries what it can\"; exit 2; fi\n"
++	  "if [ \"$NFAIL\" -gt 0 ]; then logger -p user.err -t reaper_pbr \"$NFAIL failure(s) loading $NEXPECT mark rule(s), $((NROUTE4+NROUTE6)) routing rule(s) and the WireGuard bypasses - see the lines above; the watchdog retries what it can\"; exit 2; fi\n"
+ 	  "exit 0\n");
+ 	fclose(f);
+ 	if (rename(tmp, path) != 0) { unlink(tmp); return 0; }
+@@ -1209,7 +1209,7 @@ static int ppbr_write_lastgood(const char *rulelist)
+ 		}
+ 	}
+ 	if (!ok)
+-		logmessage("reaper_pbr", "lastgood snapshot incomplete - boot will fall back to nvram");
++		reaper_log(LOG_WARNING, "reaper_pbr", "lastgood snapshot incomplete - boot will fall back to nvram");
+ 	return ok;
+ }
+ 
+@@ -1261,7 +1261,7 @@ static int ppbr_gen_rollback(void)
+ 	  "nvram set reaper_pbr_armed=0\n"
+ 	  "if [ \"$_rc\" != 0 ]; then\n"
+ 	  "  nvram set reaper_pbr_err=E_REVERT\n"
+-	  "  logger -t reaper_pbr \"commit-confirm: REVERT FAILED (rc=$_rc, $_nf rule(s) failed) - policy routing state is UNKNOWN; apply and keep again, or reboot\"\n"
++	  "  logger -p user.err -t reaper_pbr \"commit-confirm: REVERT FAILED (rc=$_rc, $_nf rule(s) failed) - policy routing state is UNKNOWN; apply and keep again, or reboot\"\n"
+ 	  "else\n"
+ 	  "  logger -t reaper_pbr 'commit-confirm: reverted to the last confirmed routing rules'\n"
+ 	  "fi\n"
+@@ -1518,7 +1518,7 @@ void reaper_pbr_nodns(int unit, int up)
+ 		if (reaper_secure_dir(PPBR_DIR, 0700) != 0)	/* tmp hardening: never a plain mkdir in /tmp */
+ 			return;
+ 		f_write_string(flag, "1\n", 0, 0600);
+-		logmessage("reaper_pbr", "OpenVPN client %d is set to use its own DNS only, but the server sent no DNS server: devices routed to it use the router's resolver until it does", unit);
++		reaper_log(LOG_WARNING, "reaper_pbr", "OpenVPN client %d is set to use its own DNS only, but the server sent no DNS server: devices routed to it use the router's resolver until it does", unit);
+ 	} else
+ 		unlink(flag);
+ 	reaper_pbr_reassert();
+@@ -1553,16 +1553,16 @@ void reaper_pbr_regen(void)
+ 		int plock = file_lock("reaper_pbr"), rc;
+ 		if (!d_exists(PPBR_ARMED)) { file_unlock(plock); return; }
+ 		if (!ppbr_gen_rollback())
+-			logmessage("reaper_pbr", "VPN settings changed while a routing change awaits confirmation - the recovery script could not be refreshed (a Revert restores the previous switch state)");
++			reaper_log(LOG_WARNING, "reaper_pbr", "VPN settings changed while a routing change awaits confirmation - the recovery script could not be refreshed (a Revert restores the previous switch state)");
+ 		if (ppbr_cfg_load(&c, 0)) {
+ 			if (c.enable) reaper_fw_sets_only();
+ 			if (ppbr_gen(PPBR_CAND, !c.enable, &c)) {
+ 				rc = ppbr_run(PPBR_CAND, c.enable);
+ 				if (rc == 2) {
+ 					nvram_set("reaper_pbr_err", "E_PARTIAL");
+-					logmessage("reaper_pbr", "VPN settings changed while a routing change awaits confirmation - the pending rules follow it (some rules failed to load)");
++					reaper_log(LOG_WARNING, "reaper_pbr", "VPN settings changed while a routing change awaits confirmation - the pending rules follow it (some rules failed to load)");
+ 				} else if (rc != 0) {
+-					logmessage("reaper_pbr", "the pending candidate FAILED to re-run after a VPN settings change - rolling back now");
++					reaper_log(LOG_ERR, "reaper_pbr", "the pending candidate FAILED to re-run after a VPN settings change - rolling back now");
+ 					ppbr_rollback_run(1);   /* takes the arm token */
+ 					nvram_set("reaper_pbr_err", "E_RUN");
+ 				} else
+@@ -1594,7 +1594,7 @@ void start_reaper_pbr(void)
+ 	 * so flag-without-marker means "never confirmed" - clear the flag so the
+ 	 * single-arm CAS is not wedged. */
+ 	if (nvram_match("reaper_pbr_armed", "1") && !d_exists(PPBR_ARMED)) {
+-		logmessage("reaper_pbr", "a change was still awaiting confirmation at reboot - booting the last confirmed rules instead");
++		reaper_log(LOG_WARNING, "reaper_pbr", "a change was still awaiting confirmation at reboot - booting the last confirmed rules instead");
+ 		nvram_set("reaper_pbr_armed", "0");
+ 	}
+ 	from_good = ppbr_lastgood_ok();
+@@ -1625,13 +1625,13 @@ void start_reaper_pbr(void)
+ 		 * snapshot simply vanished, no rules and no log, while the caller
+ 		 * still saw "Done." Only fires when there was actually something to
+ 		 * drop, so a normal boot stays quiet. */
+-		logmessage("reaper_pbr", "a rule list was left in nvram - ignoring it, " REAPER_PBR_RL " is authoritative; edit the rules on the Policy Routing page");
++		reaper_log(LOG_WARNING, "reaper_pbr", "a rule list was left in nvram - ignoring it, " REAPER_PBR_RL " is authoritative; edit the rules on the Policy Routing page");
+ 		nvram_unset("reaper_pbr_rulelist");
+ 		nvram_commit();
+ 	}
+ 	unlink(REAPER_PBR_DRAFT);                  /* a draft never survives a boot */
+ 	if (!ppbr_cfg_load(&c, from_good)) {
+-		logmessage("reaper_pbr", "boot: the %s config could not be read - policy routing NOT started", from_good ? "confirmed" : "nvram");
++		reaper_log(LOG_ERR, "reaper_pbr", "boot: the %s config could not be read - policy routing NOT started", from_good ? "confirmed" : "nvram");
+ 		return;
+ 	}
+ 	if (from_good) {
+@@ -1642,7 +1642,7 @@ void start_reaper_pbr(void)
+ 		 * disappeared with no record. Logs only on a real divergence. */
+ 		const char *want = c.enable ? "1" : "0";
+ 		if (!nvram_match("reaper_pbr_enable", want))
+-			logmessage("reaper_pbr", "nvram said policy routing was %s but the confirmed snapshot says %s - following the snapshot",
++			reaper_log(LOG_WARNING, "reaper_pbr", "nvram said policy routing was %s but the confirmed snapshot says %s - following the snapshot",
+ 			           nvram_match("reaper_pbr_enable", "1") ? "ON" : "OFF", c.enable ? "ON" : "OFF");
+ 		nvram_set("reaper_pbr_enable", want);
+ 	}
+@@ -1687,14 +1687,14 @@ void reaper_pbr_apply(void)
+ 		/* no confirmed snapshot yet (pre-v2.6.7 box that never rebooted on this
+ 		 * build): there is nothing to roll back TO, so this apply is not
+ 		 * revertible. Refuse rather than arm a timer that cannot do its job. */
+-		logmessage("reaper_pbr", "apply REFUSED: no confirmed snapshot exists yet (reboot once on this firmware)");
++		reaper_log(LOG_ERR, "reaper_pbr", "apply REFUSED: no confirmed snapshot exists yet (reboot once on this firmware)");
+ 		nvram_set("reaper_pbr_err", "E_NOSNAP");
+ 		return;
+ 	}
+ 	/* single-arm compare-and-set: a second apply while one is pending is
+ 	 * refused rather than silently replacing the pending deadline. */
+ 	if (mkdir(PPBR_ARMED, 0700) != 0) {
+-		logmessage("reaper_pbr", "apply REFUSED: a change is already awaiting confirmation");
++		reaper_log(LOG_WARNING, "reaper_pbr", "apply REFUSED: a change is already awaiting confirmation");
+ 		nvram_set("reaper_pbr_err", "E_ARMED");
+ 		return;
+ 	}
+@@ -1705,7 +1705,7 @@ void reaper_pbr_apply(void)
+ 	if (!ppbr_gen_rollback()) {
+ 		rmdir(PPBR_ARMED);
+ 		nvram_set("reaper_pbr_err", "E_NORECOVERY");
+-		logmessage("reaper_pbr", "apply REFUSED: could not generate the recovery script");
++		reaper_log(LOG_ERR, "reaper_pbr", "apply REFUSED: could not generate the recovery script");
+ 		ppbr_cfg_free(&c);
+ 		return;
+ 	}
+@@ -1724,7 +1724,7 @@ void reaper_pbr_apply(void)
+ 	if (c.enable) reaper_fw_sets_only();
+ 	if (!ppbr_gen(PPBR_CAND, !c.enable, &c)) {
+ 		file_unlock(plock);
+-		logmessage("reaper_pbr", "candidate FAILED to build - rolling back now");
++		reaper_log(LOG_ERR, "reaper_pbr", "candidate FAILED to build - rolling back now");
+ 		ppbr_rollback_run(0);   /* takes the arm token, clears _err */
+ 		nvram_set("reaper_pbr_err", "E_BUILD");
+ 		ppbr_cfg_free(&c);
+@@ -1737,7 +1737,7 @@ void reaper_pbr_apply(void)
+ 		/* security review 2026-08-22: a candidate that did not run is not a
+ 		 * candidate - roll back now rather than arm a timer on nothing
+ 		 * (reaper_fw_apply does the same). */
+-		logmessage("reaper_pbr", "candidate FAILED to run - rolling back now");
++		reaper_log(LOG_ERR, "reaper_pbr", "candidate FAILED to run - rolling back now");
+ 		ppbr_rollback_run(0);
+ 		nvram_set("reaper_pbr_err", "E_RUN");
+ 		ppbr_cfg_free(&c);
+@@ -1763,7 +1763,7 @@ void reaper_pbr_apply(void)
+ 		}
+ 		if (!dl_ok) {
+ 			unlink(PPBR_DEADLINE);
+-			logmessage("reaper_pbr", "could not write the deadline - rolling back now");
++			reaper_log(LOG_ERR, "reaper_pbr", "could not write the deadline - rolling back now");
+ 			ppbr_rollback_run(0);
+ 			nvram_set("reaper_pbr_err", "E_NORECOVERY");
+ 			ppbr_cfg_free(&c);
+@@ -1792,7 +1792,7 @@ void reaper_pbr_confirm(void)
+ 	if (eval("cru", "d", "reaper_pbr_cc") != 0)
+ 		/* harmless on its own - cc_check exits while the arm token is gone -
+ 		 * but it means the box is not behaving, so it is said, not hidden */
+-		logmessage("reaper_pbr", "confirm: could not remove the deadline watcher (cru d failed)");
++		reaper_log(LOG_WARNING, "reaper_pbr", "confirm: could not remove the deadline watcher (cru d failed)");
+ 	unlink(PPBR_DEADLINE);
+ 	nvram_unset("reaper_pbr_err");
+ 	nvram_set("reaper_pbr_armed", "0");   /* clear BEFORE commit: flash must never persist armed=1 (phantom "awaiting confirmation" after reboot) */
+@@ -1812,7 +1812,7 @@ void reaper_pbr_confirm(void)
+ 					 * while the change could still be reverted) */
+ 	if (nvram_match("reaper_pbr_enable", "1")) {
+ 		if (rename(PPBR_CAND, PPBR_APPLY) != 0) {   /* the confirmed candidate becomes the boot-time script */
+-			logmessage("reaper_pbr", "confirm: could not promote the candidate to the boot-time script");
++			reaper_log(LOG_ERR, "reaper_pbr", "confirm: could not promote the candidate to the boot-time script");
+ 			ok = 0;
+ 		}
+ 	} else {
+@@ -1826,7 +1826,7 @@ void reaper_pbr_confirm(void)
+ 		logmessage("reaper_pbr", "routing rules confirmed and saved");
+ 	else {
+ 		nvram_set("reaper_pbr_err", "E_SAVE");
+-		logmessage("reaper_pbr", "routing rules confirmed but NOT fully saved - apply and keep again so they survive a reboot");
++		reaper_log(LOG_ERR, "reaper_pbr", "routing rules confirmed but NOT fully saved - apply and keep again so they survive a reboot");
+ 	}
+ }
+ 
+@@ -1834,7 +1834,7 @@ void reaper_pbr_confirm(void)
+ void reaper_pbr_rollback(void)
+ {
+ 	if (!f_exists(PPBR_ROLLBACK)) {
+-		logmessage("reaper_pbr", "rollback requested but no recovery script exists");
++		reaper_log(LOG_ERR, "reaper_pbr", "rollback requested but no recovery script exists");
+ 		return;
+ 	}
+ 	ppbr_rollback_run(0);
+diff --git a/release/src/router/rc/reaper_punct.c b/release/src/router/rc/reaper_punct.c
+index 445361d2713..93716893c42 100644
+--- a/release/src/router/rc/reaper_punct.c
++++ b/release/src/router/rc/reaper_punct.c
+@@ -361,7 +361,7 @@ static void mit_pass(long deadline)
+ 					} else {
+ 						result = "refused";
+ 						nset = -1;
+-						logmessage(PU_TAG, "%s: the driver refused interference mitigation mode %d", ifn, target);
++						reaper_log(LOG_WARNING, PU_TAG, "%s: the driver refused interference mitigation mode %d", ifn, target);
+ 					}
+ 				}
+ 			} else {
+@@ -493,7 +493,7 @@ int reaper_punct_main(int argc, char *argv[])
+ 								dyn ? "chosen dynamically" : wkey[0] == 'w' ? "follows the channel" : "fixed channel");
+ 						} else {
+ 							result = "refused";
+-							logmessage(PU_TAG, "%s: the driver refused slice 0x%x on %s - the primary 80 MHz and odd shapes cannot be punctured", ifn, b, cs);
++							reaper_log(LOG_WARNING, PU_TAG, "%s: the driver refused slice 0x%x on %s - the primary 80 MHz and odd shapes cannot be punctured", ifn, b, cs);
+ 						}
+ 					}
+ 				}
+diff --git a/release/src/router/rc/reaper_usbmon.c b/release/src/router/rc/reaper_usbmon.c
+index 399fa6008d5..f307240cbc8 100644
+--- a/release/src/router/rc/reaper_usbmon.c
++++ b/release/src/router/rc/reaper_usbmon.c
+@@ -321,9 +321,9 @@ static int usbmon_mountable(const char *part)
+ 	if (w == pid && WIFEXITED(st))
+ 		return WEXITSTATUS(st) == 0;
+ 	if (w == pid && WIFSIGNALED(st))
+-		logmessage("reaper", "USB %s: reading its filesystem crashed the probe (signal %d) - the filesystem is damaged or not what it claims; it is left unmounted and not tried again", part, WTERMSIG(st));
++		reaper_log(LOG_ERR, "reaper", "USB %s: reading its filesystem crashed the probe (signal %d) - the filesystem is damaged or not what it claims; it is left unmounted and not tried again", part, WTERMSIG(st));
+ 	else
+-		logmessage("reaper", "USB %s: its filesystem did not answer within %d s - it is left unmounted and not tried again", part, USBMON_PROBE_SECS);
++		reaper_log(LOG_ERR, "reaper", "USB %s: its filesystem did not answer within %d s - it is left unmounted and not tried again", part, USBMON_PROBE_SECS);
+ 	snprintf(buf, sizeof(buf), "%d\n", REAPER_USB_RETRY_MAX);
+ 	{
+ 		char p[128];
+@@ -377,7 +377,7 @@ static void usbmon_aborted_flash_check(void)
+ 	age = (long)(time(NULL) - st.st_mtime);
+ 	if (age < USBMON_FLASH_WAIT_SECS || f_exists("/tmp/linux.trx"))
+ 		return;
+-	logmessage("reaper", "a firmware flash released the USB volumes %ld min ago and never happened - giving them back", age / 60);
++	reaper_log(LOG_WARNING, "reaper", "a firmware flash released the USB volumes %ld min ago and never happened - giving them back", age / 60);
+ 	unlink(REAPER_USBREL_FLAG);
+ 	start_rtraf();
+ 	add_remove_usbhost("-1", 1);	/* the remount stock runs on `rc restart` */
+@@ -431,7 +431,7 @@ static void usbmon_recover_bus(void)
+ 
+ 	switch (reaper_usbmon_usb_state("/sys/bus/usb/devices", dev, sizeof(dev))) {
+ 	case 1:
+-		logmessage("reaper", "USB device %s is a storage device the kernel never turned into a disk - re-enumerating it once (authorized 0/1). UNTESTED recovery: tell the maintainer whether the disk appeared", dev);
++		reaper_log(LOG_WARNING, "reaper", "USB device %s is a storage device the kernel never turned into a disk - re-enumerating it once (authorized 0/1). UNTESTED recovery: tell the maintainer whether the disk appeared", dev);
+ 		snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s/authorized", dev);
+ 		f_write_string(path, "0", 0, 0);
+ 		sleep(1);
+@@ -440,9 +440,9 @@ static void usbmon_recover_bus(void)
+ 	case 0:
+ 		n = usbmon_xhci_rebind();
+ 		if (n)
+-			logmessage("reaper", "no USB device at all on a box with a post-mount script - reset %d host controller(s) once (xhci unbind/bind). UNTESTED recovery: tell the maintainer whether the disk appeared", n);
++			reaper_log(LOG_WARNING, "reaper", "no USB device at all on a box with a post-mount script - reset %d host controller(s) once (xhci unbind/bind). UNTESTED recovery: tell the maintainer whether the disk appeared", n);
+ 		else
+-			logmessage("reaper", "no USB device at all on a box with a post-mount script, and no xhci platform driver to reset - power-cycle the disk");
++			reaper_log(LOG_ERR, "reaper", "no USB device at all on a box with a post-mount script, and no xhci platform driver to reset - power-cycle the disk");
+ 		break;
+ 	default:
+ 		logmessage("reaper", "no USB disk %d min after boot, but other USB devices are present - leaving the bus alone", USBMON_RECOVER_AT_SECS / 60);
+@@ -490,7 +490,7 @@ void reaper_usbmon_check(void)
+ 			if ((c = usbmon_retry_count(p, 0)) >= REAPER_USB_RETRY_MAX || !usbmon_mountable(p))
+ 				continue;
+ 			usbmon_retry_count(p, 1);
+-			logmessage("reaper", "USB %s is attached but not mounted (%lu s up) - sending its mount event again (try %d of %d)",
++			reaper_log(LOG_WARNING, "reaper", "USB %s is attached but not mounted (%lu s up) - sending its mount event again (try %d of %d)",
+ 				p, up, c + 1, REAPER_USB_RETRY_MAX);
+ 			usbmon_resend_add(p);
+ 			return;	/* one per tick; the next tick sees the lock busy while it runs */
+@@ -565,7 +565,7 @@ static void rstore_adopt(unsigned long up)
+ 	}
+ 	snprintf(vdir, sizeof(vdir), RSTORE_MNT "/%s", best);
+ 	if (rstore_new_id(nid, sizeof(nid)) != 0 || rstore_write_id(vdir, nid) != 0) {
+-		logmessage("reaper", "long-term storage: could not mark USB volume %s as the store - will retry", best);
++		reaper_log(LOG_WARNING, "reaper", "long-term storage: could not mark USB volume %s as the store - will retry", best);
+ 		return;
+ 	}
+ 	nvram_set("reaper_store_vid", nid);
+diff --git a/release/src/router/rc/reaper_usbrel.c b/release/src/router/rc/reaper_usbrel.c
+index 6bbe68e2665..01ecef2da4f 100644
+--- a/release/src/router/rc/reaper_usbrel.c
++++ b/release/src/router/rc/reaper_usbrel.c
+@@ -226,9 +226,9 @@ int reaper_usb_release_main(int argc, char *argv[])
+ 
+ 	if (first) {
+ 		if (why[0] == 'r')
+-			logmessage("reaper", "reboot: releasing USB volumes before the unmount");
++			reaper_log(LOG_INFO, "reaper", "reboot: releasing USB volumes before the unmount");
+ 		else
+-			logmessage("reaper", "flash: releasing USB volumes before the eject");
++			reaper_log(LOG_INFO, "reaper", "flash: releasing USB volumes before the eject");
+ 		run_custom_script("services-stop", 60, NULL, NULL);
+ 	}
+ 	stop_rtraf();
+@@ -244,9 +244,9 @@ int reaper_usb_release_main(int argc, char *argv[])
+ 			for (p = swaps; *p && (e = strchr(p, '\n')) != NULL; p = e + 1) {
+ 				*e = '\0';
+ 				if (eval("swapoff", p) == 0)
+-					logmessage("reaper", "%s: swap on %s turned off", why, p);
++					reaper_log(LOG_INFO, "reaper", "%s: swap on %s turned off", why, p);
+ 				else
+-					logmessage("reaper", "%s: swapoff %s FAILED - the volume will not unmount cleanly (not enough free RAM to take the swap back?)", why, p);
++					reaper_log(LOG_ERR, "reaper", "%s: swapoff %s FAILED - the volume will not unmount cleanly (not enough free RAM to take the swap back?)", why, p);
+ 			}
+ 		}
+ 	}
+diff --git a/release/src/router/rc/reaper_wanpin.c b/release/src/router/rc/reaper_wanpin.c
+index 7f3c0ab1c9b..1d8928ff3aa 100644
+--- a/release/src/router/rc/reaper_wanpin.c
++++ b/release/src/router/rc/reaper_wanpin.c
+@@ -135,7 +135,7 @@ int reaper_wanpin_hold(const char *why)
+ 	if (strcmp(last_why, why ? why : "") || now - last_log >= 600) {
+ 		strlcpy(last_why, why ? why : "", sizeof(last_why));
+ 		last_log = now;
+-		logmessage("reaper", "%s on the pinned WAN port %s: auto-detection not re-run, port not bridged into the LAN",
++		reaper_log(LOG_INFO, "reaper", "%s on the pinned WAN port %s: auto-detection not re-run, port not bridged into the LAN",
+ 			   why ? why : "restore", pin);
+ 	}
+ 	return 1;
+diff --git a/release/src/router/rc/rexport.c b/release/src/router/rc/rexport.c
+index cc8a1f7b341..e7b219c051c 100644
+--- a/release/src/router/rc/rexport.c
++++ b/release/src/router/rc/rexport.c
+@@ -73,7 +73,7 @@ static void rexport_gen(void)
+ 	  "if [ \"$1\" != test ]; then\n"
+ 	  "  _hm=$(date -r \"$H\" +%s 2>/dev/null)\n"
+ 	  "  if [ -n \"$_hm\" ] && [ $(( $(date +%s) - _hm )) -gt 180 ]; then\n"
+-	  "    logger -t rexport \"health.json stale (>3m) - collector down, not pushing\"; exit 0\n"
++	  "    logger -p user.warning -t rexport \"health.json stale (>3m) - collector down, not pushing\"; exit 0\n"
+ 	  "  fi\n"
+ 	  "fi\n"
+ 	  "if [ \"$1\" != test ]; then\n"		/* 'test' bypasses the mode gate (Test Connection) */
+@@ -93,10 +93,10 @@ static void rexport_gen(void)
+ 	   * also be set from a root shell, and a quote here would close the quoted
+ 	   * value in /tmp/reaper/rexport.cfg and let the rest be read by curl as extra
+ 	   * directives - `output = <path>` among them. Refuse the run instead. */
+-	  "case \"$URL$TOKEN$IDX$SRC\" in *'\"'*) logger -t rexport \"illegal character in export settings - refusing\"; exit 0 ;; esac\n"
++	  "case \"$URL$TOKEN$IDX$SRC\" in *'\"'*) logger -p user.err -t rexport \"illegal character in export settings - refusing\"; exit 0 ;; esac\n"
+ 	  /* reaper (review 2026-11-03): a line break or another control character would start a
+ 	   * new line in the curl config just the same - refuse those too */
+-	  "[ \"$(printf '%s' \"$URL$TOKEN$IDX$SRC\" | tr -d '\\000-\\037')\" = \"$URL$TOKEN$IDX$SRC\" ] || { logger -t rexport \"control character in export settings - refusing\"; exit 0; }\n"
++	  "[ \"$(printf '%s' \"$URL$TOKEN$IDX$SRC\" | tr -d '\\000-\\037')\" = \"$URL$TOKEN$IDX$SRC\" ] || { logger -p user.err -t rexport \"control character in export settings - refusing\"; exit 0; }\n"
+ 	  "NOW=$(date +%s)\n"
+ 	  "HOST=\"$(_nv productid)\"\n"
+ 	  "STAT=/tmp/reaper/rexport.status\n"
+@@ -126,7 +126,7 @@ static void rexport_gen(void)
+ 	  "  if printf '%s\\n' \"$MSG\" | openssl s_client -quiet -no_ign_eof -connect \"$SH:$SP\" >/dev/null 2>&1; then\n"
+ 	  "    echo \"$NOW syslog ok\" > \"$STAT\"\n"
+ 	  "  else\n"
+-	  "    echo \"$NOW syslog fail\" > \"$STAT\"; logger -t rexport \"syslog-tls export failed\"\n"
++	  "    echo \"$NOW syslog fail\" > \"$STAT\"; logger -p user.warning -t rexport \"syslog-tls export failed\"\n"
+ 	  "  fi\n"
+ 	  "  [ \"$SRCF\" = /tmp/reaper/rexport.src ] && rm -f /tmp/reaper/rexport.src\n"
+ 	  "  exit 0\n"
+@@ -169,7 +169,7 @@ static void rexport_gen(void)
+ 	  "rm -f \"$CFG\" \"$BODY\"\n"
+ 	  "[ \"$SRCF\" = /tmp/reaper/rexport.src ] && rm -f /tmp/reaper/rexport.src\n"
+ 	  "echo \"$NOW $ENGINE $RESP\" > \"$STAT\"\n"
+-	  "case \"$RESP\" in 2*) : ;; *) logger -t rexport \"export to $ENGINE failed (HTTP ${RESP:-none})\" ;; esac\n", f);
++	  "case \"$RESP\" in 2*) : ;; *) logger -p user.warning -t rexport \"export to $ENGINE failed (HTTP ${RESP:-none})\" ;; esac\n", f);
+ 	fclose(f);
+ 	chmod(REXPORT_SH, 0700);
+ }
+diff --git a/release/src/router/rc/rv6names.c b/release/src/router/rc/rv6names.c
+index 6767ab783b1..3c8b842083a 100644
+--- a/release/src/router/rc/rv6names.c
++++ b/release/src/router/rc/rv6names.c
+@@ -295,7 +295,7 @@ static void warn_protected(const char *name, const char *mac)
+ 			return;
+ 	if (nwarned < V6N_WARN_MAX)
+ 		strlcpy(warned[nwarned++], name, RV6N_NAME_MAX);
+-	logmessage(V6N_TAG, "the DHCP name '%s' sent by %s is a protected name (the router's own, a static lease's or a hosts entry of another device) - not published for IPv6", name, mac);
++	reaper_log(LOG_WARNING, V6N_TAG, "the DHCP name '%s' sent by %s is a protected name (the router's own, a static lease's or a hosts entry of another device) - not published for IPv6", name, mac);
+ }
+ 
+ static int is_v6lease_name(const char *name, int n6)
+diff --git a/release/src/router/rc/ssh.c b/release/src/router/rc/ssh.c
+index cd81e0c1644..9f5f2f6cc1c 100644
+--- a/release/src/router/rc/ssh.c
++++ b/release/src/router/rc/ssh.c
+@@ -60,7 +60,7 @@ static void reaper_ssh_ecdsa_rekey(void)
+ 		 * "replaced" at every start while the old key stayed in use */
+ 		if (f_exists(SSH_ECDSA_KEY)) {
+ 			ssh_ecdsa_stuck = 1;
+-			logmessage("dropbear", "the ECDSA host key could not be replaced (the storage is not writable) - the old key stays in use");
++			reaper_log(LOG_ERR, "dropbear", "the ECDSA host key could not be replaced (the storage is not writable) - the old key stays in use");
+ 			return;
+ 		}
+ 		/* the public-key file beside it names the OLD key, and dropbearkey (O_EXCL) will not write the new one over
+diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
+index c6e9803b70f..63fcddf884c 100644
+--- a/release/src/router/rc/usb.c
++++ b/release/src/router/rc/usb.c
+@@ -3742,7 +3742,7 @@ start_samba(void)
+ 	system("/usr/sbin/smbpasswd nobody \"\"");
+ #elif defined(RTCONFIG_SAMBA4)
+ 	if (system("echo -e \"\n\n\" |/usr/bin/smbpasswd -c /etc/smb.conf -s -a nobody") != 0)
+-		logmessage("Samba Server", "guest account enrollment failed (smbpasswd returned an error)");
++		reaper_log(LOG_ERR, "Samba Server", "guest account enrollment failed (smbpasswd returned an error)");
+ #else
+ 	system("smbpasswd nobody \"\"");
+ #endif
+@@ -3891,7 +3891,7 @@ start_samba(void)
+ 							/* reaper: a silent smbpasswd failure here is an SMB login that is refused
+ 							   for no visible reason - say so (the name only; the password never leaves the pipe). */
+ 							if (!WIFEXITED(_st) || WEXITSTATUS(_st) != 0)
+-								logmessage("Samba Server", "account enrollment failed for %s (smbpasswd returned an error); SMB logins for it will be refused", char_user);
++								reaper_log(LOG_ERR, "Samba Server", "account enrollment failed for %s (smbpasswd returned an error); SMB logins for it will be refused", char_user);
+ 						}
+ 					} else {
+ 						close(_pfd[0]);
+@@ -5083,7 +5083,7 @@ static void start_diskformat(char *port_path)
+ 			logmessage("disk_format", "Format %s ...", devpath);
+ 			if (_eval(cmd, write_file_name, 0, NULL) != 0) {
+ 				fmt_err = 1;
+-				logmessage("disk_format", "Format %s failed, see %s", devpath, write_file_name);
++				reaper_log(LOG_ERR, "disk_format", "Format %s failed, see %s", devpath, write_file_name);
+ 			}
+ 		}
+ 	}
+diff --git a/release/src/router/rc/wan.c b/release/src/router/rc/wan.c
+index 617004ab379..f4b750ed2a3 100644
+--- a/release/src/router/rc/wan.c
++++ b/release/src/router/rc/wan.c
+@@ -2130,7 +2130,7 @@ TRACE_PT("3g begin with %s.\n", wan_ifname);
+ 							ifr.ifr_mtu = mtu + 8;
+ 							if (ioctl(s, SIOCSIFMTU, &ifr)) {
+ 								perror(wan_ifname);
+-								logmessage("start_wan_if()", "Error setting MTU on %s to %d", ifv.u.device2, mtu + 8);
++								reaper_log(LOG_ERR, "start_wan_if()", "Error setting MTU on %s to %d", ifv.u.device2, mtu + 8);
+ 							}
+ 						}
+ 
+@@ -2139,7 +2139,7 @@ TRACE_PT("3g begin with %s.\n", wan_ifname);
+ 						ifr.ifr_mtu = mtu + 8;
+ 						if (ioctl(s, SIOCSIFMTU, &ifr)) {
+ 							perror(wan_ifname);
+-							logmessage("start_wan_if()", "Error setting MTU on %s to %d", wan_ifname, mtu + 8);
++							reaper_log(LOG_ERR, "start_wan_if()", "Error setting MTU on %s to %d", wan_ifname, mtu + 8);
+ 						}
+ 						else {
+ 							/* Persist the derived parent MTU. Every later
+@@ -2336,7 +2336,7 @@ TRACE_PT("3g begin with %s.\n", wan_ifname);
+ 					strncpy(ifr.ifr_name, wan_ifname, IFNAMSIZ);
+ 					if (ioctl(s, SIOCSIFMTU, &ifr)) {
+ 						perror(wan_ifname);
+-						logmessage("start_wan_if()","Error setting MTU on %s to %d", wan_ifname, mtu);
++						reaper_log(LOG_ERR, "start_wan_if()","Error setting MTU on %s to %d", wan_ifname, mtu);
+ 					}
+ 					close(s);
+ 				}
+@@ -2366,7 +2366,7 @@ TRACE_PT("3g begin with %s.\n", wan_ifname);
+ 					strncpy(ifr.ifr_name, wan_ifname, IFNAMSIZ);
+ 					if (ioctl(s, SIOCSIFMTU, &ifr)) {
+ 						perror(wan_ifname);
+-						logmessage("start_wan_if()","Error setting MTU on %s to %d", wan_ifname, mtu);
++						reaper_log(LOG_ERR, "start_wan_if()","Error setting MTU on %s to %d", wan_ifname, mtu);
+ 					}
+ 					close(s);
+ 				}
+@@ -2458,7 +2458,7 @@ TRACE_PT("3g begin with %s.\n", wan_ifname);
+ 				strncpy(ifr.ifr_name, wan_ifname, IFNAMSIZ);
+ 				if (ioctl(s, SIOCSIFMTU, &ifr)) {
+ 					perror(wan_ifname);
+-					logmessage("start_wan_if()","Error setting MTU on %s to %d", wan_ifname, mtu);
++					reaper_log(LOG_ERR, "start_wan_if()","Error setting MTU on %s to %d", wan_ifname, mtu);
+ 				}
+ 				close(s);
+ 			}
+diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
+index 563283be528..19a2f20bddf 100644
+--- a/release/src/router/rc/watchdog.c
++++ b/release/src/router/rc/watchdog.c
+@@ -8403,10 +8403,10 @@ static void reaper_softlockup_arm_check(void)
+ 	f_write_string("/proc/sys/kernel/softlockup_panic", want ? "1" : "0", 0, 0);
+ 	armed = want;
+ 	if (want)
+-		logmessage("reaper", "soft-lockup panic armed: up %lu s, no USB mount activity for %lu s (a CPU stuck 20 s now reboots the router)",
++		reaper_log(LOG_INFO, "reaper", "soft-lockup panic armed: up %lu s, no USB mount activity for %lu s (a CPU stuck 20 s now reboots the router)",
+ 			up, have ? up - stamp : up);
+ 	else
+-		logmessage("reaper", "soft-lockup panic disarmed for a USB mount; re-arms %d s after it settles", REAPER_SLP_GRACE_SECS);
++		reaper_log(LOG_INFO, "reaper", "soft-lockup panic disarmed for a USB mount; re-arms %d s after it settles", REAPER_SLP_GRACE_SECS);
+ }
+ 
+ /* reaper v3.3.3: start_dnsmasq() dropped a log-facility, conf-file or conf-dir that
+@@ -8626,7 +8626,7 @@ static void reaper_portal_look(void)
+ 		return;		/* once may be a restart in progress */
+ 	miss = 0;
+ 	heals++;
+-	logmessage("watchdog", "a Guest Portal network is on and its portal is not running - starting it (%d of 3 this boot)", heals);
++	reaper_log(LOG_WARNING, "watchdog", "a Guest Portal network is on and its portal is not running - starting it (%d of 3 this boot)", heals);
+ 	notify_rc("start_reaper_portal_heal");
+ }
+ #endif
+diff --git a/release/src/router/rednsd/encdns.sh b/release/src/router/rednsd/encdns.sh
+index 78d96235c99..da3f1e60cfd 100644
+--- a/release/src/router/rednsd/encdns.sh
++++ b/release/src/router/rednsd/encdns.sh
+@@ -24,6 +24,10 @@ if curl --proto-redir =https --version >/dev/null 2>&1; then
+ fi
+ 
+ log() { logger -t encdns "$*" 2>/dev/null; }
++# REAPER-LOGLEVEL: an error, a warning, a routine line (log = a change that took effect)
++loge() { logger -p user.err -t encdns "$*" 2>/dev/null; }
++logw() { logger -p user.warning -t encdns "$*" 2>/dev/null; }
++logi() { logger -p user.info -t encdns "$*" 2>/dev/null; }
+ 
+ # keep IPv4 / IPv6 addresses and CIDRs only, one per line, lowercase, no duplicates; a regular
+ # file only (never followed through a symlink). Review 2026-10-24 (S-A-7): the shape is checked the
+@@ -93,7 +97,7 @@ replay() {
+ 
+ update() {
+   exec 9>"$D/doh.lock"
+-  flock -n 9 || { log "an update is already running"; return 0; }
++  flock -n 9 || { logi "an update is already running"; return 0; }
+   now=$(date +%s)
+   # shellcheck disable=SC2086
+   if $CURL -o "$D/doh.new" "$URL" 2>/dev/null && [ -s "$D/doh.new" ] && [ ! -L "$D/doh.new" ]; then
+@@ -115,7 +119,7 @@ update() {
+     prev=$(awk '{ print $2 }' "$D/doh.state" 2>/dev/null)	# the last good time stays
+     cnt=$( { wc -l < "$J/doh.ips"; } 2>/dev/null | tr -d ' ')	# review 2026-11-11: no cached file = 0, and no error text
+     echo "failed ${prev:-0} $now ${cnt:-0}" > "$D/doh.state"
+-    log "encrypted-DNS address list: download failed, the previous list stays in use"
++    logw "encrypted-DNS address list: download failed, the previous list stays in use"
+     replay
+   fi
+   rm -f "$D/doh.fetched" "$D/doh.load"
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_update.sh b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+index 90612594386..8526a91e08f 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_update.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+@@ -39,7 +39,7 @@ nvram set webs_state_channel=""
+ # AFTER the state reset above, and finishing the check the page waits on.
+ rt_ls=$(ls -lnd /tmp/reaper 2>/dev/null)
+ if [ "${rt_ls%% *}" != "drwx------" ] || [ "$(echo "$rt_ls" | awk '{print $3}')" != "0" ]; then
+-	logger -t reaper-fw "update check: /tmp/reaper is not a private directory - not checking"
++	logger -p user.err -t reaper-fw "update check: /tmp/reaper is not a private directory - not checking"
+ 	nvram set webs_state_error=1
+ 	nvram set webs_state_update=1
+ 	exit 0
+@@ -47,7 +47,7 @@ fi
+ 
+ echo "---- reaper update check $(date) trigger=$(nvram get webs_update_trigger) ----" > "$LOG"
+ [ "$(nvram get webs_update_trigger)" = "CFG_MNT" ] && \
+-	logger -t reaper-fw "update check requested by AiMesh (CFG_MNT) - fetching the Reaper manifest"
++	logger -p user.info -t reaper-fw "update check requested by AiMesh (CFG_MNT) - fetching the Reaper manifest"
+ 
+ model=$(nvram get productid)
+ 
+@@ -140,10 +140,10 @@ SIG_OVERRIDE="$(nvram get reaper_fwsig_override)"
+ if [ "$sig_ok" != "1" ]; then
+ 	if [ "$SIG_OVERRIDE" = "1" ]; then
+ 		echo "---- manifest signature MISSING/INVALID but ADMIN OVERRIDE is set - proceeding UNVERIFIED ----" >> "$LOG"
+-		logger -t reaper-fw "update check: SIGNATURE OVERRIDE - proceeding with an UNVERIFIED manifest at the admin's explicit request"
++		logger -p user.warning -t reaper-fw "update check: SIGNATURE OVERRIDE - proceeding with an UNVERIFIED manifest at the admin's explicit request"
+ 	else
+ 		echo "---- manifest signature MISSING or INVALID - refusing (fail closed) ----" >> "$LOG"
+-		logger -t reaper-fw "update check: manifest signature missing or invalid - refusing the manifest"
++		logger -p user.err -t reaper-fw "update check: manifest signature missing or invalid - refusing the manifest"
+ 		rm -f "$TMP"
+ 		# error 9 = OUR code (stock uses 1-3): the page shows the authentication
+ 		# explanation instead of the generic "check failed", so the user knows
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh b/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
+index 407dcd8405e..3ff8c246770 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
+@@ -35,7 +35,7 @@ WGET_LOG=/tmp/fwget_log
+ 
+ fail() {
+ 	echo "---- ABORT: $1 ----" >> "$LOG"
+-	logger -t REAPER_UPGRADE "abort: $1"
++	logger -p user.err -t REAPER_UPGRADE "abort: $1"
+ 	rm -f "$FW" "$DL"
+ 	nvram set webs_state_error=$2
+ 	nvram set webs_state_upgrade=1
+@@ -48,7 +48,7 @@ fail() {
+ 	# a late flash order finds nothing to write.
+ 	if [ "$cfg_trigger" = "1" ] && [ -f "$UPG_MARK" ]; then
+ 		echo "---- services were stopped for the mesh upgrade - restarting the unit in 60 s ----" >> "$LOG"
+-		logger -t REAPER_UPGRADE "the mesh upgrade stopped this unit's services and the download failed - restarting in 60 s to bring them back"
++		logger -p user.err -t REAPER_UPGRADE "the mesh upgrade stopped this unit's services and the download failed - restarting in 60 s to bring them back"
+ 		( sleep 60; reboot ) >/dev/null 2>&1 &
+ 	fi
+ 	exit 0
+@@ -65,7 +65,7 @@ nvram set webs_state_upgrade=0
+ nvram set webs_state_error=0
+ echo "---- reaper webs upgrade $(date) cfg_trigger=${cfg_trigger:-0} ----" > "$LOG"
+ if [ "$cfg_trigger" = "1" ]; then
+-	logger -t REAPER_UPGRADE "AiMesh upgrade: download and verify only - the mesh sequences the flash"
++	logger -p user.info -t REAPER_UPGRADE "AiMesh upgrade: download and verify only - the mesh sequences the flash"
+ 	nvram set auto_upgrade=1	# as stock: cfg_mnt's own flash step reads it
+ fi
+ # 2026-10-09 (audit V3): rc runs with umask 0, so without this wget would create
+@@ -137,7 +137,7 @@ fi
+ [ "$cfg_trigger" = "1" ] && nvram set cfg_fwstatus=6	# cfg_mnt's "downloading" state, as stock
+ 
+ echo "---- downloading $base ----" >> "$LOG"
+-logger -t REAPER_UPGRADE "downloading $base"
++logger -p user.info -t REAPER_UPGRADE "downloading $base"
+ # GNU wget; --output-file feeds ej_get_fwdl_percent (the page's progress bar)
+ /usr/sbin/wget -t 2 -T 30 --output-file="$WGET_LOG" "$url" -O "$DL"
+ if [ "$?" != "0" ] || [ ! -s "$DL" ]; then
+@@ -153,7 +153,7 @@ if [ "$got" != "$sha" ]; then
+ 	fail "sha256 mismatch (got $got want $sha)" 3
+ fi
+ echo "---- sha256 verified ----" >> "$LOG"
+-logger -t REAPER_UPGRADE "sha256 verified"
++logger -p user.info -t REAPER_UPGRADE "sha256 verified"
+ # REAPER-FWUPD-FAILSAFE: the checks below still call fail(); a signal no longer does. A do-nothing handler, not
+ # "ignore": an ignored signal would be inherited by every program started from here on.
+ trap : TERM INT HUP
+diff --git a/release/src/router/shared/reaper_log.h b/release/src/router/shared/reaper_log.h
+new file mode 100644
+index 00000000000..ab4b5a95d8d
+--- /dev/null
++++ b/release/src/router/shared/reaper_log.h
+@@ -0,0 +1,47 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-only
++ * Copyright (C) 2026 the Reaper project maintainer
++ * Part of the Reaper hardened Asuswrt-Merlin build. See LICENSE / LICENSE.reaper.
++ *
++ * reaper_log.h - a log line at a level of its own (REAPER-LOGLEVEL, 2026-12-15, owner-approved list).
++ *
++ * logmessage() gives every line the one level the "Level of the router's own messages" setting holds (message_loglevel,
++ * default notice), so an error, a warning and a routine count all arrived alike and "Log only messages more urgent than"
++ * could not keep the errors while dropping the chatter. Reaper's lines now carry the level of what they say:
++ *   LOG_ERR      something switched on is not working, and the router did not put it right
++ *   LOG_WARNING  degraded, retried, left out, or put right by the router itself
++ *   LOG_INFO     routine counts and progress
++ * A change that took effect stays on logmessage() and follows the setting, as the firmware's own lines do. The level of
++ * every line is in build-scripts/reaper_loglevels.tsv of the lean repo; test_log_levels.py holds the source to it.
++ * Same tag handling, time zone and 512-byte cut as logmessage_normal() (shared/misc.c). A header only: nothing new is
++ * exported from libshared, which the closed programs link.
++ */
++#ifndef REAPER_LOG_H
++#define REAPER_LOG_H
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <syslog.h>
++
++extern void refresh_tz_env(void);
++
++static inline void reaper_log(int level, const char *tag, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
++static inline void reaper_log(int level, const char *tag, const char *fmt, ...)
++{
++	va_list args;
++	char buf[512], t[33];
++	int i;
++
++	va_start(args, fmt);
++	vsnprintf(buf, sizeof(buf), fmt, args);
++	va_end(args);
++	for (i = 0; tag && tag[i] && i < (int)sizeof(t) - 1; i++)
++		t[i] = tag[i] == ' ' ? '_' : tag[i];
++	t[i] = 0;
++	refresh_tz_env();
++	openlog(t, 0, 0);
++	syslog(level & LOG_PRIMASK, "%s", buf);
++	closelog();
++}
++
++#endif /* REAPER_LOG_H */
+diff --git a/release/src/router/wallguard/wallguard.sh b/release/src/router/wallguard/wallguard.sh
+index 312eb2ad339..7cac8d6fc74 100644
+--- a/release/src/router/wallguard/wallguard.sh
++++ b/release/src/router/wallguard/wallguard.sh
+@@ -67,6 +67,10 @@ if curl --proto-redir =https --version >/dev/null 2>&1; then
+ fi
+ 
+ log() { logger -t wallguard "$*" 2>/dev/null; }
++# REAPER-LOGLEVEL: an error, a warning, a routine line (log = a change that took effect)
++loge() { logger -p user.err -t wallguard "$*" 2>/dev/null; }
++logw() { logger -p user.warning -t wallguard "$*" 2>/dev/null; }
++logi() { logger -p user.info -t wallguard "$*" 2>/dev/null; }
+ 
+ # rstore_dir: begin (shared/reaper_store.h RSTORE_SH_DIR - keep identical)
+ rstore_dir() {
+@@ -127,7 +131,7 @@ st_get() {
+   if [ ! -s "$ST/$1" ] || [ "$(sum_of "$ST/$1")" != "$r" ]; then
+     "$RS" get "$S" wallguard/lists "$1" "$ST/$1" 33554432 2>/dev/null || { rm -f "$ST/$1"; return 1; }
+     if [ "$(sum_of "$ST/$1")" != "$r" ]; then
+-      rm -f "$ST/$1"; log "list $1 on the USB volume does not match its last download - not used"; return 1
++      rm -f "$ST/$1"; logw "list $1 on the USB volume does not match its last download - not used"; return 1
+     fi
+   fi
+   echo "$ST/$1"
+@@ -161,7 +165,7 @@ offload() {
+   if "$RS" put "$S" wallguard/lists "$1" "$L/$1" 2>/dev/null && st_get "$1" >/dev/null; then
+     rm -f "$L/$1"; return 0
+   fi
+-  [ -n "$warned" ] || log "a list could not be written to the USB volume - kept in RAM"
++  [ -n "$warned" ] || logw "a list could not be written to the USB volume - kept in RAM"
+   warned=1
+ }
+ # "Wallguard blocked lookups": append the folded records; past the cap (USB 16 MB, JFFS 2 MB) the
+@@ -376,14 +380,14 @@ build() {
+   # one build at a time (rc's background rebuilds, Unbreak's Allow, the update): two at once wrote the
+   # same table file (review 2026-10-21); waits, so the later rule change still lands
+   exec 8>"$D/build.lock"
+-  lock_wait 8 300 || { log "another block table build is still running - this one was skipped"; bstat lock; return 1; }
++  lock_wait 8 300 || { logi "another block table build is still running - this one was skipped"; bstat lock; return 1; }
+   # 2026-11-06 (owner): Advanced rules - the AdGuard-syntax box, compiled beside the table (the engine reads
+   # $D/adv); rc writes $D/clients (device and profile names -> MACs) and $D/safe before every build
+   if [ -s "$J/adv" ]; then
+     if "$SC" adv --in "$J/adv" --out "$D/adv" --stats "$D/adv.json" --clients "$D/clients" --safe "$D/safe"; then
+-      log "Advanced rules: $(grep -o '"kept":[0-9]*' "$D/adv.json" | cut -d: -f2) in use, $(grep -o '"skipped":[0-9]*' "$D/adv.json" | cut -d: -f2) left out"
++      logi "Advanced rules: $(grep -o '"kept":[0-9]*' "$D/adv.json" | cut -d: -f2) in use, $(grep -o '"skipped":[0-9]*' "$D/adv.json" | cut -d: -f2) left out"
+     else
+-      log "the Advanced rules could not be compiled - the previous ones stay in use"
++      loge "the Advanced rules could not be compiled - the previous ones stay in use"
+     fi
+   else
+     rm -f "$D/adv" "$D/adv.json"
+@@ -398,7 +402,7 @@ build() {
+     if ! src_ok "$id" "$kind" "$url"; then
+       # REAPER-SRC-ORIGIN: downloaded for another type or address of this source - not used, not counted missing
+       _bn="$_bn $id"
+-      log "list $id: its copy was downloaded for another type or address of this source - not used until the next download"
++      logw "list $id: its copy was downloaded for another type or address of this source - not used until the next download"
+     elif p=$(list_path "$id"); then
+       # an Allow source takes no list bit: every name on it is allowed, as My rules' Never block (REAPER-SRC-LISTTYPE)
+       if [ "$kind" = a ]; then args="$args --allow-list $id:$p"; else args="$args --list $bit:$id:$p"; fi
+@@ -413,7 +417,7 @@ build() {
+   # a list that was downloaded before and has no usable copy now (its USB volume is not mounted):
+   # the table in use stays rather than lose those names
+   if [ -n "$miss" ] && [ -s "$D/db" ]; then
+-    log "list(s)$miss have no usable copy (USB volume not mounted, or the copy changed) - the block table in use stays until they are back or downloaded again"
++    logw "list(s)$miss have no usable copy (USB volume not mounted, or the copy changed) - the block table in use stays until they are back or downloaded again"
+     rm -rf "$ST"
+     bstat miss "$miss"
+     return 1
+@@ -428,7 +432,7 @@ build() {
+     rm -rf "$ST"
+     bstat "" "$_bn"
+   else
+-    log "the block table could not be built - the previous one stays in use"
++    loge "the block table could not be built - the previous one stays in use"
+     rm -rf "$ST"
+     bstat fail "$_bn"
+     return 1
+@@ -546,7 +550,7 @@ sync() {
+     { src_ok "$id" "$kind" "$url" && list_path "$id" >/dev/null; } || _new="$_new $id"
+   done < "$D/feeds"
+   if [ -n "$_new" ]; then
+-    log "list(s)$_new not downloaded yet - downloading now"
++    logi "list(s)$_new not downloaded yet - downloading now"
+     ONLY=$_new update		# 2026-11-07: those alone - the lists already down are not fetched again
+   else
+     build
+@@ -555,7 +559,7 @@ sync() {
+ 
+ update() {
+   exec 9>"$D/update.lock"
+-  flock -n 9 || { log "an update is already running"; return 0; }
++  flock -n 9 || { logi "an update is already running"; return 0; }
+   mkdir -p "$L"
+   S=$(st_lists)
+   restore_build		# no table yet: block from the stored lists while the downloads run
+@@ -564,13 +568,13 @@ update() {
+   rm -f "$D/only"
+   if ! wan_up; then
+     pending_set 0
+-    log "the internet is not up yet - the lists are fetched when it is"
++    logi "the internet is not up yet - the lists are fetched when it is"
+     [ -s "$D/db" ] || build
+     return 0
+   fi
+   : > "$D/state.new"
+   while read -r bit id url kind opt; do
+-    feed_ok "$bit" "$id" "$url" "$kind" "$opt" || { [ -n "$id" ] && log "feed line for $id is not valid - skipped"; continue; }
++    feed_ok "$bit" "$id" "$url" "$kind" "$opt" || { [ -n "$id" ] && logw "feed line for $id is not valid - skipped"; continue; }
+     [ "$kind" = s ] && continue		# rc wrote it; nothing to fetch
+     if [ -n "${ONLY+x}" ]; then
+       case " $ONLY " in *" $id "*) ;; *) awk -v i="$id" '$1 == i' "$D/state" 2>/dev/null >> "$D/state.new"; continue ;; esac
+@@ -614,7 +618,7 @@ update() {
+       rm -f "$L/$id.new"
+       if src_ok "$id" "$kind" "$url" && list_path "$id" >/dev/null; then st=failed; else st=missing; fi
+       echo "$id $st ${prev:-0} $now $wd" >> "$D/state.new"
+-      log "list $id: $why$( [ "$st" = failed ] && echo ', previous copy kept')"
++      logw "list $id: $why$( [ "$st" = failed ] && echo ', previous copy kept')"
+     fi
+   done < "$D/feeds"
+   mv "$D/state.new" "$D/state"
+@@ -633,10 +637,10 @@ update() {
+   done < "$D/feeds"
+   if [ "$nf" -gt 0 ] && [ "$nu" = 0 ]; then
+     m=$(pending_set 1)
+-    log "no block list could be downloaded - only My rules are blocked until the lists come down (tried again in $m min, or when the internet comes up)"
++    loge "no block list could be downloaded - only My rules are blocked until the lists come down (tried again in $m min, or when the internet comes up)"
+   elif [ -n "$ow" ]; then
+     m=$(pending_set 1)
+-    log "list(s)$ow still owed - tried again in $m min"
++    logw "list(s)$ow still owed - tried again in $m min"
+   else
+     pending_clear
+   fi
+@@ -745,7 +749,7 @@ safesearch() {
+       esac
+     done
+     ss_when=$(ss_arm)
+-    log "safe search: no enforcement address could be looked up for${ss_names} - searches there are NOT restricted until one is (trying again $ss_when)"
++    loge "safe search: no enforcement address could be looked up for${ss_names} - searches there are NOT restricted until one is (trying again $ss_when)"
+   elif [ -n "$ss_was" ] && [ -f "$D/safesearch" ]; then
+     log "safe search: the enforcement addresses of every search engine are in place"
+   fi
+-- 
+2.25.1
+

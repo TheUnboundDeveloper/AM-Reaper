@@ -24,6 +24,7 @@ WHAT IT DOES.
     and on link loss and stays "detected"; Dual WAN / AP mode (stock gate 0) never holds;
     auto-detection off clears the pin; a stale name that is no longer a candidate is
     ignored; Detect again clears the pin and runs the stock restore once;
+  - every copy of the WAN port name is large enough for the longest candidate ("vlan4094");
   - the rc Makefile builds the object, the service handler exists, the marker is pinned.
 Exit 0 pass, 1 fail, 77 skipped (no gcc, or no router source tree - pass the tree's
 release/src/router as argv[1] or REAPER_ROUTER_SRC).
@@ -86,6 +87,19 @@ check("_eval guard pretends success", re.search(r'refused to bridge the pinned W
 mkr = open(os.path.join(HERE, "..", "verify_markers.txt"), encoding="utf-8").read()
 check("build marker for the pin", "sbin/rc|pinned: it stays out of the LAN bridge|1" in mkr)
 
+# ------------------------------------------------------------------ REAPER-IFNAME16: the port name fits its copies
+# The 2.5G WAN port of the GT-BE98 family is "vlan4094" (9 bytes with the NUL). A char[8] copy held "vlan409", so
+# start_lan did not recognise the pinned port and the WireGuard endpoint route named a device that does not exist.
+cands = set(w for m in re.findall(r'nvram_set\("autowan_ifnames", "([^"]+)"\)', ini) for w in m.split())
+need = max([len(w) for w in cands] or [0]) + 1
+check("the candidate ports include vlan4094", "vlan4094" in cands, sorted(cands))
+wg = read("rc/wireguard.c")
+i = wg.find("static void _wg_client_ep_route_add("); wgf = wg[i:wg.find("\n}", i)]
+for what, text, var in (("lan.c start_lan", lan, "autowan_detected_ifname"), ("udhcpc.c bound", ud, "autowan_detected_ifname"),
+                        ("wireguard.c endpoint route", wgf, "wan_ifname"), ("wireguard.c endpoint route", wgf, "wan6_ifname")):
+    sizes = [int(n) for n in re.findall(r"\bchar\s+%s\[(\d+)\]" % var, text)]
+    check("%s: %s holds the longest port name (%d bytes)" % (what, var, need), bool(sizes) and min(sizes) >= need, sizes)
+
 # ------------------------------------------------------------------ the state machine, on the host
 body = read("rc/reaper_wanpin.c").replace('#include "rc.h"', "")
 harness = r'''
@@ -105,6 +119,8 @@ static void nvram_commit(void){ commits++; }
 static int is_auto_wanport_enabled(void){ if(!stock_gate) return 0; return *nvram_safe_get("autowan_detected_ifname") ? 2 : 1; }
 static void restore_auto_wanport(void){ restores++; nvram_unset("autowan_detected_ifname"); }
 static long uptime(void){ return up; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *h,const char *f,...){ (void)h;(void)f; logs++; }
 static size_t strlcpy(char *d,const char *s,size_t n){ size_t l=strlen(s); if(n){ size_t c=l<n-1?l:n-1; memcpy(d,s,c); d[c]=0;} return l; }
 #define foreach(word, wordlist, next) \

@@ -511,6 +511,8 @@ static int t_rename(const char *x, const char *y) { char xb[1024]; if (no_rename
 static int t_unlink(const char *p) { return no_unlink ? -1 : unlink(mp(p)); }
 static int f_read_string(const char *p, char *b, int max) { FILE *o = fopen(mp(p), "r"); int n; if (max > 0) b[0] = 0; if (!o) return -1; n = (int)fread(b, 1, max - 1, o); fclose(o); b[n] = 0; return n; }
 static int f_write_string(const char *p, const char *s, unsigned f, unsigned m) { FILE *o = fopen(mp(p), "w"); (void)f; (void)m; if (!o) return -1; fputs(s, o); fclose(o); return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *t, const char *f, ...) { printf("LOG %s: %s\n", t, f); }
 /* eval("dropbearkey", "-t", type, "-f", path) writes a new key file; eval("ln", "-s", ...) does nothing here */
 #define eval(prog, ...) t_eval(prog, __VA_ARGS__, (char *)0)

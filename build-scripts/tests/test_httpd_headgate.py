@@ -54,9 +54,9 @@ check("the handler is entered on `ready > 0` only (an expired or refused connect
       "if (ready > 0) {\n\t\t\t\tt0 = uptime();" in src and "if (FD_ISSET(item->fd, &rfds)) {\n\t\t\t\treaper_conn_deadline_on" not in src)
 check("the stall count runs after handle_request() and after the TLS handshake, both of its ways out",
       src.count("reaper_stall_after(&item->usa, t0, !x_Setting);") == 2 and
-      "reaper_stall_after(&item->usa, t0, reaper_req_authed || !x_Setting);" in src)
+      "reaper_stall_after(&item->usa, t0, reaper_req_authed || reaper_req_session || !x_Setting);" in src)   # 2026-12-18 REAPER-STALL-SESSION
 check("the login flag is cleared before each request is handled (a request that ends early cannot inherit a login)",
-      re.search(r"reaper_req_authed = 0;[^\n]*\n\t+handle_request\(\);", src) is not None)
+      re.search(r"reaper_req_authed = 0;[^\n]*\n\t+reaper_req_session = 0;[^\n]*\n\t+handle_request\(\);", src) is not None)
 check("a refused address is closed on arrival, before it takes a pool place",
       0 < src.find("if (reaper_stall_held(&item->usa, tv.tv_sec)) {") < src.find("/* Add to active connections */"))
 check("a remembered good login is never counted or refused",
@@ -116,6 +116,7 @@ static int check_alive_flag;
 static struct timeval alarm_tv;
 static long served;
 static int reaper_req_authed, x_Setting = 1;
+static int reaper_req_session;	/* 2026-12-18 REAPER-STALL-SESSION */
 static struct in_addr cur_peer, good_peer;
 static long uptime(void) { struct sysinfo si; sysinfo(&si); return si.uptime; }
 static void logmessage(const char *tag, const char *fmt, ...)

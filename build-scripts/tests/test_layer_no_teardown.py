@@ -196,7 +196,7 @@ GUB = None
 if mg:
     GUB = compile_c("guest", '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <net/if.h>\n'
                     '#define RFL_DIR "%s/no-fwlog"\n#include <fcntl.h>\n#include <unistd.h>\n' % ROOT + rd("shared/reaper_fwlog.h") +
-                    '\n#define REAPER_AIMESH_SET "reaper_aimesh"\n#define REAPER_HOOK_IN "REAPER_HOOK"\n#define REAPER_HOOK_FWD "REAPER_HOOK_F"\n'
+                    '\n#define REAPER_AIMESH_SET "reaper_aimesh"\n' + rd("rc/reaper_hook.h") + "\n"
                     + mg.group(1) + r'''
 int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = { "eth0", "" }; int n = 0;
 	memset(g, 0, sizeof(g));

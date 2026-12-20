@@ -77,7 +77,7 @@ try:
     old = time.time() - 600; os.utime(snap, (old, old))
     out = gate_run()
     check("rexport: a snapshot 10 minutes old (rtrafd gone) is NOT pushed, and the log says why",
-          "PUSH" not in out and "LOGGER -t rexport health.json stale (>3m) - collector down, not pushing" in out, out)
+          "PUSH" not in out and "LOGGER -p user.warning -t rexport health.json stale (>3m) - collector down, not pushing" in out, out)
     out = gate_run("test")
     check("rexport: Test Connection still pushes an old snapshot (an endpoint can be checked)", "PUSH" in out, out)
     os.unlink(snap)

@@ -593,6 +593,8 @@ static void gk_json_esc(FILE *s, const char *v)
 #define RVIEW_RULES_BYTES 4096
 #define RLOGF_FILE "logf"
 #define RLOGF_BYTES 4096
+#define RLOGP_FILE "logp"
+#define RLOGP_BYTES 4096
 #define RDW_KEYS "dwkeys"
 #define RW_CFKEYS "cfkeys"	/* 2026-11-15: the custom IP feeds' API keys */
 #define RDW_SRC "dwsrc"
@@ -620,6 +622,8 @@ static char *rview_slurp(const char *f, size_t n) { (void)f; (void)n; return NUL
 static int rview_rules_ok(const char *v) { (void)v; return 0; }
 static void rview_alog(const char *a, const char *b) { (void)a; (void)b; }
 static int rlogf_ok(const char *v) { (void)v; return 0; }
+static int rlogp_ok(const char *v) { (void)v; return 0; }
+static int rlogp_store(const char *v) { (void)v; return 0; }
 static int reaper_review_off_refused(const char *n, const char *v, const char *via) { (void)n; (void)v; (void)via; return 0; }	/* 2026-11-21: REAPER-REVIEW-OFF, tested in test_review_off_guard.py */
 #define RDW_EXEMPT_MAX 16	/* v3.8.4 (REAPER-DREAD-EXEMPT): the real check runs in test_dreadwatch_exempt.py */
 static int rdw_exempt_clean(const char *in, char *out, size_t osz) { snprintf(out, osz, "%s", in ? in : ""); return 0; }

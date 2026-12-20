@@ -1,6 +1,6 @@
 # Verifying a Reaper Build — a Guide for Reviewers
 
-> **Doc status:** current as of **v4.1.0** · 2026-12-14 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-19 <!--@stamp-->
 
 This document explains, for someone who does not trust us and shouldn't have to,
 how to confirm that a published Reaper firmware image was built from exactly the
@@ -85,7 +85,7 @@ tar -xzf /path/to/AM-Reaper/overlays/openssl-3.5-source.tar.gz         # from th
 # from overlays/wlcsm-42015-blobs.tar.gz over its router-sysdep.<model>/{wlan/nvram,wlcsm}/prebuilt/
 # copies.
 #   --keep-cr matters: a few third-party files are CRLF and the series
-#   fails without it. This applies all 1103 <!--@patchcount--> patches (through v4.1.0 <!--@treever-->).
+#   fails without it. This applies all 1117 <!--@patchcount--> patches (through v4.2.0 <!--@treever-->).
 
 # --- (c) Hash the corresponding source and compare ----------------------------
 git rev-parse HEAD:release/src/router

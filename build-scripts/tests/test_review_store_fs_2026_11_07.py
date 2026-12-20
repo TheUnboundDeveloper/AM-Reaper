@@ -98,7 +98,7 @@ else:
             script = os.path.join(td, "ww.sh")
             with open(script, "w", newline="\n") as fh:
                 fh.write("RV_TMP=%s\nRV_WWT_ROOTS=%s\nRV_MOUNTS=%s\nBASE=%s\n" % (rv, empty, mounts, b)
-                         + "logger() { shift 2; echo \"$*\" >> $RV_TMP/syslog; }\n"
+                         + "logger() { case $1 in -p) shift 2;; esac; shift 2; echo \"$*\" >> $RV_TMP/syslog; }\n"
                          + fn_ww.replace("_wr=/jffs;", "_wr=%s;" % empty) + "\n" + fn_json + "\n"
                          + "_rv_ww\n_rv_json 1 < /dev/null > $RV_TMP/review.json\n")
             r = subprocess.run([SH, script], capture_output=True, text=True)
@@ -144,7 +144,7 @@ else:
             if os.path.exists(out): os.remove(out)
             with open(script, "w", newline="\n") as fh:
                 fh.write("CRIT='%s'\nUP=%d\nHEALGRACE=300\n" % (crit_v, up)
-                         + "logger() { shift 2; echo \"$*\" >> %s; }\n" % out
+                         + "logger() { case $1 in -p) shift 2;; esac; shift 2; echo \"$*\" >> %s; }\n" % out
                          + "reaper_lockrun() { echo RAN >> %s; }\n" % out
                          + crit.replace("/tmp/rwarden/apply.sh", ap) + "\n")
             r = subprocess.run([SH, script], capture_output=True, text=True)

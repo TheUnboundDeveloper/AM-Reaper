@@ -232,7 +232,7 @@ check("daemon: every tick loads the names dnsmasq protects - /etc/hosts, every i
       "load_protected();" in d and 'prot_hosts_file("/etc/hosts");' in d and 'prot_conf_file("/etc/dnsmasq.conf");' in d
       and 'strncmp(e->d_name, "dnsmasq-", 8)' in d and 'strncmp(path, V6N_DIR "/", sizeof(V6N_DIR)) == 0' in d
       and 'nvram_safe_get("lan_hostname")' in d and "rv6n_prot_ok(prot, nprot, nm, v4[li].mac, v4[li].ip4)" in d
-      and "warn_protected(nm, v4[li].mac);" in d and d.count("logmessage(V6N_TAG") == 3)
+      and "warn_protected(nm, v4[li].mac);" in d and d.count("logmessage(V6N_TAG") == 2 and d.count("reaper_log(LOG_WARNING, V6N_TAG") == 1)
 check("daemon: skips non-global neighbours and DHCPv6-lease names",
       "!reaper_nd_global(nd[i].ip)" in d and "is_v6lease_name(held[i].name, n6)" in d)
 check("daemon: writes only on change, atomically - temp created 0600, opened to 0644 only when complete (2026-10-09 audit V3)",

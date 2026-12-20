@@ -1,0 +1,52 @@
+From cb51a7d88642a47904b4572b98164c5c0897ebaa Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Wed, 2 Dec 2026 15:54:46 +0100
+Subject: [PATCH] forward: drop datagrams from an unspecified source address
+
+A UDP packet from 0.0.0.0 (sent to 255.255.255.255) or from :: crashed
+the receiving process before any authentication:
+
+- p2p without --remote: link_socket_bad_incoming_addr() dereferenced
+  the NULL remote_list
+- server: the stateless HMAC reset reply was sent to the unspecified
+  address and hit the ASSERT in process_outgoing_link(); 2.5 crashed
+  like p2p instead
+
+tls-auth/tls-crypt don't prevent it on a server, since a replayed client
+reset is answered. Such packets can be sent by hosts on the same link,
+and by authenticated clients of a TAP server through their tunnel.
+
+Drop them right after reading, before any other processing.
+
+CVE: 2026-142094
+(OpenVPN commit 3033d1b80820, release 2.7.10, cherry-picked from
+d8da832e5bd8; taken unchanged into OpenVPN 2.7.9)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/openvpn/src/openvpn/forward.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/release/src/router/openvpn/src/openvpn/forward.c b/release/src/router/openvpn/src/openvpn/forward.c
+index c1330b4a8dd..6235d0d8595 100644
+--- a/release/src/router/openvpn/src/openvpn/forward.c
++++ b/release/src/router/openvpn/src/openvpn/forward.c
+@@ -1004,6 +1004,15 @@ read_incoming_link(struct context *c, struct link_socket *sock)
+ 
+     /* Remove socks header if applicable */
+     socks_postprocess_incoming_link(c, sock);
++
++    /* A datagram from an unspecified source address (0.0.0.0 or ::)
++     * cannot be answered, and later processing assumes a defined peer */
++    if (c->c2.buf.len > 0 && proto_is_udp(sock->info.proto)
++        && !link_socket_actual_defined(&c->c2.from))
++    {
++        msg(D_LINK_ERRORS, "UDP: dropping packet from unspecified source address");
++        c->c2.buf.len = 0;
++    }
+ }
+ 
+ bool
+-- 
+2.25.1
+

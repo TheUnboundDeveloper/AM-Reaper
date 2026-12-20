@@ -215,8 +215,10 @@ int main(int argc, char **argv) { char b[4096]; int i;
         if r.returncode == 0:
             good = ["oisd_small", "hidden oisd_small", "custom 1 https://a.example/l",
                     "custom 2 https://api.example/v1/ name=Threat%20Fox fmt=json:ioc method=post body=%7B%22q%22%3A1%7D hdr=Auth-Key",
-                    "custom 8 https://a.example/l fmt=list", "custom 3 https://a.example/l method=get"] + ["custom 4 " + u for u in URLKEY_GOOD]
-            bad = ["custom 4 " + u for u in URLKEY_BAD] + ["hidden nope", "custom 9 https://a.example/l", "custom 1 http://a.example/l",
+                    "custom 8 https://a.example/l fmt=list", "custom 3 https://a.example/l method=get",
+                    "off 1", "off 8"] + ["custom 4 " + u for u in URLKEY_GOOD]	# REAPER-WG-SRC-OFF (2026-12-17)
+            bad = ["custom 4 " + u for u in URLKEY_BAD] + ["off 0", "off 9", "off 1 x", "off ", "off 12", "off oisd_small",
+                   "hidden nope", "custom 9 https://a.example/l", "custom 1 http://a.example/l",
                    "custom 1 https://a.example/l name=", "custom 1 https://a.example/l name=%3Cb%3E",
                    "custom 1 https://a.example/l fmt=json:", "custom 1 https://a.example/l fmt=json:a.b",
                    "custom 1 https://a.example/l method=put", "custom 1 https://a.example/l hdr=Auth:Key",
@@ -238,6 +240,39 @@ check("rc: a custom line's options reach the feeds file; a bad one is skipped an
       # 2026-12-09 (REAPER-SRC-LISTTYPE): the kind is c for a Deny source, a for one saved as an Allow list
       '"%d custom%d %s %c%s%s\\n", SH_CUSTOM_BIT0 + slot - 1, slot, url, alw ? \'a\' : \'c\'' in rc and "its options are not valid - skipped" in rc)
 page = rd("www/Reaper_Wallguard.asp")
+# REAPER-WG-SRC-OFF (owner 2026-12-17): your own sources get the tick box the built-in lists have; unticked = an
+# "off <slot>" line (Dreadwatch's form), read before the loop because it follows its source; rc writes no feeds line
+check("rc: an unticked source (off <slot>) gets no feeds line, whichever line comes first",
+      "unsigned coff = 0;" in rc and "coff |= 1u << (p[4] - '0');" in rc and
+      re.search(r"cseen \|= 1u << slot;\n\t+if \(coff & \(1u << slot\)\)\n\t+continue;", rc) is not None)
+blk = re.search(r"\tunsigned coff = 0;\n\t\{\n.*?\n\t\}\n", rc, re.S)
+check("rc: the off pre-scan block lifts", blk is not None)
+if CC and blk:
+    w = tempfile.mkdtemp(prefix="wgoff_")
+    try:
+        c = os.path.join(w, "o.c")
+        open(c, "w").write("#include <stdio.h>\n#include <string.h>\n#define SH_CUSTOM_MAX 8\n"
+                           "int main(int argc, char **argv) { const char *cfg = argv[1];\n" + blk.group(0) +
+                           '\tprintf("%x\\n", coff); return 0; }\n')
+        exe = os.path.join(w, "o")
+        r = subprocess.run([CC, "-Wall", "-o", exe, c], capture_output=True, text=True)
+        check("rc: the off pre-scan compiles on its own", r.returncode == 0, r.stderr[-800:])
+        if r.returncode == 0:
+            cases = [("custom 1 https://a.example/l\noff 1\noisd_small", 0x2),	# after its source
+                     ("off 3\ncustom 3 https://a.example/l", 0x8),			# before it
+                     ("custom 8 https://a.example/l\noff 8", 0x100),			# last line, no line end
+                     ("off 0\noff 9\noff 1 x\noff 12\nxoff 2\n off 4", 0x0),		# malformed: none
+                     ("off 2\noff 5\n", 0x24), ("", 0x0)]
+            got = [subprocess.run([exe, t], capture_output=True, text=True).stdout.strip() for t, _ in cases]
+            check("rc: off <slot> is read wherever it stands; malformed lines are ignored",
+                  got == ["%x" % m for _, m in cases], list(zip([t for t, _ in cases], got)))
+    finally:
+        shutil.rmtree(w, ignore_errors=True)
+check("page: your own sources have the tick box; unticked = off <slot>, left out of the profiles, cleared on delete",
+      all(s in page for s in ("o = /^off ([1-8])$/.exec(l)", "else if(o) cfg.off[o[1]] = 1;",
+                              "else tc.appendChild(shCk(!cfg.off[r.src.slot], false,",
+                              "s.type !== 'allow' && !cfg.off[s.slot]", "delete cfg.off[r.src.slot];",
+                              "if(cfg.off[s.slot]) lists.push('off ' + s.slot);")))
 check("page: $APIkey - the hint line, a URL with it is valid (never in the host), it needs a key and keeps one, the row says API",
       all(s in page for s in ("<#RSHD_163#>", "function shUrlKey(u){", ".test(s.url.replace(/\\$APIkey/g, ''))",
                               "/^https:\\/\\/[^\\/?#]*\\$/.test(s.url)", "if((s.hdr || shUrlKey(s.url)) && !key && !shHasKey(s.slot)){",

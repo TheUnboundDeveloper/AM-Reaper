@@ -154,7 +154,7 @@ check("published as reaper_landns_state '<state> <s> <silent|->', cleared when t
       'snprintf(v, sizeof(v), "%s %ld %s", landns_name(ld->st), t - ld->since, *ld->silent ? ld->silent : "-");' in rd
       and 'nvram_set("reaper_landns_state", v);' in rd and 'nvram_set("reaper_landns_state", "");' in rd)
 check("syslog: one line when it turns bad, one when it recovers (no line per check)",
-      tick.count('logmessage(HC_TAG, "LAN name resolution FAILING') == 4 and tick.count("LAN name resolution restored after") == 1
+      tick.count('reaper_log(LOG_ERR, HC_TAG, "LAN name resolution FAILING') == 4 and tick.count("LAN name resolution restored after") == 1
       and "if (landns_is_bad(ld->st) && ld->st != prev)" in tick)
 check("status only: the check never moves the DNS list, reloads dnsmasq, or writes link_internet",
       "assert_order" not in tick and "hc_reload" not in tick and "update_resolvconf" not in tick

@@ -124,8 +124,12 @@ static int rw_list_set(const char *name, const char *v)
 }
 static int rjf_set(const char *p, const char *v, const char *tag) { (void)tag; return put(p, v); }
 static int reaper_write_atomic(const char *p, const char *b, size_t n, int mode) { (void)n; (void)mode; return put(p, b); }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #include <stdarg.h>
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *tag, const char *fmt, ...)
 {
 	va_list ap; va_start(ap, fmt); printf("LOG %s: ", tag); vprintf(fmt, ap); printf("\n"); va_end(ap);

@@ -1,0 +1,173 @@
+From 287ad4039a992fa1d60539bfce77737ed565b12d Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 19 Dec 2026 18:41:29 -0500
+Subject: [PATCH] Wallguard: your own sources have the tick the built-in lists
+ have
+
+Unticked, a source keeps its row, settings and key, is not downloaded or
+used, and leaves the profile pickers until it is ticked again.
+
+wallguard.c also carries the level of its log lines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/rc/wallguard.c           | 31 ++++++++++++++++-----
+ release/src/router/www/Reaper_Wallguard.asp | 13 +++++----
+ 2 files changed, 32 insertions(+), 12 deletions(-)
+
+diff --git a/release/src/router/rc/wallguard.c b/release/src/router/rc/wallguard.c
+index 61090eeef01..29174296237 100644
+--- a/release/src/router/rc/wallguard.c
++++ b/release/src/router/rc/wallguard.c
+@@ -10,6 +10,7 @@
+  *   db       the compiled table, built by wallguard.sh (wallguardc) - never by rc itself
+  * The operator's settings live on /jffs (SH_JFFS), never in nvram lists:
+  *   lists     one subscribed list per line: a preset id, or "custom <slot> <https-url>"
++ *             ("off <slot>" = that source kept but unticked)
+  *   block / allow / allow24   My rules; allow24 = "<expiry> <name>" (Unbreak's 24 h allows)
+  *   profiles  "<id> <mask-hex> <name>"   assign  "mac <MAC> <id>" | "net <sdn-idx> <id>"
+  * Pauses are RAM only (SH_DIR/pause: "all <until>" | "mac <MAC> <until>"): a reboot ends
+@@ -269,6 +270,20 @@ static void sh_write_feeds(void)
+ 	}
+ 	sh_add(&b, &len, &cap, "%s", "");
+ 	unsigned cseen = 0;	/* REAPER-SRC-LISTTYPE: one source per slot, the first line wins */
++	/* REAPER-WG-SRC-OFF (owner 2026-12-17): "off <slot>" = one of your sources kept in the table but unticked, the
++	 * line Dreadwatch's dnssrc already has: no feeds line, so it is never fetched or compiled. The page writes it
++	 * after its source, so read them all first. Firmware before this skips the line and the source stays on. */
++	unsigned coff = 0;
++	{
++		const char *p = cfg;
++		while (p && *p) {
++			if (!strncmp(p, "off ", 4) && p[4] >= '1' && p[4] <= '0' + SH_CUSTOM_MAX && (p[5] == '\n' || !p[5]))
++				coff |= 1u << (p[4] - '0');
++			p = strchr(p, '\n');
++			if (p)
++				p++;
++		}
++	}
+ 	for (line = cfg ? strtok_r(cfg, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+ 		int slot;
+ 		char url[512];
+@@ -296,6 +311,8 @@ static void sh_write_feeds(void)
+ 		}
+ 		if (slot >= 1 && slot <= SH_CUSTOM_MAX && !(cseen & (1u << slot)) && sh_url_ok(url)) {
+ 			cseen |= 1u << slot;
++			if (coff & (1u << slot))
++				continue;	/* REAPER-WG-SRC-OFF: unticked */
+ 			const char *opt = line + n, *q;
+ 			while (*opt == ' ')
+ 				opt++;
+@@ -303,7 +320,7 @@ static void sh_write_feeds(void)
+ 				if (!isalnum((unsigned char)*q) && !strchr("=%:._- ", *q))
+ 					break;
+ 			if (*q) {
+-				logmessage("wallguard", "custom list %d: its options are not valid - skipped", slot);
++				reaper_log(LOG_ERR, "wallguard", "custom list %d: its options are not valid - skipped", slot);
+ 				continue;
+ 			}
+ 			sh_add(&b, &len, &cap, "%d custom%d %s %c%s%s\n", SH_CUSTOM_BIT0 + slot - 1, slot, url, alw ? 'a' : 'c', *opt ? " " : "", opt);
+@@ -336,7 +353,7 @@ static void sh_write_feeds(void)
+ 		free(b);
+ 	}
+ 	if (!any)
+-		logmessage("wallguard", "no list is subscribed - only My rules block");
++		reaper_log(LOG_WARNING, "wallguard", "no list is subscribed - only My rules block");
+ }
+ 
+ /* the bits of every subscribed list (+ My rules), the default profile's mask - never a
+@@ -880,13 +897,13 @@ static int sh_rw_write(int quiet)
+ 	} else {
+ 		changed = !old || strcmp(old, out) != 0;
+ 		if (changed && (reaper_secure_dir(SH_DIR, 0755) != 0 || reaper_write_changed(SH_RW_CONF, out, n, 0644) != 0)) {
+-			logmessage("wallguard", "DNS rewrites: " SH_RW_CONF " could not be written - rewrites are off");
++			reaper_log(LOG_ERR, "wallguard", "DNS rewrites: " SH_RW_CONF " could not be written - rewrites are off");
+ 			unlink(SH_RW_CONF);
+ 			changed = old != NULL;
+ 		}
+ 	}
+ 	if (changed && !quiet && skipped)
+-		logmessage("wallguard", "DNS rewrites: %d row(s) left out - unreadable, or an alias that repeats a name or points at another alias", skipped);
++		reaper_log(LOG_WARNING, "wallguard", "DNS rewrites: %d row(s) left out - unreadable, or an alias that repeats a name or points at another alias", skipped);
+ 	free(old);
+ 	free(out);
+ 	free(in);
+@@ -977,7 +994,7 @@ void start_wallguard(void)
+ 	/* root's directory; dnsmasq, after dropping to nobody, writes only inside run/ */
+ 	if (reaper_secure_dir(SH_DIR, 0755) != 0 || !(pw = getpwnam("nobody")) ||
+ 	    reaper_secure_dir_for(SH_RUN, 0700, pw->pw_uid, pw->pw_gid) != 0) {
+-		logmessage("wallguard", "Wallguard cannot set up " SH_DIR " - not started");
++		reaper_log(LOG_ERR, "wallguard", "Wallguard cannot set up " SH_DIR " - not started");
+ 		return;
+ 	}
+ 	sh_write_feeds();
+@@ -1087,9 +1104,9 @@ void wallguard_migrate_legacy(const char *jffs)
+ 	if (lstat(olddir, &st) != 0 || !S_ISDIR(st.st_mode))
+ 		return;				/* nothing there, or a link: never followed */
+ 	if (lstat(newdir, &st) == 0)
+-		logmessage("wallguard", "%s left in place: %s already exists", olddir, newdir);
++		reaper_log(LOG_WARNING, "wallguard", "%s left in place: %s already exists", olddir, newdir);
+ 	else if (rename(olddir, newdir) == 0)
+ 		logmessage("wallguard", "%s moved to %s", olddir, newdir);
+ 	else
+-		logmessage("wallguard", "could not move %s to %s", olddir, newdir);
++		reaper_log(LOG_ERR, "wallguard", "could not move %s to %s", olddir, newdir);
+ }
+diff --git a/release/src/router/www/Reaper_Wallguard.asp b/release/src/router/www/Reaper_Wallguard.asp
+index 3d52e13caf4..a19d312b921 100644
+--- a/release/src/router/www/Reaper_Wallguard.asp
++++ b/release/src/router/www/Reaper_Wallguard.asp
+@@ -507,7 +507,7 @@ function shSubscribed(){
+   var out = [];
+   cfg.presets.forEach(function(p){ if(cfg.sel[p.id]) out.push({id: p.id, bit: p.bit, label: PRESET[p.id] ? PRESET[p.id][0] : p.id}); });
+   /* REAPER-SRC-LISTTYPE (owner 2026-12-09): an Allow source takes no list bit - it is allowed for every profile */
+-  cfg.customs.forEach(function(s){ if(s.type !== 'allow') out.push({id: 'custom' + s.slot, bit: 19 + s.slot, label: shSrcLabel(s)}); });
++  cfg.customs.forEach(function(s){ if(s.type !== 'allow' && !cfg.off[s.slot]) out.push({id: 'custom' + s.slot, bit: 19 + s.slot, label: shSrcLabel(s)}); });
+   return out;
+ }
+ /* 2026-10-26 (owner): your own sources. A lists line is "custom <slot> <https-url> [name= fmt=list|json:<field>
+@@ -547,13 +547,14 @@ function shSrcLine(s){
+ function shUrlKey(u){ return String(u || '').indexOf('$APIkey') >= 0; }
+ function shHasKey(slot){ return cfg.keyUpd[slot] ? cfg.keyUpd[slot] !== '-' : !!cfg.haskey[slot]; }
+ function shParseConfig(j){
+-  cfg = j; cfg.sel = {}; cfg.customs = []; cfg.hidden = {}; cfg.haskey = {}; cfg.keyUpd = {};
++  cfg = j; cfg.sel = {}; cfg.customs = []; cfg.hidden = {}; cfg.off = {}; cfg.haskey = {}; cfg.keyUpd = {};
+   (j.keys || []).forEach(function(k){ cfg.haskey[k] = 1; });
++  /* REAPER-WG-SRC-OFF (owner 2026-12-17): "off <slot>" = one of your sources kept but unticked (Dreadwatch's line) */
+   String(j.lists || '').split('\n').forEach(function(l){
+     l = l.trim(); if(!l) return;
+-    var m = /^(custom|allow) (\d) (\S+)(?: (.*))?$/.exec(l), h = /^hidden (\S+)$/.exec(l);
++    var m = /^(custom|allow) (\d) (\S+)(?: (.*))?$/.exec(l), h = /^hidden (\S+)$/.exec(l), o = /^off ([1-8])$/.exec(l);
+     if(m){ if(!cfg.customs.some(function(x){ return x.slot === +m[2]; })) cfg.customs.push(shParseSrc(+m[2], m[3], m[4], m[1])); }
+-    else if(h) cfg.hidden[h[1]] = 1; else cfg.sel[l] = 1;
++    else if(h) cfg.hidden[h[1]] = 1; else if(o) cfg.off[o[1]] = 1; else cfg.sel[l] = 1;
+   });
+   cfg.customs.sort(function(a, b){ return a.slot - b.slot; });
+   cfg.prof = [];
+@@ -780,6 +781,7 @@ function shPaintLists(){
+     tr.appendChild(td);
+     var tc = document.createElement('td');
+     if(r.preset) tc.appendChild(shCk(cfg.sel[r.id], false, function(e){ cfg.sel[r.id] = e.target.checked ? 1 : 0; shPaintProfiles(); }));
++    else tc.appendChild(shCk(!cfg.off[r.src.slot], false, function(e){ if(e.target.checked) delete cfg.off[r.src.slot]; else cfg.off[r.src.slot] = 1; shPaintProfiles(); }));	/* REAPER-WG-SRC-OFF */
+     tr.appendChild(tc);
+     /* 2026-11-07 (field): an allow-only source (AdGuard DNS's exceptions list) shows what it allows, not 0 */
+     shCell(tr, s ? (s.unique || !s.allows ? shNum(s.unique) : `<#RSHD_184#>`.replace('%1', shNum(s.allows))) : DASH, 'num');
+@@ -796,6 +798,7 @@ function shPaintLists(){
+       ac.appendChild(shBtn(`<#CTL_modify#>`, function(){ shSrcOpen(r.src); }, 1));
+       ac.appendChild(shBtn(`<#CTL_del#>`, function(){
+         cfg.customs = cfg.customs.filter(function(x){ return x !== r.src; });
++        delete cfg.off[r.src.slot];
+         if(shHasKey(r.src.slot)) cfg.keyUpd[r.src.slot] = '-';
+         if(srcEdit === r.src) shSrcClose();
+         shPaintLists(); shPaintProfiles();
+@@ -1301,7 +1304,7 @@ function shPayload(){
+   var lists = [];
+   cfg.presets.forEach(function(p){ if(cfg.sel[p.id] && !cfg.hidden[p.id]) lists.push(p.id); });
+   cfg.presets.forEach(function(p){ if(cfg.hidden[p.id]) lists.push('hidden ' + p.id); });
+-  cfg.customs.forEach(function(s){ lists.push(shSrcLine(s)); });
++  cfg.customs.forEach(function(s){ lists.push(shSrcLine(s)); if(cfg.off[s.slot]) lists.push('off ' + s.slot); });
+   var keys = Object.keys(cfg.keyUpd).map(function(k){ return k + ' ' + cfg.keyUpd[k]; });
+   var prof = cfg.prof.filter(function(p){ return !p.implicit; }).map(function(p){ return p.id + ' ' + (p.mask >>> 0).toString(16) + ' ' + (p.id === 'default' ? 'Default' : p.name); });
+   var asg = cfg.asg.map(function(a){ return a.kind + ' ' + a.key + ' ' + a.pid; });
+-- 
+2.25.1
+

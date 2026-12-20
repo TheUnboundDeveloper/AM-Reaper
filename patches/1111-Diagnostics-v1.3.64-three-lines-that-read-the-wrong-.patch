@@ -1,0 +1,112 @@
+From 68b524f193cedad33b80b656f5fd2240b7755391 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 19 Dec 2026 18:41:24 -0500
+Subject: [PATCH] Diagnostics v1.3.64: three lines that read the wrong thing
+
+The NTP line prints the resolver the router's own lookups use in place of
+the retired dns_local_cache setting; an empty "lan-ports-too" value of a
+guest network reads "(empty = 0, Wi-Fi only)"; the log flood count looks
+for the line syslogd writes today. A host name in the web server's new
+"a request named the host" line joins the names the report masks, and the
+Wallguard line says what null mode answers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/others/reaper_diag  | 22 +++++++++++++++-------
+ release/src/router/www/Reaper_Diag.asp |  2 +-
+ 2 files changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/release/src/router/others/reaper_diag b/release/src/router/others/reaper_diag
+index 89b1434ac76..ab28aa8ee50 100644
+--- a/release/src/router/others/reaper_diag
++++ b/release/src/router/others/reaper_diag
+@@ -1,6 +1,11 @@
+ #!/bin/sh
+ # ============================================================================
+-#  REAPER-DIAG v1.3.63 (2026-12-08) - sanitized one-shot diagnostic bundle
++#  REAPER-DIAG v1.3.64 (2026-12-18) - sanitized one-shot diagnostic bundle
++#  v1.3.64 (field report 2026-12-15, notes diag-empty-fields-2026-12-15): the NTP line printed the retired
++#  dns_local_cache setting (empty on every router) - it now prints the resolver the router's own lookups use; an
++#  empty "lan-ports-too" value says what it means (0, Wi-Fi only); the log flood count looked for a line syslogd
++#  no longer writes and was always 0. Also (REAPER-HOST-NAME-LOG): a host name in the web server's "a request
++#  named the host" line joins the sanitizer's host list.
+ #  v1.3.63 (v4.0.1): 12b re-samples a process seen in D-state before it counts (a field report read a kworker's
+ #  normal msleep in Broadcom's PHY link poll as "D for 14 h" - the age shown was the process age); 14i post-quantum
+ #  readiness and the 4d guest-isolation fix of 2026-12-06 ride in this version.
+@@ -215,7 +220,7 @@
+ #  not add an unbounded command here.
+ # ============================================================================
+ PATH=/sbin:/bin:/usr/sbin:/usr/bin
+-VER="REAPER-DIAG v1.3.63"
++VER="REAPER-DIAG v1.3.64"
+ T0="$(date +%s 2>/dev/null)"
+ MODEL="$(nvram get productid 2>/dev/null)"
+ EXTNO="$(nvram get extendno 2>/dev/null)"
+@@ -443,6 +448,9 @@ san_pem_names() {	# $1 = a PEM certificate: the subject CN and every DNS subject
+ }
+ san_rednsd_names /tmp/rednsd/run/status.json >> "$SLIST" 2>/dev/null
+ for _c in /etc/cert.pem /jffs/.cert/cert.pem; do san_pem_names "$_c" >> "$SLIST" 2>/dev/null; done
++# v1.3.64 (REAPER-HOST-NAME-LOG): the web server notes a request addressed to a name that is not the router's;
++# that name can be one the administrator set up, so it is masked like any other host name.
++cat /tmp/syslog.log-1 /tmp/syslog.log 2>/dev/null | sed -n 's/.*reaper: a request named the host "\([^"]*\)" from .*/\1/p' | sort -u | san_hostseed >> "$SLIST" 2>/dev/null
+ # v1.3.5 (security review): hostnames that are no longer in a lease file still
+ # sit in the syslog tail (DHCPACK, gatekeeper "new device"), and gatekeeper
+ # logs only the first 32 characters - so seed from those lines too and add the
+@@ -976,7 +984,7 @@ _cth="$(cat /proc/sys/net/netfilter/nf_conntrack_helper 2>/dev/null)"
+ _cthr=0; for _c in REAPER_CTH REAPER_CTHO; do _n="$(iptables -t raw -S "$_c" 2>/dev/null | grep -c -- '-j CT')"; _cthr=$((_cthr + ${_n:-0})); done
+ echo "  conntrack helpers : automatic=${_cth:-?} (0 = only by rule)  raw CT rules=$_cthr  ftp passthrough nf_ftp=$(nvram get nf_ftp 2>/dev/null)  pptp passthrough=$(nvram get fw_pt_pptp 2>/dev/null)"
+ [ "$_cth" = 1 ] && finding WARN "the kernel attaches conntrack helpers to every connection on their port (nf_conntrack_helper=1) - rc sets 0 since v3.7.2 (see 3c)"
+-_lcs="$(cat /tmp/syslog.log-1 /tmp/syslog.log 2>/dev/null | grep -c 'were suppressed')"
++_lcs="$(cat /tmp/syslog.log-1 /tmp/syslog.log 2>/dev/null | grep -c 'line(s) not logged - ')"
+ echo "  log flood cap     : ${_lcs:-0} line(s) saying repeated messages were held back (19 and 19b show which)"
+ _u3="$(sed -n 's/^reaper_usb3_\([a-z0-9_]*\)=\(..*\)$/\1=\2/p' "$NVS" 2>/dev/null | tr '\n' ' ')"
+ echo "  usb3 levers       : ${_u3:-none set (driver defaults)}"
+@@ -1135,12 +1143,12 @@ while read -r SI TY SU AI VC CP KS; do
+   _rd="$(nvram get apg${AI}_rg_devs 2>/dev/null | tr -cd '<' | wc -c | tr -d ' ')"
+   _rm="$(nvram get apg${AI}_rg_mdns 2>/dev/null | tr -c 'a-z0-9._-' ' ' | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^(print|airplay|cast|homekit|audio)$/) p = p $i "+"; else c++ } END { if (p == "" && !c) print "off"; else { sub(/\+$/, "", p); print (p == "" ? "" : p) (c ? (p == "" ? "" : "+") c "-typed" : "") } }')"
+   echo "  sdn=$SI $BR type=$TY  isolated=$( [ "${_gi:-0}" -gt 0 ] && echo "yes($_gi rules)" || echo no)  intranet-with-main=$_am  portal=$( [ "${CP:-0}" != 0 ] && echo yes || echo no)  vpn=$( [ "${VC:-0}" != 0 ] && echo "client-$VC" || echo none)  killswitch=${KS:-0}"
+-  echo "         ap-isolation=$(nvram get apg${AI}_ap_isolate 2>/dev/null)  lan-ports-too=$(nvram get apg${AI}_ap_isolate_lan 2>/dev/null)  chosen-devices=${_rd:-0} (live REAPER_GUA rules ${_ga:-0})  discovery=$_rm"
++  echo "         ap-isolation=$(nvram get apg${AI}_ap_isolate 2>/dev/null)  lan-ports-too=$(_v="$(nvram get apg${AI}_ap_isolate_lan 2>/dev/null)"; echo "${_v:-(empty = 0, Wi-Fi only)}")  chosen-devices=${_rd:-0} (live REAPER_GUA rules ${_ga:-0})  discovery=$_rm"
+   [ "${CP:-0}" != 0 ] && [ "${_gi:-0}" = 0 ] && finding WARN "Guest Portal network $BR has no guest isolation rules (REAPER_GUI) - a portal is always isolated; a firewall restart re-applies the layer (see 4d)"
+   [ "${_rd:-0}" -gt 0 ] && [ "${_ga:-0}" = 0 ] && [ "${_gi:-0}" -gt 0 ] && finding WARN "network $BR names ${_rd} main-network device(s) its guests may reach, but no REAPER_GUA rule is live - check that each device has a DHCP reservation inside the LAN (see 4d)"
+ done
+ rm -f "$DFS.br"
+-echo "  main network      : ap-isolation keys on=$(grep -cE '^(wl[0-9]|apm[0-9]+)_ap_isolate=1$' "$NVS" 2>/dev/null)  lan-ports-too=$(nvram get reaper_ap_isolate_lan 2>/dev/null)"
++echo "  main network      : ap-isolation keys on=$(grep -cE '^(wl[0-9]|apm[0-9]+)_ap_isolate=1$' "$NVS" 2>/dev/null)  lan-ports-too=$(_v="$(nvram get reaper_ap_isolate_lan 2>/dev/null)"; echo "${_v:-(empty = 0, Wi-Fi only)}")"
+ echo "  -- guest isolation chains (deny-only; REAPER_GUA is the chosen-devices ACCEPT, hooked last) --"
+ for CH in REAPER_GUI REAPER_GUF REAPER_GUA; do printf "  %-11s v4=%s v6=%s rules\n" "$CH" "$(iptables -nL $CH 2>/dev/null | tail -n +3 | wc -l)" "$(ip6tables -nL $CH 2>/dev/null | tail -n +3 | wc -l)"; done
+ echo "  nat REAPER_GUN    : $(iptables -t nat -nL REAPER_GUN 2>/dev/null | tail -n +3 | wc -l) rules, PREROUTING jump $(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -- '-j REAPER_GUN') (guest DNS held to the network's own resolver)"
+@@ -1188,7 +1196,7 @@ esac
+ # v1.3.28 (RT-BE86U 2026-10-04, two diags): ntp_ready never came up although the clock was
+ # right - WireGuard, OpenVPN, ddns, diskmon and every add-on NTP wait sat behind it for 36+
+ # minutes, and nothing in the report said so. initial-set counts rc's "Initial clock set".
+-echo "  ntp               : ntp_ready=$(nvram get ntp_ready 2>/dev/null) server=$(nvram get ntp_server0 2>/dev/null) dns_local_cache=$(nvram get dns_local_cache 2>/dev/null) initial-set=$(cat /tmp/syslog.log-1 /tmp/syslog.log 2>/dev/null | grep -c 'Initial clock set')"
++echo "  ntp               : ntp_ready=$(nvram get ntp_ready 2>/dev/null) server=$(nvram get ntp_server0 2>/dev/null) system-resolver=$(awk '$1 == "nameserver" { n++; if (n == 1) f = $2 } END { if (n) printf "%s%s", f, (n > 1 ? " (+" (n - 1) " more)" : ""); else printf "none" }' /tmp/resolv.conf 2>/dev/null) initial-set=$(cat /tmp/syslog.log-1 /tmp/syslog.log 2>/dev/null | grep -c 'Initial clock set')"
+ _upn="$(cut -d. -f1 /proc/uptime 2>/dev/null)"; case "$_upn" in ''|*[!0-9]*) _upn=0;; esac
+ [ "$(nvram get ntp_ready 2>/dev/null)" != 1 ] && [ "$_upn" -gt 300 ] && finding WARN "ntp_ready is not 1 after $((_upn/60)) min of uptime - every service that waits for the first clock sync (WireGuard, OpenVPN, ddns, diskmon, add-on cron jobs) is still waiting; see the ntp line in 5 and the boot in 19b"
+ echo "  -- DNS in use (wan0_dns, wan0_xdns, /etc/resolv.conf - by kind) --"
+@@ -2390,7 +2398,7 @@ _wgd=/tmp/wallguard; _wgj=/jffs/wallguard; _wge="$(nvram get wallguard_enable 2>
+ _wgb=0; [ -s $_wgd/db ] && _wgb="$(wc -c < $_wgd/db 2>/dev/null | tr -d ' ')"; case "$_wgb" in ''|*[!0-9]*) _wgb=0;; esac
+ _wgm=0; for _p in $(pidof dnsmasq 2>/dev/null); do grep -q "$_wgd/db" /proc/$_p/maps 2>/dev/null && _wgm=$((_wgm+1)); done
+ _wgc="$(ls /etc/dnsmasq.conf /etc/dnsmasq-*.conf 2>/dev/null | wc -l | tr -d ' ')"
+-echo "  wallguard         : enable=${_wge:-unset} mode=$(nvram get wallguard_mode 2>/dev/null) table=$( [ "$_wgb" -gt 0 ] && echo "$_wgb bytes" || echo none) mapped_by=$_wgm/$_wgc dnsmasq instance(s)  lists in RAM=$(du -sk $_wgd/lists 2>/dev/null | cut -f1) KB"
++echo "  wallguard         : enable=${_wge:-unset} mode=$(nvram get wallguard_mode 2>/dev/null)$([ "$(nvram get wallguard_mode 2>/dev/null)" = null ] && echo ' (answers 0.0.0.0)') table=$( [ "$_wgb" -gt 0 ] && echo "$_wgb bytes" || echo none) mapped_by=$_wgm/$_wgc dnsmasq instance(s)  lists in RAM=$(du -sk $_wgd/lists 2>/dev/null | cut -f1) KB"
+ echo "  wallguard config  : lists=$(_lc $_wgj/lists) profiles=$(_lc $_wgj/profiles) assignments=$(_lc $_wgj/assign) my-block=$(_lc $_wgj/block) my-allow=$(_lc $_wgj/allow) unbreak-24h=$(_lc $_wgj/allow24) adguard-rules=$(_lc $_wgj/adv) rewrites=$(_lc $_wgj/rewrite) blocked-services=$(_lc $_wgj/services) schedules=$(_lc $_wgj/sched) api-keys=$(_lc $_wgj/keys)"
+ if [ -s $_wgd/state ] && [ ! -L $_wgd/state ]; then
+   echo "  list states       : $(awk -v n="$(date +%s)" '$1 ~ /^[a-z0-9_]+$/ { a = ($3 + 0 > 0) ? int((n - $3) / 3600) "h" : "never"; printf "%s=%s(last good %s ago) ", $1, $2, a }' $_wgd/state)"
+diff --git a/release/src/router/www/Reaper_Diag.asp b/release/src/router/www/Reaper_Diag.asp
+index 0d4e2016659..ee077700530 100644
+--- a/release/src/router/www/Reaper_Diag.asp
++++ b/release/src/router/www/Reaper_Diag.asp
+@@ -70,7 +70,7 @@ pre.sample .g{color:var(--jade)} pre.sample .r{color:var(--cb-alert-pale,#e0837d
+ 
+ <div class="pagehead">
+   <h1><#RDIAG_00#> <a href="https://github.com/TheUnboundDeveloper/AM-Reaper/blob/Uni-Main/docs/REAPER-GUIDE.md#413-diagnostics" target="_blank" rel="noopener noreferrer" title="<#RABT_43#>" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:8px;border-radius:50%;border:1px solid #4a4a4e;color:#8d897f;font:700 13px Arial,sans-serif;text-decoration:none;vertical-align:middle">?</a></h1>
+-  <span class="ver"><#RDIAG_01#> &middot; REAPER-DIAG v1.3.63</span>
++  <span class="ver"><#RDIAG_01#> &middot; REAPER-DIAG v1.3.64</span>
+ </div>
+ <p class="lede"><#RDIAG_02#></p>
+ 
+-- 
+2.25.1
+

@@ -198,6 +198,8 @@ static void FREE_MTLAN(void *p) { free(p); }
 static MTLAN_T *get_mtlan(MTLAN_T *l, size_t *sz) { int i; for (i = 0; i < nnet; i++) { l[i].enable = en[i]; l[i].sdn_t.cp_idx = cpidx[i]; } *sz = nnet; return l; }
 static CP_TYPE_RL *get_cp_type_byidx(int idx, CP_TYPE_RL *c) { if (idx < 1 || idx > 7 || !cptype[idx]) return NULL; c->cp_idx = idx; c->cp_type = cptype[idx]; return c; }
 static int reaper_chilli_count(const char *conf, int sig) { return strstr(conf, "-cp") ? run_cp : run_fw; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *h, const char *f, ...) { }
 static void start_chilli(void) { printf("start_chilli\n"); }
 static void stop_chilli(void) { printf("stop_chilli\n"); }

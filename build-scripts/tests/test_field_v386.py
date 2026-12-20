@@ -38,7 +38,7 @@ fn = nocomment(svc[a:b]) if 0 <= a < b else ""
 check("start_ddns() found", bool(fn))
 GATE = ('\t\tif (!nvram_get_int("ntp_ready")) {\n'
         '\t\t\tif (!nvram_match("ddns_clock_wait", "1")) {\n'
-        '\t\t\t\tlogmessage(log_title, "the clock is not set yet - the update starts as soon as it is");\n'
+        '\t\t\t\treaper_log(LOG_INFO, log_title, "the clock is not set yet - the update starts as soon as it is");\n'
         '\t\t\t\tnvram_set("ddns_clock_wait", "1");\n'
         '\t\t\t}\n'
         '\t\t\treturn -1;\n'

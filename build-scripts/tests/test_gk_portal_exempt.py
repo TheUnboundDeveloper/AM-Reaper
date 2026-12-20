@@ -45,7 +45,7 @@ check("rc: the skip records the bridge and continues", 'strcat(gkex, " "); strca
 check("rc: the main LAN can never be exempted", "strcmp(nm, lanif)" in blk)
 check("rc: the list is written for gkd right after the sinkhole conf, and logged when not empty",
       'gk_gen_sink(gkifs);' in gk and gk.find('f_write_string(GK_DIR "/exempt", gkex, 0, 0600);') > gk.find("gk_gen_sink(gkifs);") > 0
-      and 'if (gkex[0]) logmessage("gatekeeper", "Guest Portal network(s)%s: exempt, the portal sign-in is their gate", gkex);' in gk)
+      and 'if (gkex[0]) reaper_log(LOG_INFO, "gatekeeper", "Guest Portal network(s)%s: exempt, the portal sign-in is their gate", gkex);' in gk)
 check("rc: the sinkhole and the hooks still follow the hooked set only", "gk_gen_sink(gkifs);" in gk and 'GKIFS=\\"$LANIF%s\\"' in gk)
 
 GD = os.path.join(SRC, "gkd", "gkd.c")

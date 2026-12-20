@@ -1,0 +1,208 @@
+From 72ef70b44b5c5ec6456bf6b5f0f52f633bf73a1e Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 19 Dec 2026 18:41:19 -0500
+Subject: [PATCH] rc: the 2.5G WAN port name vlan4094 is no longer cut to
+ vlan409
+
+start_lan(), the WAN port detection in bound() and the WireGuard client's
+endpoint route held the port name in char[8]; vlan4094 needs nine bytes.
+All three copies are char[16]. lan.c and wireguard.c also carry the level
+of their log lines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/rc/lan.c       | 26 +++++++++++++-------------
+ release/src/router/rc/udhcpc.c    |  2 +-
+ release/src/router/rc/wireguard.c | 14 +++++++-------
+ 3 files changed, 21 insertions(+), 21 deletions(-)
+
+diff --git a/release/src/router/rc/lan.c b/release/src/router/rc/lan.c
+index 0da4aff228a..3ab56fe2ac3 100644
+--- a/release/src/router/rc/lan.c
++++ b/release/src/router/rc/lan.c
+@@ -1836,7 +1836,7 @@ void reaper_brport_wired_open(void)
+ 		(void)reaper_write_atomic(REAPER_BRPORT_STATE, x.nstate, x.nsl, 0600);
+ 	file_unlock(lock);
+ 	if (x.opened || x.closed)
+-		logmessage("reaper", "AP Isolation: wired ports opened / isolated: %d / %d (%s%s)",
++		reaper_log(LOG_INFO, "reaper", "AP Isolation: wired ports opened / isolated: %d / %d (%s%s)",
+ 			x.opened, x.closed, x.names, x.more ? " ..." : "");
+ }
+ 
+@@ -1920,7 +1920,7 @@ void start_lan(void)
+ 	char bonding_ifnames[80];
+ 
+ #if defined(RTCONFIG_AUTO_WANPORT) && !defined(RTCONFIG_BCM_MFG)
+-	char autowan_detected_ifname[8];
++	char autowan_detected_ifname[16];	/* REAPER-IFNAME16: was [8], which cut "vlan4094" to "vlan409" */
+ 
+ 	reaper_wanpin_seed();	/* reaper v3.3.6: a pinned WAN port stays "detected", so it is left out of br0 below */
+ 	strlcpy(autowan_detected_ifname, nvram_safe_get("autowan_detected_ifname"), sizeof(autowan_detected_ifname));
+@@ -1930,7 +1930,7 @@ void start_lan(void)
+ 		fc_init();
+ #endif /* HND_ROUTER */
+ 
+-	logmessage("lan", "start_lan: begin");
++	reaper_log(LOG_INFO, "lan", "start_lan: begin");
+ 
+ #if defined(RTCONFIG_AMAS) && defined(RTCONFIG_PSR_GUEST) && !defined(RTCONFIG_HND_ROUTER_BE_4916)
+ 	update_wlx_psr_mbss();
+@@ -3355,14 +3355,14 @@ _dprintf("nat_rule: stop_nat_rules 1.\n");
+ 		nvram_set("5gbh_war", "0");
+ 	}
+ #endif
+-	logmessage("lan", "start_lan: done");
++	reaper_log(LOG_INFO, "lan", "start_lan: done");
+ 	_dprintf("%s %d\n", __FUNCTION__, __LINE__);
+ }
+ 
+ void stop_lan(void)
+ {
+ 	_dprintf("%s %d\n", __FUNCTION__, __LINE__);
+-	logmessage("lan", "stop_lan: begin");
++	reaper_log(LOG_INFO, "lan", "stop_lan: begin");
+ 
+ 	char lan_ifname[16];
+ 	char *lan_ifnames, *p, *ifname;
+@@ -3417,13 +3417,13 @@ void stop_lan(void)
+ 	 * Mirrors the existing !g_reboot gates on stop_wan()/stop_usb(). Both
+ 	 * branches log to syslog so the cost is visible on the next boot. */
+ 	if (g_reboot || g_upgrade) {
+-		logmessage("stop_lan", "reboot/upgrade: skipped phy-power cycle + 10s client-release wait");
++		reaper_log(LOG_INFO, "stop_lan", "reboot/upgrade: skipped phy-power cycle + 10s client-release wait");
+ 	} else {
+ 	phy_port_mapping port_mapping;
+ 	int eth_if_idx, i;
+ 	unsigned long _t0 = (unsigned long)uptime();
+ 
+-	logmessage("stop_lan", "phy-power cycle + client-release wait: begin");
++	reaper_log(LOG_INFO, "stop_lan", "phy-power cycle + client-release wait: begin");
+ 	get_phy_port_mapping(&port_mapping);
+ 	for(eth_if_idx = 0; eth_if_idx < port_mapping.count && port_mapping.port[eth_if_idx].ifname != NULL; ++eth_if_idx){
+ 		if(port_mapping.port[eth_if_idx].ext_port_id != -1){
+@@ -3455,7 +3455,7 @@ void stop_lan(void)
+ 		eval("ethctl", port_mapping.port[eth_if_idx].ifname, "phy-power", "up");
+ 		_dprintf("%s(%lu) the release on %s is done.\n", __func__, uptime(), port_mapping.port[eth_if_idx].ifname);
+ 	}
+-	logmessage("stop_lan", "phy-power cycle + client-release wait: done (%lu s)", (unsigned long)uptime() - _t0);
++	reaper_log(LOG_INFO, "stop_lan", "phy-power cycle + client-release wait: done (%lu s)", (unsigned long)uptime() - _t0);
+ 	} /* !g_reboot */
+ #endif
+ 
+@@ -3540,11 +3540,11 @@ void stop_lan(void)
+ 					 * silently on an Ethernet port, so eth1-eth4 logged a
+ 					 * radio-off they never had. */
+ 					if (strncmp(ifname, "wl", 2) == 0)
+-						logmessage("stop_lan", "wl radio off %s: begin (uptime %lu)", ifname, (unsigned long)uptime());
++						reaper_log(LOG_INFO, "stop_lan", "wl radio off %s: begin (uptime %lu)", ifname, (unsigned long)uptime());
+ 					eval("wlconf", ifname, "down");
+ 					eval("wl", "-i", ifname, "radio", "off");
+ 					if (strncmp(ifname, "wl", 2) == 0)
+-						logmessage("stop_lan", "wl radio off %s: done (uptime %lu)", ifname, (unsigned long)uptime());
++						reaper_log(LOG_INFO, "stop_lan", "wl radio off %s: done (uptime %lu)", ifname, (unsigned long)uptime());
+ 				}
+ 				ifconfig(ifname, 0, NULL, NULL);
+ #elif defined RTCONFIG_RALINK
+@@ -3711,7 +3711,7 @@ skip_br:
+ 	nvram_unset("qtn_ready");
+ #endif
+ 
+-	logmessage("lan", "stop_lan: done");
++	reaper_log(LOG_INFO, "lan", "stop_lan: done");
+ 	_dprintf("%s %d\n", __FUNCTION__, __LINE__);
+ }
+ 
+@@ -7191,7 +7191,7 @@ static void reaper_ed_reload_gate(int mode_old)
+ 		return;
+ 	}
+ 	nvram_set_int("ed_thresh_reload", 0);
+-	logmessage("reaper", "wireless restart: Wi-Fi drivers kept loaded - the energy-detect mode is unchanged (a live driver reload can leave the 5 GHz radio down until a power cycle)");
++	reaper_log(LOG_INFO, "reaper", "wireless restart: Wi-Fi drivers kept loaded - the energy-detect mode is unchanged (a live driver reload can leave the 5 GHz radio down until a power cycle)");
+ }
+ #endif
+ 
+@@ -7593,7 +7593,7 @@ void restart_wireless(void)
+ 	/* reaper 2026-11-12: a portal service still to come in this request does the start (rc/services.c
+ 	 * reaper_rc_rest_has) - started here as well, the portal ran, was stopped and was started again */
+ 	if (reaper_rc_rest_has(reaper_wl_rest, "restart_chilli"))
+-		logmessage("wireless", "the Guest Portal is restarted later in this request - not starting it twice");
++		reaper_log(LOG_INFO, "wireless", "the Guest Portal is restarted later in this request - not starting it twice");
+ 	else
+ 		start_chilli();
+ 	if (!reaper_rc_rest_has(reaper_wl_rest, "restart_CP"))
+diff --git a/release/src/router/rc/udhcpc.c b/release/src/router/rc/udhcpc.c
+index 9f0118c707d..30cff02fd2b 100644
+--- a/release/src/router/rc/udhcpc.c
++++ b/release/src/router/rc/udhcpc.c
+@@ -354,7 +354,7 @@ _dprintf("%s(%d): ifunit=%d, if=%s.\n", __func__, getpid(), ifunit, wan_ifname);
+ 
+ #if defined(RTCONFIG_AUTO_WANPORT) && !defined(RTCONFIG_BCM_MFG)
+ 	char lan_ifname[16], lan_ip[16], lan_net[16];
+-	char autowan_detected_ifname[8];
++	char autowan_detected_ifname[16];	/* REAPER-IFNAME16: was [8], which cut "vlan4094" to "vlan409" */
+ 	char gateway[16], gateway_mac[32];
+ 	int br_no;
+ 	char if_name[16];
+diff --git a/release/src/router/rc/wireguard.c b/release/src/router/rc/wireguard.c
+index 2a6eab52404..8c33bb56f72 100644
+--- a/release/src/router/rc/wireguard.c
++++ b/release/src/router/rc/wireguard.c
+@@ -133,8 +133,8 @@ static void _wg_client_ep_route_add(char* prefix, int table)
+ 	char table_str[8] = {0};
+ 	char wan_gateway[16] = {0};
+ 	char wan6_gateway[64] = {0};
+-	char wan_ifname[8] = {0};
+-	char wan6_ifname[8] = {0};
++	char wan_ifname[16] = {0};	/* REAPER-IFNAME16: was [8]; a "vlan4094" WAN got its endpoint route on "vlan409" */
++	char wan6_ifname[16] = {0};
+ 	char buf[1024] = {0};
+ 	char addr[64] = {0};
+ 	char* p = NULL;
+@@ -1105,7 +1105,7 @@ static void reaper_wg_gen_pair(const char *prefix)
+ 		nvram_pf_set(prefix, "priv", priv);
+ 		nvram_pf_set(prefix, "pub", pub);
+ 	} else
+-		logmessage(WG_TAG, "a key pair could not be made");
++		reaper_log(LOG_ERR, WG_TAG, "a key pair could not be made");
+ 	memset(priv, 0, sizeof(priv));
+ }
+ 
+@@ -1121,7 +1121,7 @@ static void _wg_server_gen_client_keys(char* s_prefix, char* c_prefix)
+ 		if (reaper_wg_key("genpsk", NULL, psk, sizeof(psk)) == 0)	/* REAPER-WG-KEYGEN */
+ 			nvram_pf_set(c_prefix, "psk", psk);
+ 		else
+-			logmessage(WG_TAG, "a pre-shared key could not be made");
++			reaper_log(LOG_ERR, WG_TAG, "a pre-shared key could not be made");
+ 		memset(psk, 0, sizeof(psk));
+ 	}
+ }
+@@ -1720,7 +1720,7 @@ void start_wgs(int unit)
+ 
+ 	/* reaper 2026-11-16: say so when the interface did not come up, instead of "Starting server." */
+ 	if (up_rc)
+-		logmessage("WireGuard", "WireGuard server did not start: the interface could not be brought up (is UDP port %s in use?)", nvram_pf_safe_get(prefix, "port"));
++		reaper_log(LOG_ERR, "WireGuard", "WireGuard server did not start: the interface could not be brought up (is UDP port %s in use?)", nvram_pf_safe_get(prefix, "port"));
+ 	else
+ 		logmessage("WireGuard", "Starting server.");
+ }
+@@ -2374,7 +2374,7 @@ void check_wgc_endpoint()
+ 			if (why && (tries == 0 || now - last >= reaper_wgc_wd_wait(tries))) {
+ 				tries++;
+ 				last = now;
+-				logmessage("WireGuard", "client %d is not connected: %s - restarting it (try %d)", unit, why, tries);
++				reaper_log(LOG_WARNING, "WireGuard", "client %d is not connected: %s - restarting it (try %d)", unit, why, tries);
+ 			} else
+ 				why = NULL;
+ 			snprintf(wds, sizeof(wds), "%d %ld %ld %ld", tries, last, since, now);
+@@ -2556,7 +2556,7 @@ void reaper_wgc_start_bound(void)
+ 			snprintf(ifn, sizeof(ifn), "%s%d", WG_CLIENT_IF_PREFIX, unit);
+ 			if (!nvram_get_int(nv) || _wg_if_exist(ifn))
+ 				continue;
+-			logmessage("WireGuard", "client %d is used by a network and was not running - starting it", unit);
++			reaper_log(LOG_WARNING, "WireGuard", "client %d is used by a network and was not running - starting it", unit);
+ 			start_wgc(unit);
+ 		}
+ 	}
+-- 
+2.25.1
+

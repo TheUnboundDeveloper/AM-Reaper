@@ -91,6 +91,8 @@ if CC and all(fns) and block:
 #define RW_CFEED_URL_MAX 200
 static const char *g_list;
 static char *rw_list_get(const char *n) { (void)n; return g_list ? strdup(g_list) : NULL; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *t, const char *fmt, ...) { va_list ap; va_start(ap, fmt); fprintf(stderr, "%s: ", t); vfprintf(stderr, fmt, ap); fputc('\n', stderr); va_end(ap); }
 ''' + "".join(fns) + r'''
 int main(int argc, char **argv) { char *list, *tok, *save = NULL; FILE *f = stdout; int i;
@@ -121,7 +123,7 @@ int main(int argc, char **argv) { char *list, *tok, *save = NULL; FILE *f = stdo
             check("rc: the plain feed's text - plain curl with the address, the filter into the feed's own file, rw_take under its name",
                   gen.startswith("if $CURLC 'https://plain.example/ips.txt' -o $TMP 2>/dev/null; then\n"
                                  "  grep -oE '([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?' $TMP | rw_f4 > $TMP.f; rw_take $NEW \"Plain\"\n"
-                                 "  OK=1\nelse\n  logger -t rwarden \"custom feed fetch FAILED: Plain\"\nfi\n"), gen[:400])
+                                 "  OK=1\nelse\n  logger -p user.warning -t rwarden \"custom feed fetch FAILED: Plain\"\nfi\n"), gen[:400])
             check("rc: every feed of the list joins the merged list through rw_take under its own name (IPv6: `rw_f6 29`, the name with the family) - none appends to it",
                   gen.count("| rw_f4 > $TMP.f; rw_take $NEW \"") == 5 and '| rw_f6 29 > $TMP.f; rw_take $NEW6 "Keyed (IPv6)"\n' in gen
                   and all(('rw_take $NEW "%s"\n' % n) in gen for n in ("Plain", "Keyed", "NoKey", "Down", "Wide"))

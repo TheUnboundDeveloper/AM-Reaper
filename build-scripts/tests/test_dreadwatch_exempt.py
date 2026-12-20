@@ -169,6 +169,8 @@ static const char *LIST; static int WRITES;
 static char *rw_list_get(const char *n) { return strcmp(n, "dnsexempt") ? NULL : strdup(LIST); }
 static int f_read_string(const char *p, char *b, int max) { FILE *f = fopen(p, "r"); size_t n; if (!f) return -1; n = fread(b, 1, max - 1, f); b[n] = 0; fclose(f); return (int)n; }
 static int reaper_write_atomic(const char *p, const void *d, size_t l, mode_t m) { FILE *f = fopen(p, "w"); (void)m; if (!f) return -1; fwrite(d, 1, l, f); fclose(f); WRITES++; return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 #define logmessage(tag, ...) (printf("log: " __VA_ARGS__), printf("\n"))
 ''' % NXD.replace("\\", "/") + sync + r'''
 int main(int c, char **v) { int i; for (i = 1; i < c; i++) { LIST = v[i]; rw_dns_exempt_sync(); } printf("writes=%d\n", WRITES); return 0; }

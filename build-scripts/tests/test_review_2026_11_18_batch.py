@@ -228,6 +228,8 @@ static size_t t_strlcpy(char *d, const char *s, size_t n) { size_t l = strlen(s)
 static size_t t_strlcat(char *d, const char *s, size_t n) { size_t l = strlen(d); if (l < n) t_strlcpy(d + l, s, n - l); return l + strlen(s); }
 #define strlcpy t_strlcpy
 #define strlcat t_strlcat
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *t, const char *fmt, ...) { (void)t; (void)fmt; }
 static int reaper_script_ok(const char *p) { (void)p; return 0; }
 static int t_eval(int x, ...) { return x; }
@@ -315,7 +317,7 @@ int main(int argc, char **argv) { rfw_cfg_t c; static char keep[8192]; memset(&c
                            "ipset add rwfw_r1 192.0.2.10-192.0.2.20 -exist", "ipset add rwfw_m1 AA:BB:CC:DD:EE:FF -exist"], o)
         o, p = run2(frag, FAKE_BAD="2001:db8::1")
         check("sets, one entry the kernel rejects: the rest still load and the entry is named with its OBJECT's name",
-              "logger -t reaper_fw object h1: entry rejected by ipset: 2001:db8::1" in o and "ipset add rwfw_n1 198.51.100.0/24 -exist" in o
+              "logger -p user.warning -t reaper_fw object h1: entry rejected by ipset: 2001:db8::1" in o and "ipset add rwfw_n1 198.51.100.0/24 -exist" in o
               and "ipset add rwfw_m1 AA:BB:CC:DD:EE:FF -exist" in o and o.count("entry rejected by ipset") == 1, o)
         # the saved contents of a domain list: replayed only into an empty set
         with open(os.path.join(cache, "rwfw_d1"), "w") as fh: fh.write("add rwfw_d1 203.0.113.5\n")
@@ -380,7 +382,7 @@ int main(int argc, char **argv) { rfw_cfg_t c; static char keep[8192]; memset(&c
             # its collector path points at a folder that never exists here, so the script takes the limited-LOG branch
             fh.write('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <net/if.h>\n'
                      '#define RFL_DIR "%s"\n#include "reaper_fwlog.h"\n' % os.path.join(td, "no-fwlog") +
-                     '#define REAPER_AIMESH_SET "reaper_aimesh"\n#define REAPER_HOOK_IN "REAPER_HOOK"\n#define REAPER_HOOK_FWD "REAPER_HOOK_F"\n'
+                     '#define REAPER_AIMESH_SET "reaper_aimesh"\n#include "reaper_hook.h"\n'
                      + mg.group(1) + r'''
 int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = { "eth0", "ppp0" }; int s = atoi(argv[1]);
 	memset(g, 0, sizeof(g));
@@ -391,7 +393,7 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
 	       if (s == 4) { strcpy(g[0].devlan, "br0"); strcpy(g[0].dev4[0], "192.168.50.10"); g[0].ndev = 1; } }
 	rg_write(stdout, g, s == 5 ? 0 : 1, wan4, 1, "eth0", "HOOK_RUN\n"); return 0; }
 ''')
-        r = subprocess.run([CC, "-Wall", "-Wno-unused-function", "-iquote", os.path.join(SRC, "shared"), "-o", g3, c3],
+        r = subprocess.run([CC, "-Wall", "-Wno-unused-function", "-iquote", os.path.join(SRC, "shared"), "-iquote", os.path.join(SRC, "rc"), "-o", g3, c3],
                            capture_output=True, text=True)
         check("guest isolation: the pure block compiles on the host", r.returncode == 0, r.stderr[:1200])
         if r.returncode == 0:
@@ -516,7 +518,9 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
             o, p = run4(t4)
             check("guest, REAPER_GUA changed behind the layer's back: the flows ARE purged", "conntrack -D -s 192.168.53.0/24" in o, o[-400:])
             check("guest, the signature reads REAPER_GUA and its jump (source)",
-                  "$T -S REAPER_GUA 2>/dev/null" in guest and "$T -C %s -j REAPER_GUA 2>/dev/null && echo \\\"$T acc\\\"" in guest)
+                  # 2026-12-16 (REAPER-GUEST-WATCH): the text is one macro in reaper_hook.h, shared with heal.sh and rwatch
+                  "fputs(REAPER_RG_LIVE_SH REAPER_RG_STATE_SH" in guest and (lambda h: "$T -S REAPER_GUA 2>/dev/null" in h
+                      and "-j REAPER_GUA 2>/dev/null && echo \\\"$T acc\\\"" in h)(open(os.path.join(SRC, "rc", "reaper_hook.h")).read()))
             wipe()
             o, p = run4(t4, FAKE_RESTORE_FAIL="1")
             check("guest, commit refused with a device: rule by rule, REAPER_GUA created and emptied like the other two, its rule loaded",
@@ -535,7 +539,7 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
             o, p = run4(t1, FAKE_RESTORE_FAIL="1")
             L = o.splitlines()
             check("guest, commit refused: logged, the script runs itself again, empties the chains and loads rule by rule",
-                  "logger -t reaper guest isolation: batched rule load refused - loading rule by rule" in o
+                  "logger -p user.warning -t reaper guest isolation: batched rule load refused - loading rule by rule" in o
                   and "iptables -F REAPER_GUI" in L and "ip6tables -F REAPER_GUF" in L
                   and [l[len("iptables "):] for l in L if l.startswith("iptables -A ")] == f4
                   and [l[len("ip6tables "):] for l in L if l.startswith("ip6tables -A ")] == f6, o[:900])
@@ -665,7 +669,7 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
           and "return;" in fail_blk and "fopen(RFW_DEADLINE" not in ap, fail_blk)
     check("deadline: Policy Routing's apply tests the write and the close as well, and rolls back when either fails",
           'dl_ok = fprintf(f, "%ld", (long)time(NULL) + secs) > 0;' in pbrc and "if (fclose(f) != 0)\n\t\t\t\tdl_ok = 0;" in pbrc
-          and re.search(r"if \(!dl_ok\) \{\s*unlink\(PPBR_DEADLINE\);\s*logmessage\(\"reaper_pbr\", \"could not write the deadline - rolling back now\"\);\s*ppbr_rollback_run\(0\);", pbrc) is not None)
+          and re.search(r"if \(!dl_ok\) \{\s*unlink\(PPBR_DEADLINE\);\s*reaper_log\(LOG_ERR, \"reaper_pbr\", \"could not write the deadline - rolling back now\"\);\s*ppbr_rollback_run\(0\);", pbrc) is not None)
     if wd_src:
         c8 = os.path.join(td, "dl.c"); g8 = os.path.join(td, "dl")
         with open(c8, "w") as fh:

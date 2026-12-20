@@ -42,7 +42,7 @@ m = re.search(r"\nvoid restart_wireless\(void\)\n\{.*?\n\}\n", lan, re.S)
 body = m.group(0) if m else ""
 check("restart_wireless() found", bool(body))
 check("restart_wireless() leaves the start to a portal service still to come",
-      'if (reaper_rc_rest_has(reaper_wl_rest, "restart_chilli"))\n\t\tlogmessage(' in body
+      'if (reaper_rc_rest_has(reaper_wl_rest, "restart_chilli"))\n\t\treaper_log(LOG_INFO, ' in body
       and "\telse\n\t\tstart_chilli();\n" in body
       and 'if (!reaper_rc_rest_has(reaper_wl_rest, "restart_CP"))\n\t\tstart_CP();\n' in body)
 check("restart_wireless() still stops the portal before the radios go down",

@@ -102,7 +102,8 @@ DEST = ("ntfy server=ntfy.example.org topic=topic_1 token=tk_AAAA\n"
 OTHER = "hook url=https%3A%2F%2Fother.example.net%2Fy fmt=json\n"
 ALLCH = "ntfy:1:1,tg:1:1,mail:1:1,hook:1:1"
 EV16 = ["review-change", "review-seal", "login-lock", "login-fail", "login-new", "fw-apply", "fw-revert", "watch-critical",
-        "setting-change", "new-device", "wan-down", "wan-up", "boot", "watch-fail", "watch-ok", "fw-update"]
+        "setting-change", "new-device", "wan-down", "wan-up", "boot", "watch-fail", "watch-ok", "fw-update",
+        "warden-self", "warden-out", "dread-block", "mesh-node"]	# 2026-12-16 (REAPER-ALERT-BLOCKS, REAPER-AIMESH-NODELOG): 20 of them now
 
 # ---------------------------------------------------------------------------------------------- the stand-ins
 NVRAM_STUB = '#!/bin/sh\n[ "$1" = get ] && [ -f "$RN_NV/$2" ] && cat "$RN_NV/$2"\nexit 0\n'
@@ -783,11 +784,11 @@ int main(void)
         tb = out_of([os.path.join(cdir, "tab")]).splitlines()
         evs = {l.split()[1]: l.split()[2:] for l in tb if l.startswith("ev ")}
         sh_ev = dict(re.findall(r"^  ([a-z-]+)\)\s+EV_SEV=\d; EV_CLS=([cin]);", rn, re.M))
-        check("2 classes (C): header and script list the same 18 events with the same classes; five are critical, and none of those can be raised without a login "
-              "(Security Review x2, firewall reverted, watchdog critical, alert settings changed)",
-              {k: v[0] for k, v in evs.items()} == sh_ev and len(sh_ev) == 18
-              and sorted(k for k, v in sh_ev.items() if v == "c") == ["alerts-changed", "fw-revert", "review-change", "review-seal", "watch-critical"], (evs, sh_ev))
-        check("2 classes (C): the notice of changed settings has no switch, the burst follows 'new device', the other 16 have their own",
+        check("2 classes (C): header and script list the same 22 events with the same classes; six are critical, and none of those can be raised at will without a login "
+              "(Security Review x2, firewall reverted, watchdog critical, alert settings changed; warden-self at most once an hour)",
+              {k: v[0] for k, v in evs.items()} == sh_ev and len(sh_ev) == 22
+              and sorted(k for k, v in sh_ev.items() if v == "c") == ["alerts-changed", "fw-revert", "review-change", "review-seal", "warden-self", "watch-critical"], (evs, sh_ev))
+        check("2 classes (C): the notice of changed settings has no switch, the burst follows 'new device', the other 20 have their own",
               evs.get("alerts-changed", ["", ""])[1] == "-" and evs.get("device-burst", ["", ""])[1] == "new-device"
               and sorted(k for k, v in evs.items() if v[1] == "own") == sorted(EV16), evs)
         sh_def = re.search(r"^EV_DEF=(\S+)$", rn, re.M)
@@ -1186,7 +1187,7 @@ int main(int c, char **v)
     check("7b topic16 (page): the ntfy note explains the 16-character rule for a typed topic (RALR_89 after the topic hint) and the save names the refusal (RALR_90)",
           "{ch:'ntfy',name:'ntfy',hint:`<#RALR_15#> <#RALR_89#>`,f:[" in al and "eshort:`<#RALR_90#>`" in al and "else if(j&&j.ek==='short')why=AL_T.eshort;" in al)
     used = sorted(set(int(n) for n in re.findall(r"<#RALR_(\d+)#>", fw)))
-    check("6 pairing (page): the RALR strings the page uses are one unbroken run, now 0 to 91 (91: the first-save note, 2026-12-14)", used == list(range(92)), used[-5:])
+    check("6 pairing (page): the RALR strings the page uses are one unbroken run, now 0 to 98 (91: the first-save note, 2026-12-14; 92-97: block alerts, 98: mesh node, 2026-12-16)", used == list(range(99)), used[-5:])
     if NODE and al:
         stub = r'''
 var els={};
@@ -1206,7 +1207,7 @@ var root=mk('div');
 ['al_chs','al_evs','al_state','al_warn','al_msg','al_save'].forEach(function(i){var e=mk('div');e.id=i;root.appendChild(e);});
 ['al_en','al_detail'].forEach(function(i){var w=mk('span'),t=mk('span');t.id=i;t.className='tg';w.appendChild(t);root.appendChild(w);});
 var document={createElement:mk},window={crypto:{getRandomValues:function(a){for(var i=0;i<a.length;i++)a[i]=(i*37+11)&255;}}};
-var REAPER_HTTPID='tok',rvTimer=null,posts=[],gets=[];
+var REAPER_HTTPID='tok',AL_SRC={warden:'1',self:'1',dir:'both',dread:'1'},rvTimer=null,posts=[],gets=[];
 function rvLoad(){}
 function tgSet(el,on){el.classList.toggle('on',!!on);}
 function showSaved(el,ok,msg){el.textContent=(ok?'OK ':'ERR ')+msg;}
@@ -1287,7 +1288,7 @@ console.log(JSON.stringify(out));
         # 2026-12-14 (REAPER-ALERT-FIRST): RALR_91 appended as line 9527 - nothing before it moved
         five = {19: at(9455), 75: at(9511), 86: at(9522), 87: at(9523), 88: at(9524), 89: at(9525), 90: at(9526), 91: at(9527)}
         why = []
-        if len(lines) != 9527: why.append("%d lines" % len(lines))
+        if len(lines) < 9527: why.append("%d lines" % len(lines))
         if "%1" in five[91] or "Security Review" not in five[91]: why.append("RALR_91 has a %1 or does not name the Security Review")
         for k in (89, 90):
             if "%1" in five[k]: why.append("RALR_%d has a %%1" % k)
@@ -1304,7 +1305,7 @@ console.log(JSON.stringify(out));
         if pk == "EN.dict": en = five
     check("10 packs: 25 language packs", len(packs) == 25, len(packs))
     check("10 packs: every pack has RALR_86, 87 and 88 on lines 9522-9524 with one %1 each, then RALR_89 and 90 (the 16-character topic rule) on 9525-9526, "
-          "naming 16 and ntfy.sh with no %1, then RALR_91 (the first-save note) on 9527, the last; RALR_19 and RALR_75 are still on lines 9455 and 9511 (packs are read by line position); "
+          "naming 16 and ntfy.sh with no %1, then RALR_91 (the first-save note) on 9527; RALR_19 and RALR_75 are still on lines 9455 and 9511 (packs are read by line position); "
           "none is empty or holds a backtick or ${ (they sit in script template text)", len(packs) == 25 and not wrong, wrong)
     check("10 packs: the English strings say what the page now does - the hint and the 'not found' text speak of the code, the new ones name the server, the code and the chat; "
           "the topic note speaks of a typed topic and Generate, the refusal of a longer topic",

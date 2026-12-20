@@ -437,7 +437,7 @@ if os.path.isfile(WGC):
     body = ms.group(0) if ms else ""
     check("wireguard.c: start_wgs keeps that result and logs the failure instead of Starting server.",
           "up_rc = _wg_tunnel_create(prefix, ifname, path);" in body
-          and 'if (up_rc)\n\t\tlogmessage("WireGuard", "WireGuard server did not start: the interface could not be brought up (is UDP port %s in use?)", nvram_pf_safe_get(prefix, "port"));\n\telse\n\t\tlogmessage("WireGuard", "Starting server.");\n}\n' in body)
+          and 'if (up_rc)\n\t\treaper_log(LOG_ERR, "WireGuard", "WireGuard server did not start: the interface could not be brought up (is UDP port %s in use?)", nvram_pf_safe_get(prefix, "port"));\n\telse\n\t\tlogmessage("WireGuard", "Starting server.");\n}\n' in body)
     cc = shutil.which("gcc") or shutil.which("cc")
     if mf and cc:
         stub = r"""

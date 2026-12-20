@@ -473,7 +473,7 @@ ok("static void rw_nx_rebuild_bg(void)" in helper and 'char *argv[] = { "sh", "-
    and 'fprintf(f, "reaper-hitlog=%s\\nreaper-nx-db=%s\\nreaper-nx-exempt=%s\\n", RW_HITS, RW_NX_DB, RW_DNS_EXEMPT);' in helper	# v3.8.4: three lines
    and "if (!f_exists(RW_DNS_CONF))\n\t\treturn NULL;" in helper and "rw_hits_dir();" in helper
    and helper.index("reaper_secure_dir(RW_DIR, 0700);") < helper.index("rw_nx_rebuild_bg();")
-   and "else exit 2; fi" in helper and '[ -s $T.k ] || { rm -f $T.*; logger -t rwarden \\"threat domains: the /jffs copy would not build into a table' in helper
+   and "else exit 2; fi" in helper and '[ -s $T.k ] || { rm -f $T.*; logger -p user.err -t rwarden \\"threat domains: the /jffs copy would not build into a table' in helper
    and helper.count("the /jffs copy would not build into a table - blocking nothing until the next update") == 2,
    "reaper_warden_dns_conf: a missing table starts ONE detached rebuild from the /jffs copy (the script logs a copy that will not build; no copy = no include), hands out the two-line include meanwhile, prepares the hit directory")
 ok('#define RW_DNS_CACHE_GZ RW_DNS_CACHE ".gz"' in rw and "RW_DNS_CAP=1000000\\n" in rw

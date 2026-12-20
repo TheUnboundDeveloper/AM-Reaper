@@ -104,6 +104,8 @@ static char *nvram_safe_get(const char *k)
 static char *wan_if_eth(void) { return (char *)(*g_wanif ? g_wanif : "eth0"); }
 static char *strlcat_r(const char *a, const char *b, char *buf, size_t n) { snprintf(buf, n, "%s%s", a, b); return buf; }
 static int d_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *t, const char *fmt, ...) { (void)t; (void)fmt; }
 @@LAN@@
 @@ISP@@

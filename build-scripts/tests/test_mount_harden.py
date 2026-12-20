@@ -112,7 +112,7 @@ check("source: one mount() call", len(re.findall(r"\bmount\(", code)) == 1)
 
 # ---------------------------------------------------------------- 1 + 2. compile and run
 STUB_RC = "#ifndef T_RC_H\n#define T_RC_H\n#endif\n"
-STUB_SHARED = ("#ifndef T_SHARED_H\n#define T_SHARED_H\n#define logmessage logmessage_normal\n"
+STUB_SHARED = ("#ifndef T_SHARED_H\n#define T_SHARED_H\n#define logmessage logmessage_normal\n#include <syslog.h>\n#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)\n"
                "extern void logmessage_normal(char *logheader, char *fmt, ...);\n#endif\n")
 HARNESS = r'''#define _GNU_SOURCE
 #include <errno.h>

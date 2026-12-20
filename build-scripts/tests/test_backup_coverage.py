@@ -52,7 +52,7 @@ LISTS = {"gk_rl", "reaper_pbr_rulelist", "reaper_fw_obj", "reaper_fw_grp", "reap
          "reaper_fw_zpol", "reaper_fw_rules", "reaper_fw_edef", "reaper_fw_nat"}
 # not nvram: a /jffs file or the Warden list store, named in the table
 STORE = {"rwarden_ban", "rwarden_allow", "rwarden_dnsallow", "rwarden_dnsexempt", "rwarden_dnssrc", "rwarden_dnskeys", "rwarden_cfkeys", "rdev_dhcp6",
-         "rwatch_rules", "rlog_filter", "wallguard_lists", "wallguard_block", "wallguard_allow", "wallguard_profiles",
+         "rwatch_rules", "rlog_filter", "rlog_presets", "wallguard_lists", "wallguard_block", "wallguard_allow", "wallguard_profiles",
          "wallguard_assign", "wallguard_services", "wallguard_sched", "wallguard_safe", "wallguard_rewrite", "wallguard_keys",
          "wallguard_adv",	# 2026-11-06: Advanced rules (/jffs/wallguard/adv)
          "rnotify_dest"}	# 2026-12-09 (REAPER-ALERTS): where alerts go (/jffs/reaper/notify/dest)
@@ -199,6 +199,8 @@ static int ralert_import(const char *nv, const char *v) { if (strcmp(nv, "rnotif
 #define RVIEW_RULES_BYTES 8192
 #define RLOGF_FILE "./reaper/logfilter"
 #define RLOGF_BYTES 4096
+#define RLOGP_FILE "./reaper/logpresets"
+#define RLOGP_BYTES 8192
 static char rjbuf[65536];
 static char *rjf_get(const char *p, int *ex) { FILE *f = fopen(p, "r"); size_t n = 0; rjbuf[0] = 0; *ex = f != NULL;
   if (f) { n = fread(rjbuf, 1, sizeof(rjbuf) - 1, f); rjbuf[n] = 0; fclose(f); while (n && rjbuf[n-1] == '\n') rjbuf[--n] = 0; } return rjbuf; }
@@ -211,6 +213,8 @@ static char *rview_slurp(const char *p, size_t max) { int ex; char *v = rjf_get(
 static int rview_rules_ok(const char *v) { return strchr(v, '`') ? -1 : 0; }
 static void rview_alog(const char *a, const char *b) { (void)a; (void)b; }
 static int rlogf_ok(const char *v) { return strchr(v, '`') ? -1 : 0; }
+static int rlogp_ok(const char *v) { return strchr(v, '`') ? -1 : 0; }
+static int rlogp_store(const char *v) { return *v ? rjf_set(RLOGP_FILE, v, "log") : (unlink(RLOGP_FILE), 0); }
 static int rdev_dhcp6_import(const char *v) { return rjf_set(REAPER_DHCP6_FILE, v, "dev"); }
 static int gk_valid_mac(const char *s) { int i; if (strlen(s) != 17) return 0; for (i = 0; i < 17; i++) if (i % 3 == 2 ? s[i] != ':' : !isxdigit((unsigned char)s[i])) return 0; return 1; }
 static char NK[256][64], NV[256][300]; static int nn;

@@ -1,0 +1,48 @@
+From 95463bdeb5b6ac470a2d5345fcde52ff69c9acce Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 19 Dec 2026 18:41:23 -0500
+Subject: [PATCH] Network page: a VPN mark beside Secured, as the stock page
+ showed
+
+A network with its own VPN client shows VPN, one reached through a VPN
+server shows VPN Server (the profile name on hover). It says that a VPN is
+chosen for the network, not that it is connected.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/www/Reaper_Network.asp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/release/src/router/www/Reaper_Network.asp b/release/src/router/www/Reaper_Network.asp
+index 4a4d3ff0800..17ed6f517ec 100644
+--- a/release/src/router/www/Reaper_Network.asp
++++ b/release/src/router/www/Reaper_Network.asp
+@@ -2534,11 +2534,14 @@ function ico(name, cls){
+ }
+ /* a small chip: a glyph and a word (the word in its own span: the label fitter holds a control's own text to one line) */
+ function chip(cls, glyph, text, title){ var c = el('span', 'chipx' + (cls ? ' ' + cls : '')); if (glyph) c.appendChild(ico(glyph)); c.appendChild(el('span', '', text)); if (title) c.title = title; return c; }
++/* REAPER-NET-VPNCHIP: ': <profile name>' for the chip's tooltip, or nothing when the profile is not in the list */
++function vpnDesc(type, idx){ var p = ((type === 'vpnc' ? ENV.vpnc : ENV.vpns) || []).filter(function(x){ return String(type === 'vpnc' ? x.vpnc_idx : x.vpns_idx) === String(idx); })[0]; return p && p.desc ? ': ' + p.desc : ''; }
+ function kindName(k){ return KIND[k] || KIND.Customized; }
+ function cardNode(c){
+   var d = el('div', 'ncard' + (c.sw === 'on' || c.sw === 'none' ? ' on' : '') + (c.disabled ? ' dis' : '') + (c.idx === SELIDX ? ' sel' : '')), tags = el('div', 'ntags'), row = el('div', 'nrow'), icons = el('div', 'nicons'), foot = el('div', 'nfoot'), t, who, wired = c.left.indexOf('LAN') >= 0;
+   d.setAttribute('data-idx', c.idx); d.setAttribute('data-kind', c.kind); d.tabIndex = 0; d.setAttribute('role', 'button');
+   c.tags.forEach(function(g){
++    if (g === 'vpnc' || g === 'vpns') return;	/* REAPER-NET-VPNCHIP: shown as a chip beside Secured (below) */
+     if (typeof g === 'object'){ t = el('span', 'tag warn', hms(g.timer)); t.title = `<#mssid_time_remaining#>`; t.setAttribute('data-end', g.end); }
+     else t = el('span', 'tag', g === 'vpnc' ? `<#vpnc_title#>` : g === 'vpns' ? `<#BOP_isp_heart_item#>` : g === 'freewifi' ? 'Free WiFi' : `<#Message_Board#>`);
+     tags.appendChild(t);
+@@ -2552,6 +2555,10 @@ function cardNode(c){
+   if (c.sw !== 'none') row.appendChild(sw(c.sw === 'on', function(v, box){ toggleNet(c.idx, v, box); }));
+   /* security first: a Wi-Fi network is marked secured (a lock) or open (an open lock); a wired-only one has no Wi-Fi key */
+   if (!wired) icons.appendChild(c.lock ? chip('sec', 'lock', `<#RNET2_2#>`) : chip('open', 'unlock', `<#RNET2_3#>`));
++  /* REAPER-NET-VPNCHIP (field request 2026-12-17): the network's own VPN, as a chip beside Secured (stock showed it as a tag
++     above the name); the tooltip names the profile */
++  if (c.tags.indexOf('vpnc') >= 0) icons.appendChild(chip('vpn', 'VPN', 'VPN', `<#vpnc_title#>` + vpnDesc('vpnc', net(c.idx).sdn.vpnc_idx)));
++  if (c.tags.indexOf('vpns') >= 0) icons.appendChild(chip('vpn', 'VPN', `<#BOP_isp_heart_item#>`, `<#BOP_isp_heart_item#>` + vpnDesc('vpns', net(c.idx).sdn.vpns_idx)));
+   c.left.forEach(function(k){
+     if (k === 'LAN') icons.appendChild(chip('', 'wired', `<#tm_wired#>`));
+     else if (k === 'WiFi7') icons.appendChild(chip('', '', 'WiFi 7'));
+-- 
+2.25.1
+

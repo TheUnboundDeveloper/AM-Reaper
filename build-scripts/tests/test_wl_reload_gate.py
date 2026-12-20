@@ -86,6 +86,8 @@ static char logbuf[4096];
 static int find(const char *k){ for (int i = 0; i < nk; i++) if (!strcmp(k1[i], k)) return i; return -1; }
 int nvram_get_int(const char *k){ int i = find(k); return i < 0 ? 0 : atoi(v1[i]); }
 int nvram_set_int(const char *k, int v){ int i = find(k); if (i < 0) { i = nk++; strcpy(k1[i], k); } sprintf(v1[i], "%d", v); return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 void logmessage(const char *tag, const char *fmt, ...){ va_list a; va_start(a, fmt); char t[512]; vsnprintf(t, sizeof t, fmt, a); va_end(a);
 	strcat(logbuf, tag); strcat(logbuf, ": "); strcat(logbuf, t); strcat(logbuf, "\n"); }
 GATE_BODY

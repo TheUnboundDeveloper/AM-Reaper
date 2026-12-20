@@ -1,0 +1,194 @@
+From ad4b1437ff96ba39c1656a0244a92dfdc403fe32 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Sat, 19 Dec 2026 18:41:21 -0500
+Subject: [PATCH] Traffic Analyzer: the router's own connections, windows that
+ end now
+
+Top talkers mark a connection the router opened itself as "This router"
+with the address it used; the page says that every window except Live ends
+now and, without storage, that the history is in RAM. The AI Advisor's
+get_traffic says when the Traffic Analyzer is off; its Wi-Fi answer gives
+the hidden flag per network and a fourth radio where a model has one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ release/src/router/rmcpd/rmcpd.c          | 36 ++++++++++++++++-------
+ release/src/router/rtrafd/rtrafd.c        |  8 +++--
+ release/src/router/www/Reaper_Traffic.asp | 13 ++++++--
+ 3 files changed, 42 insertions(+), 15 deletions(-)
+
+diff --git a/release/src/router/rmcpd/rmcpd.c b/release/src/router/rmcpd/rmcpd.c
+index fecb7e11314..748104de989 100644
+--- a/release/src/router/rmcpd/rmcpd.c
++++ b/release/src/router/rmcpd/rmcpd.c
+@@ -265,11 +265,12 @@ static const char *NV_WHITELIST[] = {
+ 	"time_zone", "ntp_server0", "ntp_server1",
+ 	/* wlX_ssid deliberately excluded - it is the internal MWL onboarding ID,
+ 	 * not the user's network name (see get_wireless_status -> networks[]). */
+-	"wl0_auth_mode_x", "wl1_auth_mode_x", "wl2_auth_mode_x",
+-	"wl0_crypto", "wl1_crypto", "wl2_crypto",
+-	"wl0_channel", "wl1_channel", "wl2_channel",
+-	"wl0_bw", "wl1_bw", "wl2_bw",
+-	"wl0_closed", "wl1_closed", "wl2_closed",
++	/* wlX_closed for the same reason (REAPER-ADV-TRAFFIC, field 2026-12-16): the internal network is always hidden;
++	 * whether the user's own network is, stands in networks[]. wl3_ = a fourth radio, left out when there is none. */
++	"wl0_auth_mode_x", "wl1_auth_mode_x", "wl2_auth_mode_x", "wl3_auth_mode_x",
++	"wl0_crypto", "wl1_crypto", "wl2_crypto", "wl3_crypto",
++	"wl0_channel", "wl1_channel", "wl2_channel", "wl3_channel",
++	"wl0_bw", "wl1_bw", "wl2_bw", "wl3_bw",
+ 	"smart_connect_x", "smart_connect_v2",
+ 	"qos_enable", "qos_type", "qos_ibw", "qos_obw", "qos_bw_rulelist",
+ 	"fw_enable_x", "fw_log_x", "misc_http_x", "misc_httpport_x",
+@@ -774,6 +775,8 @@ static void sb_nv_pair(sbuf_t *s, const char *key, int *first)
+ 	const char *v;
+ 	if (!nv_whitelisted(key) || key_is_secret(key))
+ 		return;
++	if (!strncmp(key, "wl3_", 4) && !*nvram_safe_get("wl3_ifname"))
++		return;		/* three radios: the factory defaults carry wl3_ settings all the same */
+ 	v = nvram_safe_get(key);
+ 	if (!*first) sb_puts(s, ",");
+ 	*first = 0;
+@@ -814,9 +817,10 @@ static void tool_wireless(sbuf_t *s)
+ 	 * onboarding ID, NOT the user's network name, so it is deliberately omitted -
+ 	 * the friendly SSIDs come from the SDN profiles below. */
+ 	static const char *keys[] = {
+-		"wl0_auth_mode_x", "wl0_crypto", "wl0_channel", "wl0_bw", "wl0_closed",
+-		"wl1_auth_mode_x", "wl1_crypto", "wl1_channel", "wl1_bw", "wl1_closed",
+-		"wl2_auth_mode_x", "wl2_crypto", "wl2_channel", "wl2_bw", "wl2_closed",
++		"wl0_auth_mode_x", "wl0_crypto", "wl0_channel", "wl0_bw",
++		"wl1_auth_mode_x", "wl1_crypto", "wl1_channel", "wl1_bw",
++		"wl2_auth_mode_x", "wl2_crypto", "wl2_channel", "wl2_bw",
++		"wl3_auth_mode_x", "wl3_crypto", "wl3_channel", "wl3_bw",
+ 		"smart_connect_x", "smart_connect_v2", NULL };
+ 	int first = 1, i, nn = 0;
+ 	char *rl, *entry, *save1;
+@@ -864,7 +868,8 @@ static void tool_wireless(sbuf_t *s)
+ 				sb_json_str(s, ssid);
+ 				sb_puts(s, ",\"auth\":");
+ 				sb_json_str(s, auth);
+-				sb_puts(s, "}");
++				snprintf(key, sizeof(key), "apm%s_hide_ssid", fields[5]);
++				sb_puts(s, nvram_match(key, "1") ? ",\"hidden\":true}" : ",\"hidden\":false}");
+ 			}
+ 			free(e2);
+ 		}
+@@ -903,6 +908,15 @@ static void tool_traffic(sbuf_t *s, const char *win)
+ 	for (i = 0; wins[i]; i++)
+ 		if (win && !strcmp(win, wins[i])) { want = wins[i]; break; }
+ 	snprintf(path, sizeof(path), "/tmp/rtraf/%s.json", want);
++	/* REAPER-ADV-TRAFFIC (field 2026-12-16): "(unavailable)" did not say that the collector is simply switched off */
++	if (!nvram_match("rtraf_enable", "1")) {
++		sb_puts(s, "{\"error\":\"traffic_analyzer_off\",\"hint\":\"The Traffic Analyzer is switched off, so nothing is collected. The administrator can turn it on on the router's Traffic Analyzer page; live data follows within seconds, the history windows fill as time passes.\"}");
++		return;
++	}
++	if (access(path, R_OK) != 0) {
++		sb_puts(s, "{\"error\":\"no_data_yet\",\"hint\":\"The Traffic Analyzer is on but has not written this window yet. Try again in a few minutes. It does not run in access point, repeater or mesh node mode.\"}");
++		return;
++	}
+ 	sb_addfile(s, path, 200 * 1024);
+ }
+ 
+@@ -1290,11 +1304,11 @@ static int run_tool(const char *name, struct json_object *args, sbuf_t *out)
+ static const char *TOOLS_CATALOG =
+ "["
+ "{\"name\":\"get_overview\",\"description\":\"Router model, firmware, uptime, load, memory.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+-"{\"name\":\"get_wireless_status\",\"description\":\"Per-radio security mode + the network SSIDs (friendly names from SDN); never the PSK.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
++"{\"name\":\"get_wireless_status\",\"description\":\"Per-radio security mode, channel and bandwidth, and the user's network names (SSIDs) with their security mode and whether they are hidden; never the PSK.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+ "{\"name\":\"get_wireless_stations\",\"description\":\"Associated stations per radio/BSS with per-STA link detail (power-save state, negotiated bandwidth, tx/rx rate, retries, rssi) plus per-radio channel health (chanim_stats) and live chanspec. Read-only wl queries; for diagnosing 6GHz/roaming/throughput. No PSKs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+ "{\"name\":\"get_clients\",\"description\":\"Connected clients from ARP and DHCP leases.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+ "{\"name\":\"get_qos\",\"description\":\"QoS engine, type, and bandwidth configuration.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+-"{\"name\":\"get_traffic\",\"description\":\"Traffic Analyzer snapshot for a window.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"window\":{\"type\":\"string\",\"enum\":[\"live\",\"m5\",\"hour\",\"day\",\"month\"]}}}},"
++"{\"name\":\"get_traffic\",\"description\":\"Traffic Analyzer snapshot for a window. Needs the Traffic Analyzer to be switched on; answers with error and hint when it is off or has no data yet. In top[], self:1 marks a connection the router opened itself.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"window\":{\"type\":\"string\",\"enum\":[\"live\",\"m5\",\"hour\",\"day\",\"month\"]}}}},"
+ "{\"name\":\"get_firewall_summary\",\"description\":\"Firewall summary: iptables + ip6tables filter rules, per-rule hit counters (packets/bytes), and NAT forwards.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+ "{\"name\":\"get_firewall_status\",\"description\":\"Firewall Rule Status: each feature's witness packets walked through the live iptables/ip6tables tables by reaper_fwsim - verdict, expected verdict, state (green/red/held/depends/na; held = a zone policy ACCEPT that guest isolation keeps closed, by design - not a fault) and the deciding rule per witness. Advisory by design (mode=advisory in the report): a red row is information to check, not a confirmed fault - the witness address or an unmodelled match can be the reason. Read-only; nothing is ever re-applied.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+ "{\"name\":\"get_nvram\",\"description\":\"Curated non-secret configuration keys (secrets are never included).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+diff --git a/release/src/router/rtrafd/rtrafd.c b/release/src/router/rtrafd/rtrafd.c
+index b2a8cfb4d5d..53943467120 100644
+--- a/release/src/router/rtrafd/rtrafd.c
++++ b/release/src/router/rtrafd/rtrafd.c
+@@ -517,6 +517,7 @@ typedef struct {
+ 	uint64_t rate;		/* bytes/sec both dirs */
+ 	uint64_t up, dn;	/* delta bytes this poll */
+ 	char smac[24];		/* LAN-side MAC, resolved once when the row is built */
++	int self;		/* REAPER-TOP-SELF: src is one of the router's own addresses */
+ } top_t;
+ static top_t top[NTOP];
+ static int ntop = 0;
+@@ -1427,6 +1428,9 @@ put:
+ 	strlcpy(top[i].dst, dst, sizeof(top[0].dst));
+ 	top[i].dport = dport; top[i].proto = proto;
+ 	top[i].rate = rate; top[i].up = up; top[i].dn = dn;
++	/* REAPER-TOP-SELF (field 2026-12-16): a connection the router opened itself showed as a bare address. Said here, not
++	 * guessed from an empty MAC on the page: a LAN device whose ARP entry has expired has none either. */
++	top[i].self = top_is_self(src);
+ 	/* Resolve the LAN-side MAC ONCE, here, while the ARP cache is fresh (both
+ 	 * poll_fcache and poll_conntrack call arp_refresh() before their top_note
+ 	 * loop). write_live() then just prints it, instead of re-scanning the whole
+@@ -2203,10 +2207,10 @@ static void write_live(const char *store)
+ 		/* LAN-side MAC was resolved once when the row was built (top_note);
+ 		 * remote dst never resolves and stays IP-only */
+ 		char eb3[80];
+-		fprintf(o, "%s{\"src\":\"%s\",\"smac\":\"%s\",\"dst\":\"%s\",\"dport\":%d,\"proto\":%d,\"rate\":%llu,\"up\":%llu,\"dn\":%llu}",
++		fprintf(o, "%s{\"src\":\"%s\",\"smac\":\"%s\",\"dst\":\"%s\",\"dport\":%d,\"proto\":%d,\"rate\":%llu,\"up\":%llu,\"dn\":%llu%s}",
+ 			i ? "," : "", jesc(top[i].src, eb, sizeof(eb)), jesc(top[i].smac, eb3, sizeof(eb3)), jesc(top[i].dst, eb2, sizeof(eb2)), top[i].dport, top[i].proto,
+ 			(unsigned long long)top[i].rate, (unsigned long long)top[i].up,
+-			(unsigned long long)top[i].dn);
++			(unsigned long long)top[i].dn, top[i].self ? ",\"self\":1" : "");
+ 	}
+ 	fprintf(o, "]}");
+ 	fclose(o);
+diff --git a/release/src/router/www/Reaper_Traffic.asp b/release/src/router/www/Reaper_Traffic.asp
+index 396799a966f..c48388d0e27 100644
+--- a/release/src/router/www/Reaper_Traffic.asp
++++ b/release/src/router/www/Reaper_Traffic.asp
+@@ -56,6 +56,7 @@ a{color:var(--bone-dim)} a:hover{color:var(--bone)}
+ 
+ /* window tabs */
+ .wins{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}
++.winnote{font-size:12px;color:var(--steel);margin:-8px 0 14px;line-height:1.5}
+ .win{font-family:var(--hdr);font-weight:600;font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;
+   border:1px solid var(--line-soft);background:var(--panel);color:var(--bone-dim);border-radius:8px;padding:8px 15px;cursor:pointer}
+ .win:hover{border-color:var(--line)}
+@@ -240,6 +241,7 @@ table.ta.tfix .c-src{width:40%}
+   <div class="win" data-w="month" data-step="0"><#RTRF_11#></div>
+   <div class="win" data-w="day" data-step="86400"><#RTRF_10#></div>
+ </div>
++<div class="winnote" id="winnote" style="display:none"></div>
+ 
+ <div class="panel span">
+   <h2><#RTRF_12#></h2>
+@@ -475,7 +477,9 @@ var RTRAF_HID = <% nvram_get_js("http_id"); %>;	/* 2026-11-05 audit A-6: reaper_
+    it also carries the no-response marker when polls stop answering, so a dead
+    collector/session reads as stalled instead of silently rendering nothing new */
+ var stalled=false, nodata=false, gated=false;
+-function setPill(){ var on=document.querySelector('#wins .win.on'), p=document.getElementById('statuspill');
++function setPill(){ var on=document.querySelector('#wins .win.on'), p=document.getElementById('statuspill'), n=document.getElementById('winnote');
++  /* REAPER-TRAFFIC-ROLLING (field 2026-12-16): every history window ends now, and RAM is lost at a restart - say both */
++  n.style.display=(curWin==='live'||gated)?'none':''; n.textContent=`<#RTRF_106#>`+(curStore==='RAM'?' '+`<#RTRF_107#>`:'');
+   if(gated){ p.className='pill off'; document.getElementById('statuspill_t').textContent=`<#RTRF_80#>`; return; }
+   p.className='pill'+((stalled||nodata)?' stall':'');
+   document.getElementById('statuspill_t').textContent = nodata ? `<#RTRF_81#>` :
+@@ -546,6 +550,11 @@ function devCell(ip, mac){
+   return '<span class="tname">'+esc(head)+'</span>'+(bits.length?'<div class="tsub">'+bits.join(' &middot; ')+'</div>':'');
+ }
+ 
++/* REAPER-TOP-SELF: a connection the router opened itself - the collector says so (self) */
++function talkerCell(t){
++  return t.self ? '<span class="tname">'+`<#RSYS_02#>`+'</span><div class="tsub">'+esc(t.src)+'</div>' : devCell(t.src,t.smac);
++}
++
+ /* ---- Top devices / Top talkers: fixed row count ----
+    The tables used to hold however many rows the last sample had, so each refresh
+    grew or shrank the panel and moved everything under it. Now each table always
+@@ -886,7 +895,7 @@ function renderLive(d){
+   document.getElementById('tiles').innerHTML=th;
+   if(drawTbl){
+     var tr=[]; (d.top||[]).sort(function(a,b){return b.rate-a.rate;}).slice(0,TOPN_MAX).forEach(function(t){
+-      tr.push('<tr><td>'+devCell(t.src,t.smac)+'</td><td><div class="dcell"><span class="dip" title="'+esc(t.dst)+'">'+esc(t.dst)+'</span><span class="badge">'+esc(portName(t.dport,t.proto))+'</span></div></td><td class="num">'+fmtBps(t.rate*8)+'</td></tr>'); });
++      tr.push('<tr><td>'+talkerCell(t)+'</td><td><div class="dcell"><span class="dip" title="'+esc(t.dst)+'">'+esc(t.dst)+'</span><span class="badge">'+esc(portName(t.dport,t.proto))+'</span></div></td><td class="num">'+fmtBps(t.rate*8)+'</td></tr>'); });
+     fillTop('top', tr, `<#RTRF_63#>`);
+   }
+ 
+-- 
+2.25.1
+

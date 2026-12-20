@@ -78,6 +78,8 @@ HARNESS = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <net/if.h>
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 #define logmessage(...) do { } while (0)
 static size_t t_strlcpy(char *d, const char *s, size_t n) { size_t l = strlen(s); if (n) { size_t k = l < n - 1 ? l : n - 1; memcpy(d, s, k); d[k] = 0; } return l; }
 #define strlcpy t_strlcpy

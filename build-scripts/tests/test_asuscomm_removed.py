@@ -56,7 +56,7 @@ i = init.find('if(!strncmp(nvram_safe_get("ddns_server_x"), "WWW.ASUS.COM", 12))
 blk = init[i:init.find("\t}\n", i)]
 check("boot clears any saved WWW.ASUS.COM* setup, with a log line",
       i >= 0 and 'nvram_set("ddns_enable_x", "0");' in blk and 'nvram_set("ddns_server_x", "");' in blk
-      and 'nvram_set("ddns_hostname_x", "");' in blk and "logmessage(" in blk)
+      and 'nvram_set("ddns_hostname_x", "");' in blk and "reaper_log(LOG_WARNING, " in blk)
 
 sv = rd("rc/services.c")
 a = sv.find("start_ddns(char *caller, int isAidisk)")

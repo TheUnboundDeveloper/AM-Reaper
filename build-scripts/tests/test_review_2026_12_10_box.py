@@ -225,6 +225,8 @@ static char *nvram_pf_safe_get(const char *p, const char *k)
 	return "";
 }
 static int nvram_pf_get_int(const char *p, const char *k) { (void)p; return !strcmp(k, "psk"); }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *t, const char *f, ...) { (void)t; printf("LOG %%s\n", f); }
 /* the reviewed code ran a generated script: it is run here the same way, with the stand-in tools first on PATH */
 static int t_eval(const char *p) { char c[700]; snprintf(c, sizeof(c), "/bin/sh '%%s'", p); return system(c); }
@@ -577,7 +579,7 @@ with tempfile.TemporaryDirectory() as td:
                 wr(os.path.join(w, "t.sh"),
                    "RV_JFFS='%s'; RV_TMP='%s/tmp'; RV_BASE='%s/baseline'; RV_TAB=$(printf '\\t')\n" % (j, w, w)
                    + ("RV_SEED_ALLOW='%s'\nRV_SEED_DNSALLOW='%s'\n" % (FW_ALLOW, FW_NAMES) if consts else "")
-                   + "logger() { shift 2; echo \"$*\" >> '%s/log'; }\n" % w + rv_seeds + "_rv_seeds; echo \"rc=$?\"\n")
+                   + "logger() { case $1 in -p) shift 2;; esac; shift 2; echo \"$*\" >> '%s/log'; }\n" % w + rv_seeds + "_rv_seeds; echo \"rc=$?\"\n")
                 o = out_of(sh + [os.path.join(w, "t.sh")], cwd=w)
                 basel = open(os.path.join(w, "baseline")).read()
                 adopted = "rc=0" in o and newv in basel and open(os.path.join(w, "tmp", "review.diff")).read() == ""
@@ -608,7 +610,7 @@ with tempfile.TemporaryDirectory() as td:
             wr(drv, "ST='%s'\nHEALGRACE=300\n" % st +
                "_nv() { eval \"printf '%s\\n' \\\"\\$NV_$1\\\"\"; }\n_nvc() { _nv \"$1\"; }\n"
                "_ntf() { echo \"ALERT $1: $2\" >> \"$ST/calls\"; }\n"
-               "logger() { shift 2; echo \"LOG $*\" >> \"$ST/calls\"; }\n"
+               "logger() { case $1 in -p) shift 2;; esac; shift 2; echo \"LOG $*\" >> \"$ST/calls\"; }\n"
                "pidof() { [ -f \"$ST/run.$1\" ]; }\n"
                "service() { echo \"SERVICE $1\" >> \"$ST/calls\"; if [ -f \"$ST/works\" ]; then : > \"$ST/run.$(cat \"$ST/works\")\"; fi; return 0; }\n"
                + body)

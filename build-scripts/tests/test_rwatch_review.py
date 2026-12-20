@@ -88,6 +88,18 @@ def read(rel):
     with open(p, encoding="utf-8", errors="replace") as f:
         return f.read()
 
+# REAPER-REVIEW-ADDKEY: one text for the names that may never be added, in rwatch and on the page; it covers what the
+# diagnostics hides as a secret and what defaults.c stores encrypted
+_sec = re.search(r"\"RV_SEC='([^']*)'", read("rc/rwatch.c"))
+_jsec = re.search(r"var RV_SEC='([^']*)';", read("www/Reaper_Firewall.asp"))
+ok(bool(_sec and _jsec) and _sec.group(1) == _jsec.group(1), "add: rwatch and the page refuse the same names")
+_enc = [m.group(1) for m in re.finditer(r'^\s*\{\s*"([^"]+)",[^\n]*CKN_ENC_SVR', read("shared/defaults.c"), re.M)]
+ok(len(_enc) >= 10 and all(re.search(_sec.group(1), n.lower()) for n in _enc), "add: every setting defaults.c stores encrypted is refused (%s)" % [n for n in _enc if not re.search(_sec.group(1), n.lower())])
+_dg = ("wl0_wpa_psk wl0_key2 wl1_radius_key wan0_pppoe_passwd ddns_passwd_x wgc1_priv wgs1_c1_psk wgc1_psk vpn_client1_password oauth_auth_token acc_list "
+       "ipsec_profile_1 pptpd_clientlist apg1_security sshd_authkeys sim_pincode modem_pin wps_device_pin serial_no https_key_private wl0_ppsk".split())
+ok(all(re.search(_sec.group(1), n) for n in _dg), "add: the kinds of name the diagnostics hides are refused (%s)" % [n for n in _dg if not re.search(_sec.group(1), n)])
+ok(not any(re.search(_sec.group(1), n) for n in ("wl1.1_auth_mode_x", "wl0_crypto", "wl0_closed", "lan_ipaddr", "dhcp_dns1_x", "apg3_ap_isolate")), "add: ordinary settings are not")
+
 # ---- the C-literal lifter (the same shape test_front_narrow.py uses; tests stay self-contained)
 def macros_of(header):
     m = {}
@@ -343,7 +355,7 @@ try:
         seal()                                        # 2026-11-21: as above
         j, logs = run(shell)
         bt = open(base).read()
-        ok(j["armed"] == 1 and j["unreviewed"] == 0 and len(logs) == 1 and "no longer watched by this firmware" in logs[0]
+        ok(j["armed"] == 1 and j["unreviewed"] == 0 and len(logs) == 1 and "no longer watched - retired" in logs[0]
            and "shroud_enable" in logs[0] and "shroud_enable" not in bt and not any(it["st"] == "removed" for it in j["items"]),
            "[%s] a setting this firmware no longer watches is retired from the baseline and logged once, not a change (got %s / %s)" % (tag, j["unreviewed"], logs))
         sv = getnv(SEALNV).split()
@@ -401,6 +413,44 @@ try:
         setnv("rwatch_review", "0")
         j, logs = run(shell)
         ok(j is None and not os.path.exists(os.path.join(tmpd, "review.inv")), "[%s] switch off: the report and the inventory are removed" % tag)
+
+        # ---- REAPER-REVIEW-ADDKEY (2026-12-16, field request): `hash nvram:<exact name>` adds a setting
+        for f in os.listdir(tmpd): os.unlink(os.path.join(tmpd, f))
+        shutil.rmtree(os.path.join(jffs, "reaper"), ignore_errors=True); unsetnv(SEALNV)
+        if os.path.exists(logf): os.unlink(logf)
+        setnv("rwatch_review", "1")
+        if not os.path.exists(rm): open(rm, "w").write("exit 0\n")
+        ar = os.path.join(work, "rules_add"); AX = "RV_RULES=%s" % ar
+        SECRETS = {"wl0_wpa_psk": "Hunter2Secret", "apg3_security": "<3>psk2>aes>Hunter2Secret", "wan0_pppoe_passwd": "Hunter2Secret",
+                   "wgc1_priv": "Hunter2Secret", "wl0_key1": "Hunter2Secret", "chilli_uamsecret": "Hunter2Secret", "PM_SMTP_AUTH_PASS": "Hunter2Secret"}
+        for k, val in SECRETS.items(): setnv(k, val)
+        setnv("wl1.1_auth_mode_x", "sae"); setnv("zz_other", "plainvalue"); setnv("zz_hidden", "x")
+        if os.path.exists(ar): os.unlink(ar)
+        run(shell, AX); accept()
+        open(ar, "w").write("hash nvram:wl1.1_auth_mode_x\n" + "".join("hash nvram:%s\n" % k for k in SECRETS)
+                            + "hash nvram:wl*_auth_mode_x\nhash nvram:wl?_radio\nmeta nvram:zz_other\nexist nvram:zz_other\n"
+                              "ignore nvram:zz_hid*\nhash nvram:zz_hidden\nhash nvram:sshd_port\nhash nvram:%s\nhash nvram:no_such_setting\r\n" % ("k" * 65))
+        seal(ar); j, logs = run(shell, AX)
+        inv = [l.split("\t") for l in open(os.path.join(tmpd, "review.inv")).read().splitlines()]
+        nrow = {l[1]: l[2] for l in inv if l[0] == "N"}
+        md = hashlib.md5(b"sae").hexdigest()
+        ok(nrow.get("wl1.1_auth_mode_x") == md and nrow.get("no_such_setting") == "", "[%s] add: the named setting is listed as a checksum, an unknown one as empty" % tag)
+        ok(not any(k in nrow for k in list(SECRETS) + ["zz_other", "zz_hidden", "k" * 65]) and not any(c in k for k in nrow for c in "*?"),
+           "[%s] add: no secret, wildcard, over-long name, other mode, or a name an earlier rule ignores" % tag)
+        ok(nrow.get("sshd_port") == "1845" and sum(1 for l in inv if l[0] == "N" and l[1] == "sshd_port") == 1, "[%s] add: a built-in setting stays as it was, once" % tag)
+        ok(j["armed"] == 1 and j["unreviewed"] == 0 and len(logs) == 1 and "now watching 2 setting(s)" in logs[0], "[%s] add: a new rule is not a change, one log line (%s)" % (tag, logs))
+        seen = "".join(open(os.path.join(tmpd, f), errors="replace").read() for f in os.listdir(tmpd)) + open(BASEP).read() + "".join(logs)
+        ok("Hunter2Secret" not in seen and hashlib.md5(b"Hunter2Secret").hexdigest() not in seen and "\tsae" not in seen,
+           "[%s] add: neither the value nor a secret's checksum is in the report, the baseline or the log" % tag)
+        setnv("wl1.1_auth_mode_x", "open"); os.unlink(logf); j, logs = run(shell, AX)
+        ok(j["unreviewed"] == 1 and [i["k"] for i in j["items"] if i["st"] == "changed"] == ["wl1.1_auth_mode_x"] and "wl1.1_auth_mode_x" in "".join(logs),
+           "[%s] add: the setting changed: one change, named in the log" % tag)
+        setnv("wl1.1_auth_mode_x", "sae"); open(ar, "w").write("# none\n"); seal(ar); os.unlink(logf); j, logs = run(shell, AX)
+        ok(j["unreviewed"] == 0 and "wl1.1_auth_mode_x" not in open(BASEP).read() and "no longer watched - retired" in "".join(logs), "[%s] add: the rule deleted: retired, not a change" % tag)
+        open(ar, "w").write("".join("hash nvram:many_%02d\n" % i for i in range(40))); seal(ar); run(shell, AX)
+        ok(sum(1 for l in open(os.path.join(tmpd, "review.inv")) if l.startswith("N\tmany_")) == 32, "[%s] add: 32 at most" % tag)
+        for k in list(SECRETS) + ["wl1.1_auth_mode_x", "zz_other", "zz_hidden"]: unsetnv(k)
+        if os.path.exists(logf): os.unlink(logf)
 
         # ---- rules (2026-10-20, reviewer: expected /jffs churn flagged every run): per-path modes,
         # exclusions, first match wins, a mode change is not a change, ignored paths never "removed"
@@ -754,7 +804,7 @@ arm = 'if [ \\"$UP\\" -lt \\"$HEALGRACE\\" ] && [ \\"$(_nvc rwatch_review)\\" = 
 ok(arm in rw and '  : > $RV_TMP/review.boot\\n' in rw
    and '( sleep $((HEALGRACE - UP + 2)); [ -f /tmp/reaper_fw/armed ] || sh " RWATCH_SH " review ) </dev/null >/dev/null 2>&1 &\\n' in rw
    and rw.index(arm) < rw.index('[ \\"$UP\\" -lt 300 ] && exit 0\\n') < rw.index("# 3h) security review")
-   and 'if [ \\"$UP\\" -ge \\"$HEALGRACE\\" ] && [ ! -f /tmp/reaper_fw/armed ]; then _rv_run; fi\\n' in rw and "elif" not in rw[rw.index("# 3h) security review"):rw.index("# 4) GDX host-TCP pool")],
+   and 'if [ \\"$UP\\" -ge \\"$HEALGRACE\\" ] && [ ! -f /tmp/reaper_fw/armed ]; then _rv_run; fi\\n' in rw and "elif" not in rw[rw.index("# 3h) security review"):rw.index("# 3j) a device new to the network")],	# 3j: 2026-12-16
    "the first tick inside the grace arms ONE detached review at boot + HEALGRACE, BEFORE the grace exit (review on, no candidate armed); 3h unchanged")
 
 
@@ -775,7 +825,7 @@ ok("md5sum" not in seal_src and "_rv_seal_get() {" in seal_src and "_rv_seal_log
 ok('nvram set \\"$RV_SEAL=$_rsf $(date +%s) rwatch\\" && nvram commit' in seal_src, "rwatch.c: the watchdog's own re-seal is committed and names rwatch")
 runsrc = rw[rw.index('"_rv_run() {\\n"'):rw.index('"[ \\"$1\\" = review ] && { _rv_run; exit 0; }\\n"')]
 ok(runsrc.count("_rv_seal_put") == 1 and inorder(runsrc, "_rv_seal_get", "_rv_diff", "_rv_seal_put", "_rv_json")
-   and '[ \\"$_rw\\" = 1 ] && _rv_seal_put' in runsrc and runsrc.count("_rw=1") == 5,   # 2026-12-06: + the seed adoption (REAPER-REVIEW-SEEDS); 2026-12-13: + the firmware's own SSH key replacement (REAPER-SSH-REKEY-ADOPT)
+   and '[ \\"$_rw\\" = 1 ] && _rv_seal_put' in runsrc and runsrc.count("_rw=1") == 6,   # 2026-12-06: + the seed adoption (REAPER-REVIEW-SEEDS); 2026-12-13: + the firmware's own SSH key replacement (REAPER-SSH-REKEY-ADOPT); 2026-12-17: + the open ports and programs (REAPER-REVIEW-LIVE)
    "rwatch.c: the state is read before the diff; adopt, retire and the list-file adoption (2026-11-23) mark the rewrite and ONE re-seal follows them, before the report")
 ok("http_passwd" not in rw[rw.index("\"RV_NV_S='"):rw.index("\"RV_RULES=")] and "RV_NV_P" not in rw and "_rv_pfp" not in rw
    and "reaper_pwfp" not in rw,

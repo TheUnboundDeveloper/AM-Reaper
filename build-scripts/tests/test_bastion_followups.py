@@ -66,6 +66,7 @@ m = re.search(r"^sync\(\) \{\n.*?^\}\n", wgs, re.S | re.M)
 check("wallguard.sh has sync() and dispatches it", m is not None and "  sync) sync ;;\n" in wgs)
 if m and SH:
     STUB = r'''log() { echo "LOG $*"; }
+loge() { log "$@"; }; logw() { log "$@"; }; logi() { log "$@"; }
 update() { echo UPDATE; }
 build() { echo BUILD; }
 st_lists() { :; }

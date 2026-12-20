@@ -180,6 +180,8 @@ static int nvram_set(const char *k, const char *v){ int i; for (i = 0; i < nk; i
   snprintf(K[nk], 32, "%s", k); snprintf(V[nk], 32, "%s", v); nk++; return 0; }
 static int nvram_unset(const char *k){ int i; for (i = 0; i < nk; i++) if (!strcmp(K[i], k)) K[i][0] = 0; return 0; }
 static int nvram_commit(void){ commits++; return 0; }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 static void logmessage(const char *t, const char *f, ...){ (void)t; (void)f; }
 ''' + m.group(0) + r'''
 int main(int argc, char **argv){

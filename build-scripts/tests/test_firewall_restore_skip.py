@@ -133,6 +133,8 @@ static const char *ERR_DIR, *NF_M4, *NF_T4, *NF_M6, *NF_T6;
 static char *NF_PROBE;
 static FILE *LOG;
 #define eval(...) ((void)0)
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 void logmessage(const char *tag, const char *fmt, ...) { va_list ap; va_start(ap, fmt); fprintf(LOG, "%s: ", tag); vfprintf(LOG, fmt, ap); fputc('\n', LOG); va_end(ap); fflush(LOG); }
 int check_if_dir_exist(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
 /* 2026-10-09: the scratch directory is made through shared/reaper_tmpsafe.c (test_tmp_hardening covers it) */

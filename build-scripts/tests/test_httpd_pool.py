@@ -96,6 +96,7 @@ static int check_alive_flag;
 static struct timeval alarm_tv;
 static long served;
 static int reaper_req_authed, x_Setting = 1;	/* review 2026-12-10 A-7: read by the stall count in the loop */
+static int reaper_req_session __attribute__((unused));	/* 2026-12-18 REAPER-STALL-SESSION: also read there (test_httpd_session_hostnote_20261218.py) */
 static int reaper_ll_known_good(const usockaddr *u) { (void)u; return 0; }
 static long uptime(void) { struct sysinfo si; sysinfo(&si); return si.uptime; }
 static void reaper_conn_deadline_on(int fd, int s) { (void)fd; (void)s; }

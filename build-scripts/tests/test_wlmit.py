@@ -64,6 +64,8 @@ int _eval_stub(char *const argv[]);
 /* review 2026-11-11 (D-7): acs_cli2 runs through the bounded form; same recorder, timeout ignored here */
 #define _eval(argv, path, timeout, ppid) _eval_stub(argv)
 #define eval(cmd, ...) ({ char *const _a[] = { cmd, __VA_ARGS__, NULL }; _eval_stub(_a); })
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 void logmessage(const char *tag, const char *fmt, ...);
 int f_exists(const char *p);
 int notify_rc(const char *s);
@@ -112,6 +114,8 @@ int _eval_stub(char *const argv[]) {
 	if (p == 0) { execvp(argv[0], argv); _exit(127); }
 	waitpid(p, &st, 0); return WEXITSTATUS(st);
 }
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 void logmessage(const char *tag, const char *fmt, ...) { va_list a; va_start(a, fmt); printf("LOG %s: ", tag); vprintf(fmt, a); printf("\n"); va_end(a); }
 int f_exists(const char *p) { struct stat s; return stat(p, &s) == 0; }
 int notify_rc(const char *s) { (void)s; return 0; }

@@ -56,7 +56,7 @@ script = "".join(body)
 check("the extracted block ends with the state machine's fi", script.rstrip().endswith("fi"), script[-120:])
 
 STUBS = r'''
-logger() { shift 2; echo "$*" >> "$LOG"; }
+logger() { case $1 in -p) shift 2;; esac; shift 2; echo "$*" >> "$LOG"; }
 date() { if [ "$1" = "+%s" ]; then echo "$FAKE_NOW"; else echo "Sun Dec 31 19:10:01 EST 2023"; fi; }
 uptime() { echo " up"; }
 dmesg() { :; }; iptables() { :; }; ip6tables() { :; }; ipset() { :; }; ip() { :; }
@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as t:
     check("recovery: a wall-clock T0 above uptime never prints a negative", out.strip() == "recovered (0 min outage)", out)
 
 # 5) static: the 'FAILURE detected:' prefix the diag 19b counter and REAPER-GUIDE rely on is kept
-check("the 'rwatch: FAILURE detected:' prefix is unchanged", 'logger -t rwatch "FAILURE detected:$FAIL$CRIT - $RWD"' in script, "")
+check("the 'rwatch: FAILURE detected:' prefix is unchanged", 'logger -p user.err -t rwatch "FAILURE detected:$FAIL$CRIT - $RWD"' in script, "")
 
 if fails:
     print("\n%d FAIL:" % len(fails)); [print("  - " + f) for f in fails]; sys.exit(1)

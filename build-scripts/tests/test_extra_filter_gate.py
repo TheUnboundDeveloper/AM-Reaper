@@ -128,6 +128,8 @@ static const char *NF_M4, *NF_T4, *EXTRA_TMP, *EXTRA_WARNED;
 static char *NF_PROBE;
 static FILE *LOG;
 #define eval(...) ((void)0)
+#include <syslog.h>
+#define reaper_log(lvl, ...) logmessage(__VA_ARGS__)
 void logmessage(const char *tag, const char *fmt, ...) { va_list ap; va_start(ap, fmt); fprintf(LOG, "%s: ", tag); vfprintf(LOG, fmt, ap); fputc('\n', LOG); va_end(ap); fflush(LOG); }
 int f_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 int f_write_string(const char *p, const char *s, unsigned fl, unsigned mode) { FILE *f = fopen(p, "w"); if (!f) return -1; fputs(s, f); fclose(f); return 0; }

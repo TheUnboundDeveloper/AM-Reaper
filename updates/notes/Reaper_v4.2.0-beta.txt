@@ -1,0 +1,322 @@
+Reaper v4.2.0 - BETA
+
+A beta release: it has had less testing than a stable release.
+The previous firmware stays in the standby partition.
+
+Everything in v4.1.0 is included.
+
+New
+
+> System Log, presets
+
+(System Log › General Log): a row of buttons above the log; each shows one kind of line and
+
+says whether it is there. Three types: Filter (how many lines match), Watch for (Found with the number of
+
+lines, or Clear) and Did it run (Ran or Not seen). Twelve come with the firmware: crashes, internet
+
+connection lost, web sign-ins locked out, failed SSH sign-ins, USB drive errors, features the watchdog restarted,
+
+Security Review changes, router restarts, Wi-Fi disconnections, VPN connections, Warden blocks, and whether the clock
+
+was set since the router started. Switch off hides one, Copy makes one of your own from it, and Save this
+
+search as a preset takes what is in Find and Exclude. Up to 24 of your own, kept in /jffs/reaper/logpresets and
+
+carried by the Reaper settings file. A preset looks only while the page is open; Alerts are for being told.
+
+> Security Review, open ports and programs
+
+(Firewall › Alerts, the Security review card): two more kinds of row.
+
+Open port (tcp LAN:8443 httpds: protocol, where it listens, port, program; ports only the router itself can
+
+reach are left out) and Program (a running program outside the firmware's own folders, or one whose file was
+
+deleted after it started). A new port is listed once it has been open for more than three minutes, in practice at
+
+the second check, and so is a program on a USB disk or in /jffs/addons; any other program, such as one in /tmp,
+
+at the first check that sees it. A port or program that stops is not a change. After the update the ports and
+
+add-on programs that are there are taken into an accepted baseline once, about 15 minutes after the router started,
+
+with one log line; a program in /tmp or /var, or with a deleted file, and a port it opened, are not. An open
+
+port is not a port reachable from the internet: the firewall decides that. Ignored rules with listen: and
+
+prog: stop watching one.
+
+> Security Review, a setting of your own choice:
+
+a watch rule in Full content mode with nvram: and a
+
+setting's exact name (nvram:wl1_closed) adds that setting; it joins the baseline as it stands, with one log line.
+
+Only a checksum of the value is stored and shown. At most 32, no  or ?; a setting that holds a password or a
+
+key is never watched, and the page says so beside the rule. A name the router does not know is listed as not set.
+
+> Security Review, Wi-Fi security mode:
+
+one row per radio (wifi_wl0 to wifi_wl3) lists the mode in force on
+
+every network switched on for it, for example wl0=psk2sae wl0.1=psk2. A network switched to open or a weaker
+
+mode, added, switched on or off, or removed is reported as a change. Only the mode word is read; the passphrase and
+
+the network name never are. After the update the four rows join an accepted baseline as they stand, with one log
+
+line.
+
+> Dashboard, Security Posture:
+
+two more rows (eighteen). Port forwards: green None or Limited (every
+
+forward names a source), amber Open with the number, names and ports of the forwards any internet address can
+
+use, also while the DMZ is on. It counts the Port Forwarding list, Open NAT's list and the rules engine's forwards,
+
+each only while it is switched on; UPnP keeps its own row. VPN servers: the router's own servers that are on
+
+(WireGuard, OpenVPN 1 and 2, IPsec, Instant Guard, PPTP), amber Weak while PPTP is on.
+
+> Wallguard, your own sources:
+
+each has the tick the built-in lists have. Unticked, a source keeps its row,
+
+settings and key, is not downloaded or used, and leaves the profile pickers until it is ticked again. Firmware older
+
+than this version uses an unticked source as if it were ticked.
+
+> Network page:
+
+a VPN mark beside Secured on a network that has its own VPN client, or VPN Server on one
+
+reached through a VPN server (hover for the profile name), as the stock page showed. It says that a VPN is chosen
+
+for the network, not that it is connected.
+
+Security
+
+> OpenVPN server:
+
+a UDP datagram from an unspecified source address (0.0.0.0, sent to the broadcast address, or
+
+::) stopped the server before any sign-in (CVE-2026-142094). The upstream fix of OpenVPN 2.7.10 is taken; the
+
+version stays 2.7.9. tls-auth and tls-crypt did not prevent it. Only a host on the same network segment, or a client
+
+of a TAP server through its tunnel, could send one. The server is off by default.
+
+> Port forwarding:
+
+a forward whose source field the firewall cannot read (not an IPv4 address, a network, a range
+
+or a MAC address) was built without a source, so open to every address. It is now left out: the System Log names it
+
+(port forward '<name>' dropped: its source ..., error level), the Security Posture card lists it as Not in use,
+
+the source is not understood, and Rule Status shows a note in its place. The Port Forwarding page does not save
+
+such a text; it can come from an imported settings file, a script or an older firmware. A forward that worked only
+
+because it was open to everyone stops: correct or empty its source.
+
+> Guest isolation:
+
+the self-monitor compares the live guest isolation rules with what the last load left. When
+
+they are missing or incomplete (a script flushed them, a rule was refused, a load did not finish) and still are at
+
+the next check, they are loaded again and the Watchdog critical finding alert goes out (on at first). At most
+
+two repairs, 10 minutes apart; after that the log says repairing has stopped. With the default 5-minute check a loss
+
+is repaired within about 10 minutes.
+
+> Every Reaper page with a password box:
+
+the password box and the text box before it cannot be filled by a
+
+browser's password manager until you click in it. The login page is not changed, so a password manager still signs
+
+you in; to have it fill such a box elsewhere, click in the box first.
+
+> DNS:
+
+names under localhost, invalid and onion are answered by the router itself and never forwarded:
+
+localhost and every name under it is 127.0.0.1 / ::1, the other two do not exist. This holds for the main
+
+network and every network with a DNS server of its own, whatever Forward local domain queries to upstream DNS
+
+says. Lines added for localhost to dnsmasq.conf.add can stay or go.
+
+> Web server:
+
+a request addressed to a host name that is none of the router's own (its address, its host name,
+
+the ASUS router names, the DDNS name) is noted in the System Log once per name per hour: a request named the host
+
+"..." from ... - not one of this router's names (noted only, nothing was refused). Nothing is refused, and every
+
+page still needs the login. A later version is to refuse such requests; if the name is one you set up for the
+
+router yourself, report it to the project.
+
+> Web server, slow clients:
+
+a request that carries a valid session of the same address (a signed-in page's style
+
+sheets, fonts and images, which have no login check of their own) no longer counts toward the slow-client limit.
+
+System Log
+
+> Levels:
+
+each Reaper log line is written at the level of what it says: error when something you switched on is
+
+not working and the router did not put it right, warning when it is degraded, retried, left out or put right by
+
+the router itself, info for routine counts and progress. A change that took effect follows Level of the router's
+
+own messages, as the firmware's own lines do. Log only messages more urgent than set to info now drops Reaper's
+
+routine lines and keeps the rest; set to notice it keeps errors and warnings only. The log file does not show a
+
+line's level; a remote log server receives it with each line.
+
+> DNS server:
+
+a reload that changes nothing writes one line, dnsmasq: name servers unchanged (N in use), not
+
+the whole status block again. The full block is written at each start and whenever it changes; every reload still
+
+happens.
+
+> AiMesh:
+
+a node that joins the mesh, by cable or Wi-Fi, is logged (reaper_aimesh: a new AiMesh node joined the
+
+mesh: <MAC> ..., warning), and one that has been gone for 10 minutes is logged as having left. The known nodes are
+
+kept in /jffs, so a reboot does not hide a join.
+
+> New devices with Gatekeeper off:
+
+the self-monitor reads the firmware's own event list and writes
+
+rwatch: new device on the network: <name> (<MAC>), by Wi-Fi (or cable), at most five lines per check and then a
+
+count, in router mode. With Gatekeeper on, Gatekeeper's own line says it, as before.
+
+Alerts
+
+> Three block events:
+
+Warden stopped the router itself from reaching a blocked address (High, on at first;
+
+needs Also filter the router itself), Warden stopped a device from reaching a blocked address (Normal, off at
+
+first; needs a Warden direction that includes outbound) and Dreadwatch blocked a lookup (Normal, off at first; up
+
+to 15 minutes late). They are counted: the first block is reported at once, then at most one alert an hour per
+
+kind, with the number since the last one. With Detailed messages on, the alert names the address tried most or
+
+the device with the most blocks; a Warden alert names the device only with Log dropped packets on, and a
+
+Dreadwatch alert never contains the name that was looked up. The router-itself event is one of the most serious
+
+events (room and hourly allowance of its own).
+
+> New AiMesh node joined the mesh
+
+(High, on at first): by cable or Wi-Fi, from the self-monitor's check of the
+
+AiMesh pairing list. Every Reaper protection trusts a mesh node.
+
+> A router whose Alerts tab was saved before this version keeps its own choice of events: switch the two new events
+
+that are on at first (the router itself reaching a blocked address, a new AiMesh node) on yourself.
+
+> New device on the network
+
+also comes with Gatekeeper off, from the firmware's own event list (System Log, above).
+
+> Password managers:
+
+a browser's password manager took a destination's boxes for a login form and filled them,
+
+again after each refresh of the tab: Test then kept asking for a save, and Save stored what the browser put
+
+in. Each destination now has an Edit switch beside its name. While it is off, the section's boxes, its minimum
+
+severity and its Generate, Find chat ID, Clear and Clear all buttons are locked; Test and the
+
+destination's on/off switch never are. The switch is not a setting: it is off each time the tab opens and after
+
+every Save. Save sends only what you typed and what the page filled in itself; a value a password manager put
+
+in is put back, never saved. On v4.1.0 such a value was saved and sent to the service as its token or password:
+
+after the update, turn Edit on, press Clear all in each section you use, enter the values again and Save.
+
+> Email:
+
+the password box is named App password / SMTP key, because most mail services no longer take the
+
+password you sign in with. The guide lists server, port and where the app password is made for Gmail, iCloud Mail,
+
+Yahoo Mail, AOL Mail, Fastmail, Zoho Mail and GMX; Outlook.com and Hotmail cannot be used.
+
+Fixes
+
+> Dreadwatch:
+
+while a source of your own was set up, the last name of the never-block list ran into the first
+
+source's host name, and neither was exempt.
+
+> Warden:
+
+the address sets of a country no longer selected are removed at once (rwarden: countries no longer
+
+selected: N address set(s) removed), not at the next restart.
+
+> Traffic Analyzer:
+
+in Top talkers, This router marks a connection the router opened itself, with the address it
+
+used under it. A line under the window buttons says that every window except Live ends now (none starts at
+
+midnight) and, while no storage is chosen, that the history is in RAM and a restart clears it.
+
+> AI Advisor:
+
+get_traffic says that the Traffic Analyzer is switched off (it answered unavailable); the Wi-Fi
+
+answer gives the hidden flag per network, and a fourth radio on a model that has one.
+
+> Diagnostics v1.3.64:
+
+the NTP line prints the resolver the router's own lookups use (system-resolver=) in place
+
+of the retired dns_local_cache setting, which was always empty; an empty LAN ports too value of a guest network
+
+reads (empty = 0, Wi-Fi only); the log flood count (section 3c) looks for the line syslogd writes today (it always
+
+read 0).
+
+Models
+
+> GT-BE98, GT-BE98 Pro, GT-BE19000, 2.5G WAN port:
+
+the port's name, vlan4094, was cut to vlan409 in three
+
+places: the LAN start, the WAN port detection and the WireGuard client's route to its endpoint (with a DHCP or
+
+static WAN on that port, the route named a port that does not exist). All three keep the full name.
+
+Full changelog: https://github.com/TheUnboundDeveloper/AM-Reaper/blob/Dev-Uni/docs/CHANGELOG.md

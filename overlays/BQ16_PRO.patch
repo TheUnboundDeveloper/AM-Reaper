@@ -1,3 +1,122 @@
+diff --git a/release/src-rt/version.conf b/release/src-rt/version.conf
+index ff27dbe17d8..93682349368 100644
+--- a/release/src-rt/version.conf
++++ b/release/src-rt/version.conf
+@@ -4,6 +4,6 @@ KERNEL_VER_AM=$(subst .,,$(KERNEL_VER))
+ FS_VER_AM=$(subst .,,$(FS_VER))
+ 
+ SERIALNO=102.10
+-EXTENDNO=Reaper_v4.2.0
++EXTENDNO=Reaper_v4.2.0a
+ 
+ RCNO=0
+diff --git a/release/src/router/rc/Makefile b/release/src/router/rc/Makefile
+index 5d91b434c68..2abd8192599 100644
+--- a/release/src/router/rc/Makefile
++++ b/release/src/router/rc/Makefile
+@@ -1402,6 +1402,13 @@ all: PB rc $(if $(RTCONFIG_BRCM_HOSTAPD), $(WPS_PBCD)) init.prep
+ 
+ PB:
+ 	[ ! -d prebuild ] || cp prebuild/*.o ./
++# REAPER-MLO-FH56 (2026-12-21): BQ16 / BQ16 Pro - the closed amas_apg.o defines check_SDN_MLO(), which puts 2.4 GHz back
++# into every client MLO network at each start. The working copy (never the stored prebuild file) gets that ONE symbol
++# made weak, so the open definition in reaper_legacy_blobs_shim.c is the one linked; no code byte of the object changes.
++# If this step is skipped the link stops on a double definition.
++ifneq ($(filter $(BUILD_NAME),BQ16 BQ16_PRO),)
++	[ ! -f amas_apg.o ] || $(CROSS_COMPILE)objcopy --weaken-symbol=check_SDN_MLO amas_apg.o
++endif
+ ifeq ($(RTCONFIG_REALTEK),y)
+ ifneq ($(wildcard ./prebuild/rtk_wifi_drvmib.h),)
+ 	@echo " [rc] PB_REALTEK "
+diff --git a/release/src/router/rc/reaper_legacy_blobs_shim.c b/release/src/router/rc/reaper_legacy_blobs_shim.c
+index 7a70e23cfc6..9479be2f00d 100644
+--- a/release/src/router/rc/reaper_legacy_blobs_shim.c
++++ b/release/src/router/rc/reaper_legacy_blobs_shim.c
+@@ -60,3 +60,84 @@ int __attribute__((weak)) apg_is_wds_raw_if(char *interface)
+ 		return 0;
+ 	return sscanf(interface, "wds%d.%d.%d.%d.%d", &a, &b, &c, &d, &e) == 3;
+ }
++
++#if defined(RTCONFIG_MLO) && defined(RTCONFIG_MULTILAN_CFG) && (defined(BQ16) || defined(BQ16_PRO))
++/* REAPER-MLO-FH56 (2026-12-21): the band set of an MLO network for clients.
++ *
++ * The closed amas_apg.o of these two models (ASUS GPL 102_39442) carries check_SDN_MLO(), which init_apg() runs at
++ * every start: each network of type "MLO" has its member list (apg<N>_dut_list) rewritten so that every member's band
++ * value is the model's one fixed set, get_mlo_fh_band() - 2.4 + 5 + 6 GHz. A network set up without 2.4 GHz was put
++ * back at the next start, and a 2.4 GHz link then carries part of a fast client's traffic. The next ASUS generation
++ * (102_40585, same radios, same Wi-Fi driver) has no such function and offers a 5 + 6 GHz choice.
++ *
++ * The object's code is not changed. rc/Makefile makes that one symbol weak at build time (objcopy
++ * --weaken-symbol=check_SDN_MLO, these two models only), and this definition takes its place at link time. It does
++ * the same work as that routine, with one difference: a member whose band value is the fixed set
++ * WITHOUT its 2.4 GHz bit is kept as stored. Everything else behaves as the stock routine does, including what looks odd - a
++ * member's LAN-port field is dropped, a member with no band field is left out, and the list is saved and committed
++ * when the result differs. Without the weak symbol the link stops on a double definition: it cannot go wrong quietly.
++ * The Network page (Reaper_Network.asp) offers the two sets this routine keeps. */
++/* REAPER-MLO-FH56-PURE-BEGIN (the test compiles this block alone, with its own nvram) */
++#define RLB_MLO_OUT	1024	/* the longest list the stock routine handles */
++
++static int rlb_mlo_keep(int band, int fh)
++{
++	return band == fh || ((fh & 1) && band == (fh & ~1) && band != 0);
++}
++
++int check_SDN_MLO(void)
++{
++	char key[81], out[RLB_MLO_OUT], one[512];
++	char *rl, *rlp, *row, *f[6];
++	char *dl, *dlp, *ent, *mac, *bs;
++	int mode, fh, n, full, changed = 0;
++	size_t len;
++
++	mode = nvram_get("sw_mode") ? nvram_get_int("sw_mode") : atoi(nvram_default_get("sw_mode") ? : "");
++	if (mode != 1 && !access_point_mode())
++		return 0;
++	rl = rlp = strdup(nvram_safe_get("sdn_rl"));
++	if (!rl)
++		return 0;
++	while ((row = strsep(&rlp, "<")) != NULL) {
++		/* <idx>name>enable>vlan>subnet>apg>... : six fields at least */
++		if (vstrsep(row, ">", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]) <= 5)
++			continue;
++		if (strcmp(f[1], "MLO"))
++			continue;
++		snprintf(key, sizeof(key), "apg%d_dut_list", safe_atoi(f[5]));
++		fh = get_mlo_fh_band();
++		dl = dlp = strdup(nvram_safe_get(key));
++		if (!dl)
++			break;
++		out[0] = '\0';
++		len = 0;
++		full = 0;
++		while ((ent = strsep(&dlp, "<")) != NULL) {
++			mac = bs = NULL;
++			if (vstrsep(ent, ">", &mac, &bs) <= 1)
++				continue;
++			if (rlb_mlo_keep(safe_atoi(bs), fh))
++				n = snprintf(one, sizeof(one), "<%s>%s>", mac, bs);
++			else
++				n = snprintf(one, sizeof(one), "<%s>%d>", mac, fh);
++			if (n < 0 || (size_t)n >= sizeof(one) || len + (size_t)n >= sizeof(out)) {
++				full = 1;	/* longer than the stock routine handles: leave this list alone */
++				break;
++			}
++			memcpy(out + len, one, (size_t)n + 1);
++			len += (size_t)n;
++		}
++		free(dl);
++		if (full || !strcmp(nvram_safe_get(key), out))
++			continue;
++		nvram_set(key, out);
++		cprintf("%s(%d) set %s=%s (reaper: a set without 2.4 GHz is kept)\n", __func__, __LINE__, key, nvram_safe_get(key));
++		nvram_commit();
++		changed = 1;
++	}
++	free(rl);
++	return changed;
++}
++/* REAPER-MLO-FH56-PURE-END */
++#endif
 diff --git a/release/src/router/www/Logout.asp b/release/src/router/www/Logout.asp
 index 3187bbf7217..05c3084d668 100644
 --- a/release/src/router/www/Logout.asp
@@ -77,6 +196,48 @@ index 70a6abf73ff..03e8bb5210a 100644
        <div class="pills" data-rfit-strip>
          <div class="pill tipa" id="p_wan_pill" tabindex="0" role="button" aria-describedby="ntip"><span class="dot" id="p_wan_dot"></span><span class="k" data-en="WAN"><#menu5_3#></span><span class="v" id="p_wan" data-en="Disconnected">&mdash;</span></div>
          <div class="pill"><span class="k" data-en="Mode"><#DSL_Mode#></span><span class="v" id="i_opmode" data-en="Wireless Router">&mdash;</span></div>
+diff --git a/release/src/router/www/Reaper_Network.asp b/release/src/router/www/Reaper_Network.asp
+index 17ed6f517ec..ba2601144ea 100644
+--- a/release/src/router/www/Reaper_Network.asp
++++ b/release/src/router/www/Reaper_Network.asp
+@@ -709,10 +709,16 @@ var ED = (function(){
+   }
+   /* MLO: the radios of a band set that link together, and what each band choice stands for */
+   function mloMap(env){
+-    var bh = parseInt(env.mloBh, 10) || 0, a = bh || 25, b = bh || 35;
++    var bh = parseInt(env.mloBh, 10) || 0, a = bh || 25, b = bh || 35, o29, o99;
+     /* the older line offers the full set only (no 5 + 6 GHz or dual-5 GHz choice) */
+     /* (there a backhaul override changes the backhaul set only: a network for clients keeps the model's own set) */
+-    if (env.old) return [{all: 29, mlo: a, sdn: 25, opts: {'6': 25}}, {all: 99, mlo: b, sdn: 35, opts: {'6': 35}}, {all: 19, mlo: 19, opts: {'6': 19}}, {all: 13, mlo: 13, opts: {'3': 13}}, {all: 3, mlo: 3, opts: {'3': 3}}];
++    /* REAPER-MLO-FH56: BQ16, BQ16 Pro and GT-BE19000 keep that back end on the one-tree builds too (env.mloFix): the firmware
++       puts a client MLO network back on the model's own set at every start. The two BQ16s also keep that set without its
++       2.4 GHz radio (env.mlo56), so they get the 5 + 6 GHz choice. */
++    if (env.old || env.mloFix){
++      o29 = env.mlo56 ? {'6': 25, '5': 24} : {'6': 25}; o99 = env.mlo56 ? {'6': 35, '5': 34} : {'6': 35};
++      return [{all: 29, mlo: a, sdn: 25, opts: o29}, {all: 99, mlo: b, sdn: 35, opts: o99}, {all: 19, mlo: 19, opts: {'6': 19}}, {all: 13, mlo: 13, opts: {'3': 13}}, {all: 3, mlo: 3, opts: {'3': 3}}];
++    }
+     return [{all: 29, mlo: a, opts: {'6': a, '5': a & ~1}}, {all: 99, mlo: b, opts: {'6': b, '5': b & ~1}}, {all: 19, mlo: 19, opts: {'6': 19, '5': 18}},
+             {all: 13, mlo: 13, opts: {'3': 13, '8': 12}}, {all: 3, mlo: 3, opts: {'3': 3}}];
+   }
+@@ -1856,7 +1862,7 @@ var VW = (function(){
+      ui   = the feature flags (get_ui_support), mode = 'rt' | 'wisp' | 'ap' | 're' | 'mb', def = nvram defaults (for a new network)
+    One object serves ED (edit / create), V (validation) and VW (display); the property names are the ones those modules read. */
+ var EV = (function(){
+-  var KEYS = ['buildno', 'wlnband_list', 'mlo_bh_band', 'mld_enable', 'qos_enable', 'vlan_trunklist', 'reaper_ap_isolate_lan', 'vpn_clientx_eas', 'cp_type_rl', 'vpns_rl', 'territory_code',
++  var KEYS = ['buildno', 'productid', 'wlnband_list', 'mlo_bh_band', 'mld_enable', 'qos_enable', 'vlan_trunklist', 'reaper_ap_isolate_lan', 'vpn_clientx_eas', 'cp_type_rl', 'vpns_rl', 'territory_code',
+               'lan_ipaddr', 'lan_netmask', 'wan0_ipaddr', 'wan0_netmask', 'wan1_ipaddr', 'wan1_netmask', 'dhcp_staticlist', 'dhcp_static_x'];
+   (function(){ var i; for (i = 1; i <= 5; i++) KEYS.push('vpn_client' + i + '_addr', 'vpn_client' + i + '_desc', 'wgc' + i + '_ep_addr', 'wgc' + i + '_desc', 'wgc' + i + '_enable', 'wgs' + i + '_enable'); })();
+   function has(a, v){ return a.indexOf(v) >= 0; }
+@@ -1870,6 +1876,9 @@ var EV = (function(){
+        differs in a few rules: no VPN kill switch, the VPN tab also on a main-subnet network, a main-subnet choice in the VPN
+        wizard, one band choice for an MLO network, no dual-5 GHz choice. e.old turns those rules on. */
+     n = /^(\d+)\.(\d+)/.exec(g(nv, 'buildno')); e.old = !!n && parseInt(n[2], 10) < 10;
++    /* REAPER-MLO-FH56: the one-tree builds of BQ16, BQ16 Pro and GT-BE19000 report 102.10 and still carry their own closed
++       network back end; its MLO rule is told by the model (ED.mloMap) */
++    n = g(nv, 'productid'); e.mloFix = !e.old && /^(BQ16|BQ16_PRO|GT-BE19000)$/.test(n); e.mlo56 = !e.old && /^(BQ16|BQ16_PRO)$/.test(n);
+     e.rt = rt; e.mode = rt ? 'rt' : mode;                              /* the rules treat WISP as router mode, as stock */
+     e.wifi7 = !!ui.wifi7; e.mlo = !!ui.mlo; e.mwl = !!ui.sdn_mwl; e.wpa3e = !!ui['wpa3-e']; e.ipv6 = !!ui.ipv6; e.utf8_ssid = !!ui.utf8_ssid;
+     e.kr = g(nv, 'territory_code').indexOf('KR') === 0;
 diff --git a/release/src/router/www/Reaper_WiFiSetup.asp b/release/src/router/www/Reaper_WiFiSetup.asp
 index c027f20169b..eb3b06e5e32 100644
 --- a/release/src/router/www/Reaper_WiFiSetup.asp

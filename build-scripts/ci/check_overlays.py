@@ -82,6 +82,13 @@ IDENTITY_TEXT = {
 # A file that is model identity for some models only is listed here with those models; elsewhere it is rule (4).
 IDENTITY_TEXT_MODELS = {
     "release/src/router/rc/reaper_chanlist_shim.c": ("GT-BE98",),
+    # v4.2.0a (2026-12-21), BQ16 and BQ16 Pro only: an MLO network for devices keeps a band set without 2.4 GHz
+    # (REAPER-MLO-FH56). Four shared files ride these two overlays until the next cut takes the first three into
+    # the shared tree; each is pinned by its content (rule 6), so nothing else can ride along under these names.
+    "release/src/router/rc/reaper_legacy_blobs_shim.c": ("BQ16", "BQ16_PRO"),   # the open check_SDN_MLO
+    "release/src/router/rc/Makefile": ("BQ16", "BQ16_PRO"),                     # that one symbol made weak
+    "release/src/router/www/Reaper_Network.asp": ("BQ16", "BQ16_PRO"),          # the band choices of an MLO network
+    "release/src-rt/version.conf": ("BQ16", "BQ16_PRO"),                        # the v4.2.0a label
 }
 
 # Non-source blobs and build byproducts committed on the sibling branches. Not

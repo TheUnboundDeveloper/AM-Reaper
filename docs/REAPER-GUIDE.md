@@ -5341,6 +5341,8 @@ remaining. Stock feature, Reaper page.
 |---|---|---|
 | MLO | On: as above, then reboot. Off: every MLO fronthaul network goes off with it (the main network loses MLO and keeps its bands - the bands of every stored entry, and the band list is left alone when none can be read; other MLO networks are disabled), then reboot; it says so first. | Off (8.3) |
 | Wireless Setting > GO | Opens Wireless > Settings. | - |
+| Backhaul Bands (ZenWiFi BQ16 and BQ16 Pro only) | Which three radios form the MLO link between the router and its nodes. BQ16: 5 GHz-1 + 5 GHz-2 + 6 GHz, or 2.4 GHz + 5 GHz-2 + 6 GHz. BQ16 Pro: 5 GHz + 6 GHz-1 + 6 GHz-2, or 2.4 GHz + 5 GHz + 6 GHz-1. With MLO on, a change turns every MLO fronthaul network off and restarts the router and its nodes; it asks first. With MLO off it is only saved. | The first of the two |
+| Channel bandwidth, 5 GHz-2: 80 / 160 MHz (AiMesh) (ZenWiFi BQ16 only) | On: with AiMesh nodes on 5 GHz-2, the router changes that radio between 80 and 160 MHz by the nodes' signal, and again after a radar detection. Off: the radio keeps the width set under Wireless > Settings. A change restarts the wireless. | On |
 | Profile List | The MLO networks with Status (Active / Inactive). | - |
 | AiMesh Wireless Backhaul: Network Name (SSID), Hide SSID | **Modify** on the backhaul row opens them; 1 to 32 bytes. Apply restarts the wireless and that network only. | - |
 | Authentication Method | WPA3-Personal (shown). | - |
@@ -7023,6 +7025,7 @@ turn it on. The key column is what to read with `nvram get` when you want to che
 | Preamble puncturing, minimum width on Auto, interference mitigation | Off, off, driver default (8.2) | `wl_punct`, `wl_bwfloor`, `wl_rmit` |
 | AiMesh backhaul parking | Off | `amas_bh_park` `0` |
 | AiMesh node channel fit | On; acts only with a node paired and the channel on Auto (8.2) | `amas_chanfit` `1` |
+| AiMesh 80 / 160 MHz helper on 5 GHz-2 (ZenWiFi BQ16 only) | On; acts only with a node paired and width and channel on Auto (4.25.7) | `reaper_adtbw` |
 | Guest networks / VLAN profiles | None | — |
 
 **USB and file sharing**

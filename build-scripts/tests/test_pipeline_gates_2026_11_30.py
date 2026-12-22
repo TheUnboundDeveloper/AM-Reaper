@@ -63,10 +63,15 @@ spec.loader.exec_module(ov)
 check("F-2 the any-content list is down to the build flags file", ov.IDENTITY_TEXT == {"release/src-rt/target.mak"}, ov.IDENTITY_TEXT)
 # v4.2.0a (2026-12-21): four shared files ride the BQ16 and BQ16 Pro overlays until the next cut takes them into the tree
 V420A = ("BQ16", "BQ16_PRO")
-check("F-2 model-scoped files: the GT-BE98 channel-list shim, and the four v4.2.0a files of the two BQ16s",
+# v4.2.0b (2026-12-22): eight more, same rule
+check("F-2 model-scoped files: the GT-BE98 channel-list shim, and the v4.2.0a / v4.2.0b files of the two BQ16s",
       ov.IDENTITY_TEXT_MODELS == {"release/src/router/rc/reaper_chanlist_shim.c": ("GT-BE98",),
                                   "release/src/router/rc/reaper_legacy_blobs_shim.c": V420A, "release/src/router/rc/Makefile": V420A,
-                                  "release/src/router/www/Reaper_Network.asp": V420A, "release/src-rt/version.conf": V420A},
+                                  "release/src/router/www/Reaper_Network.asp": V420A, "release/src-rt/version.conf": V420A,
+                                  "release/src/router/rc/reaper_meshchan.c": V420A, "release/src/router/rc/services.c": V420A,
+                                  "release/src/router/rc/lan.c": V420A, "release/src/router/rc/rc.h": V420A,
+                                  "release/src/router/shared/defaults.c": V420A, "release/src/router/www/Reaper_MLO.asp": V420A,
+                                  "release/src/router/www/Reaper_WPS.asp": V420A, "release/src/router/www/Reaper_AiMesh.asp": V420A},
       ov.IDENTITY_TEXT_MODELS)
 HEAD = "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] x\n\n---\n"
 def hunk(path, added):

@@ -1,5 +1,5 @@
 diff --git a/release/src-rt/version.conf b/release/src-rt/version.conf
-index ff27dbe17d8..93682349368 100644
+index ff27dbe17d8..663e02e11d6 100644
 --- a/release/src-rt/version.conf
 +++ b/release/src-rt/version.conf
 @@ -4,6 +4,6 @@ KERNEL_VER_AM=$(subst .,,$(KERNEL_VER))
@@ -7,7 +7,7 @@ index ff27dbe17d8..93682349368 100644
  
  SERIALNO=102.10
 -EXTENDNO=Reaper_v4.2.0
-+EXTENDNO=Reaper_v4.2.0a
++EXTENDNO=Reaper_v4.2.0b
  
  RCNO=0
 diff --git a/release/src/router/rc/Makefile b/release/src/router/rc/Makefile
@@ -28,6 +28,31 @@ index 5d91b434c68..2abd8192599 100644
  ifeq ($(RTCONFIG_REALTEK),y)
  ifneq ($(wildcard ./prebuild/rtk_wifi_drvmib.h),)
  	@echo " [rc] PB_REALTEK "
+diff --git a/release/src/router/rc/lan.c b/release/src/router/rc/lan.c
+index 3ab56fe2ac3..aa812be5adf 100644
+--- a/release/src/router/rc/lan.c
++++ b/release/src/router/rc/lan.c
+@@ -7478,7 +7478,7 @@ void restart_wireless(void)
+ #endif
+ #endif
+ #ifdef RTCONFIG_AMAS_ADTBW
+-	start_amas_adtbw();
++	reaper_adtbw_start();
+ #endif
+ #ifdef RTCONFIG_AMAS
+ 	if (nvram_get_int("re_mode") == 1) {
+diff --git a/release/src/router/rc/rc.h b/release/src/router/rc/rc.h
+index 92304fe5ebb..605ededfd4f 100644
+--- a/release/src/router/rc/rc.h
++++ b/release/src/router/rc/rc.h
+@@ -4135,6 +4135,7 @@ extern void start_adtbw();
+ extern int amas_adtbw_main(int argc, char **argv);
+ extern void stop_amas_adtbw();
+ extern void start_amas_adtbw();
++extern void reaper_adtbw_start(void);	/* services.c: start_amas_adtbw() behind the switch */
+ #endif
+ 
+ // cutomize_rc.c
 diff --git a/release/src/router/rc/reaper_legacy_blobs_shim.c b/release/src/router/rc/reaper_legacy_blobs_shim.c
 index 7a70e23cfc6..9479be2f00d 100644
 --- a/release/src/router/rc/reaper_legacy_blobs_shim.c
@@ -117,6 +142,200 @@ index 7a70e23cfc6..9479be2f00d 100644
 +}
 +/* REAPER-MLO-FH56-PURE-END */
 +#endif
+diff --git a/release/src/router/rc/reaper_meshchan.c b/release/src/router/rc/reaper_meshchan.c
+index 2a7ce2c40d3..42088f0d855 100644
+--- a/release/src/router/rc/reaper_meshchan.c
++++ b/release/src/router/rc/reaper_meshchan.c
+@@ -77,13 +77,16 @@
+ #error "MC_MAXNODES is smaller than the AiMesh node limit"
+ #endif
+ #define MC_NCH		256
+-#define MC_NB		3
++/* 2026-12-22 REAPER-MC-5G1: a node with two 5 GHz radios keeps BOTH lists - the upper radio's in MC_B5, the lower
++ * one's (channels 36-64) in MC_B5L. A main router that has two 5 GHz radios itself pairs its lower radio with the
++ * nodes' lower radio; compared with the upper one, no channel ever fitted and the lower radio got no plan. */
++#define MC_NB		4
+ #define MC_MAXCOV	16
+-enum { MC_B24 = 0, MC_B5 = 1, MC_B6 = 2 };
++enum { MC_B24 = 0, MC_B5 = 1, MC_B6 = 2, MC_B5L = 3 };
+ 
+ struct mc_band { unsigned char present, bwmask, flag[MC_NCH]; };
+ struct mc_node { char mac[18]; unsigned char is_re, dual5g; struct mc_band b[MC_NB]; };
+-struct mc_nodes { int n, res, cap, snap; struct mc_node v[MC_MAXNODES]; };	/* cap = the router's own entry, or -1; snap = read from the kept copy */
++struct mc_nodes { int n, res, cap, snap, low5; struct mc_node v[MC_MAXNODES]; };	/* cap = the router's own entry, or -1; snap = read from the kept copy; low5 = asked for the lower of this router's two 5 GHz radios */
+ 
+ struct jp { const char *p; };
+ 
+@@ -291,9 +294,12 @@ static int js_node(struct jp *j, struct mc_node *nd)
+ 	if (n5 == 1)
+ 		nd->b[MC_B5] = b5[0];
+ 	else if (n5 == 2) {
+-		/* two 5 GHz radios: the upper one carries the backhaul */
++		/* two 5 GHz radios: the upper one carries the backhaul to a router with one 5 GHz radio */
++		int up = band_min(&b5[1]) > band_min(&b5[0]) ? 1 : 0;
++
+ 		nd->dual5g = 1;
+-		nd->b[MC_B5] = band_min(&b5[1]) > band_min(&b5[0]) ? b5[1] : b5[0];
++		nd->b[MC_B5] = b5[up];
++		nd->b[MC_B5L] = b5[!up];
+ 	}
+ 	return 0;
+ }
+@@ -415,6 +421,28 @@ int mc_node_fits(const struct mc_node *nd, int band, int width, int ctl, const i
+ 	return 1;
+ }
+ 
++/* which of the node's lists answers for a channel of this band (REAPER-MC-5G1) */
++static int mc_bidx(const struct mc_nodes *nds, const struct mc_node *nd, int band)
++{
++	return (band == MC_B5 && nds->low5 && nd->dual5g) ? MC_B5L : band;
++}
++
++/* 1 = these chanspecs are those of a lower 5 GHz radio: 5 GHz ones, not one at channel 100 or above */
++int mc_low5(const unsigned short *offer, int n)
++{
++	int i, k, m, band, width, ctl, cov[MC_MAXCOV], seen = 0;
++
++	for (i = 0; i < n; i++) {
++		if ((m = mc_decode(offer[i], &band, &width, &ctl, cov)) < 0 || band != MC_B5)
++			continue;
++		for (k = 0; k < m; k++)
++			if (cov[k] >= 100)
++				return 0;
++		seen = 1;
++	}
++	return seen;
++}
++
+ /* 1 = every registered node can use it, 0 = not, -1 = undecodable. *dfs from the router's own entry: 1/0, -1 unknown */
+ int mc_compat(const struct mc_nodes *nds, unsigned cs, int *dfs)
+ {
+@@ -423,16 +451,18 @@ int mc_compat(const struct mc_nodes *nds, unsigned cs, int *dfs)
+ 	if ((n = mc_decode(cs, &band, &width, &ctl, cov)) < 0)
+ 		return -1;
+ 	if (dfs) {
++		int cb = nds->cap >= 0 ? mc_bidx(nds, &nds->v[nds->cap], band) : band;
++
+ 		*dfs = -1;
+-		if (nds->cap >= 0 && nds->v[nds->cap].b[band].present) {
++		if (nds->cap >= 0 && nds->v[nds->cap].b[cb].present) {
+ 			*dfs = 0;
+ 			for (i = 0; i < n; i++)
+-				if (nds->v[nds->cap].b[band].flag[cov[i]] == MC_DFS_CODE)
++				if (nds->v[nds->cap].b[cb].flag[cov[i]] == MC_DFS_CODE)
+ 					*dfs = 1;
+ 		}
+ 	}
+ 	for (i = 0; i < nds->n; i++)
+-		if (!mc_node_fits(&nds->v[i], band, width, ctl, cov, n))
++		if (!mc_node_fits(&nds->v[i], mc_bidx(nds, &nds->v[i], band), width, ctl, cov, n))
+ 			return 0;
+ 	return 1;
+ }
+@@ -608,7 +638,7 @@ static int mc_relift(const char *old, char *cur, char *lifted, size_t liftedlen)
+ #define MC_NOP_MAXDROP	128
+ #define MC_CLOCK_SANE	1704067200L	/* 2024-01-01: a clock before this has not been set */
+ 
+-static const char *mc_band_name(int b) { return b == MC_B24 ? "2.4 GHz" : b == MC_B5 ? "5 GHz" : "6 GHz"; }
++static const char *mc_band_name(int b) { return b == MC_B24 ? "2.4 GHz" : b == MC_B5L ? "5 GHz-1" : b == MC_B5 ? "5 GHz" : "6 GHz"; }
+ 
+ /* one record line; 1 read, 0 end, -1 malformed (every reader skips it, the next rewrite drops it) */
+ static int mc_nop_next(const char **pp, char *mac, int *band, int *ch, long *exp)
+@@ -979,6 +1009,20 @@ static int mc_load(struct mc_nodes *nds, int held[MC_NB])
+ 
+ static const int mc_widths[5] = { 20, 40, 80, 160, 320 };
+ 
++/* how many 5 GHz radios this router has */
++static int mc_radios5(void)
++{
++	char key[24];
++	int u, n = 0;
++
++	for (u = 0; u < 4; u++) {
++		snprintf(key, sizeof(key), "wl%d_nband", u);
++		if (nvram_match(key, "1"))
++			n++;
++	}
++	return n;
++}
++
+ /* every chanspec the radio offers, all widths of its band */
+ static int mc_offer(const char *ifn, int band, unsigned short *out, int max)
+ {
+@@ -1192,6 +1236,11 @@ int reaper_meshchan_excl(int u, const char *ifn, int band, int floor,
+ 	loaded = mc_load(&nds, held) == 0 && nds.res > 0;
+ 	if (loaded) {
+ 		st.nodes = nds.res;
++		/* the lower of two 5 GHz radios is compared with the nodes' lower radio (REAPER-MC-5G1) */
++		nds.low5 = bidx == MC_B5 && mc_radios5() > 1 && mc_low5(offer, n);
++		for (i = 0; nds.low5 && i < nds.n; i++)
++			if (nds.v[i].is_re && nds.v[i].dual5g)
++				bidx = MC_B5L;
+ 		st.held = held[bidx];
+ 		strlcpy(st.how, nds.snap ? "snapshot" : "reported", sizeof(st.how));
+ 		list[0] = 0;
+diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index d03c9376d64..0323dfec137 100644
+--- a/release/src/router/rc/services.c
++++ b/release/src/router/rc/services.c
+@@ -4597,6 +4597,23 @@ start_hspotap(void)
+ #endif
+ 
+ 
++#ifdef RTCONFIG_AMAS_ADTBW
++/* 2026-12-22 REAPER-ADTBW: the only way the open code starts the AiMesh width helper. It changes the upper 5 GHz radio
++ * between 80 and 160 MHz by the nodes' signal, and by itself after a radar detection. reaper_adtbw=0 (MLO page)
++ * leaves it stopped. BQ16 Pro: never started - no radio is assigned to it there and the one it falls back to is a
++ * 6 GHz radio, where it has nothing to do. */
++void reaper_adtbw_start(void)
++{
++#ifndef BQ16_PRO
++	if (!nvram_match("reaper_adtbw", "0")) {
++		start_amas_adtbw();
++		return;
++	}
++#endif
++	stop_amas_adtbw();
++}
++#endif
++
+ #ifdef RTCONFIG_WLCEVENTD
+ int start_wlceventd(void)
+ {
+@@ -15277,7 +15294,7 @@ start_services(void)
+ 	start_nfcm();
+ #endif
+ #ifdef RTCONFIG_AMAS_ADTBW
+-	start_amas_adtbw();
++	reaper_adtbw_start();
+ #endif
+ #if defined(RTCONFIG_AMAS) && defined(RTCONFIG_VIF_ONBOARDING)
+ 	set_onboarding_vif_status();
+@@ -19924,7 +19941,7 @@ _dprintf("multipath(%s): unit_now: (%d, %d, %s), unit_next: (%d, %d, %s).\n", mo
+ 			start_wlcconnect();
+ #endif
+ #ifdef RTCONFIG_AMAS_ADTBW
+-			start_amas_adtbw();
++			reaper_adtbw_start();
+ #endif
+ 			/* reaper v3.2.8: a wireless restart clears the driver's puncture pattern
+ 			 * (measured) - put it back once the radios are up again. The dynamic
+diff --git a/release/src/router/shared/defaults.c b/release/src/router/shared/defaults.c
+index b84f2432f41..a4e3e7eab5c 100644
+--- a/release/src/router/shared/defaults.c
++++ b/release/src/router/shared/defaults.c
+@@ -3182,6 +3182,11 @@ struct nvram_tuple router_defaults[] = {
+ 	/* reaper v3.4.6: keep the channel picker on channels every registered AiMesh node can use (rc/reaper_meshchan.c);
+ 	 * ON by default - it changes nothing until a node is registered; the Wireless page has the switch */
+ 	{ "amas_chanfit", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++#if defined(RTCONFIG_AMAS_ADTBW) && !defined(BQ16_PRO)
++	/* 2026-12-22: 1 = the AiMesh helper that changes the upper 5 GHz radio between 80 and 160 MHz by the nodes'
++	 * signal runs (as shipped); 0 = it is not started, the radio keeps its own setting. The MLO page has the switch. */
++	{ "reaper_adtbw", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++#endif
+ 	/* review 2026-11-11 (C-5): ASUS's background-DFS rule (rc/sysdeps/init-broadcom.c). OFF by default = the radios
+ 	 * keep background DFS as every Reaper release shipped it; the Tweaks page has the switch */
+ 	{ "reaper_bgdfs_stock", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
 diff --git a/release/src/router/www/Logout.asp b/release/src/router/www/Logout.asp
 index 3187bbf7217..614281a1870 100644
 --- a/release/src/router/www/Logout.asp
@@ -196,6 +415,142 @@ index 70a6abf73ff..eb7bc1bff59 100644
        <div class="pills" data-rfit-strip>
          <div class="pill tipa" id="p_wan_pill" tabindex="0" role="button" aria-describedby="ntip"><span class="dot" id="p_wan_dot"></span><span class="k" data-en="WAN"><#menu5_3#></span><span class="v" id="p_wan" data-en="Disconnected">&mdash;</span></div>
          <div class="pill"><span class="k" data-en="Mode"><#DSL_Mode#></span><span class="v" id="i_opmode" data-en="Wireless Router">&mdash;</span></div>
+diff --git a/release/src/router/www/Reaper_AiMesh.asp b/release/src/router/www/Reaper_AiMesh.asp
+index 9aa3eed4f69..7ba690957de 100644
+--- a/release/src/router/www/Reaper_AiMesh.asp
++++ b/release/src/router/www/Reaper_AiMesh.asp
+@@ -579,7 +579,7 @@ function quality(n){
+     v = parseInt(mloRssi(n), 10);
+     r.quality = 2; r.text = QT.ok;                                                 /* an MLO uplink never grades below OK (stock) */
+     for (k in (n.mlo_status || {})) if (has(n.mlo_status, k) && k.substring(0, 4) === 'rssi')
+-      r.rssi.push({title: k.replace('rssi', '').replace('l', '-1').replace('h', '-2').toUpperCase().replace(/^2G/, '2.4G').replace('G', ' GHz'), rssi: n.mlo_status[k] === '' ? '--' : n.mlo_status[k]});
++      r.rssi.push({title: k.replace('rssi', '').replace('l', '-1').replace('h', '-2').toUpperCase().replace(/^2G/, '2.4G').replace('G', ' GHz'), rssi: n.mlo_status[k] === '' ? `<#Disconnected#>` : n.mlo_status[k]});
+     if (!isNaN(v) && v > -70){ r.quality = 3; r.text = QT.great; }
+     r.rssi.sort(function(a, b){ return a.title > b.title ? 1 : a.title < b.title ? -1 : 0; });
+     return r;
+diff --git a/release/src/router/www/Reaper_MLO.asp b/release/src/router/www/Reaper_MLO.asp
+index 953f8609af8..d27bb166c5e 100644
+--- a/release/src/router/www/Reaper_MLO.asp
++++ b/release/src/router/www/Reaper_MLO.asp
+@@ -27,8 +27,12 @@
+      The list shows the networks stock lists: sdn_rl rows of type MLO with apg mlo 1 (backhaul, first) or 2 (fronthaul).
+      Add a Network hands off to the Network page's own MLO wizard (sdn.js Get_Wizard_MLO, the same wizard stock opens
+      here): a one-shot sessionStorage flag that SDN.asp reads once. A fronthaul network is edited on that page too.
+-     Dead on this build and left out: the backhaul-band selector (RTCONFIG_MLO_BH_BAND off), the get-start popup and the
+-     QIS mlo path (stock hard-wires both checks true). The backhaul password shows masked, with a Show button (stock
++     Backhaul bands  (REAPER-MLO-BANDS, 2026-12-22) which radios form the MLO backhaul: mlo_bh_band, only on a model
++                     whose firmware has the key (BQ16, BQ16 Pro). Same values and steps as stock: MLO on = every enabled
++                     MLO fronthaul network goes off as with the switch, then rc_service "reboot;"; MLO off = just saved.
++       Width helper  reaper_adtbw (REAPER-ADTBW), only where the key exists: 0 = the AiMesh helper that changes 5 GHz-2
++                     between 80 and 160 MHz is not started; rc_service "restart_wireless;".
++     Left out: the get-start popup and the QIS mlo path (stock hard-wires both checks true). The backhaul password shows masked, with a Show button (stock
+      printed it in clear). Per-network client counts are not shown (stock: the whole client list per page load). -->
+ <link rel="stylesheet" href="/reaper/rp.css">
+ <style>
+@@ -64,6 +68,8 @@ td.acts{text-align:right;white-space:nowrap}
+   <div class="togglerow"><label class="tswitch"><input type="checkbox" id="t_mlo"><span class="track"></span></label><div>MLO</div></div>
+   <div class="hint" style="margin-top:6px"><#WiFi_mlo_switch_Hint#></div>
+   <div class="frow"><div class="fl"><#QKSet_wireless_webtitle#></div><div class="fc"><button type="button" class="btn small ghost" id="b_wifi"><#btn_go#></button></div></div>
++  <div class="frow" id="r_bands" style="display:none"><div class="fl"><#WiFi_mlo_backhaul_bands#></div><div class="fc"><select id="s_bands"></select></div></div>
++  <div class="frow" id="r_adt" style="display:none"><div class="fl"><#WLANConfig11b_ChannelBW_itemname#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_adt"><span class="track"></span></label><span class="tleft">5 GHz-2: 80 &harr; 160 MHz (AiMesh)</span></div></div>
+ </div>
+ 
+ <div class="panel" id="p_list">
+@@ -94,6 +100,7 @@ td.acts{text-align:right;white-space:nowrap}
+ var q = rp.q, hx = rp.esc, U = rp.dec;
+ var UI = {}; try { UI = [<% get_ui_support(); %>][0] || {}; } catch (e) {}
+ var MLD = <% nvram_get_js("mld_enable"); %> === '1';
++var BH_BAND = <% nvram_get_js("mlo_bh_band"); %>, ADTBW = <% nvram_get_js("reaper_adtbw"); %>;   /* '' = not on this model */
+ var SDN_RL = U('<% nvram_char_to_ascii("","sdn_rl"); %>');
+ var WLNB = String(<% nvram_get_js("wlnband_list"); %>).toUpperCase().split('<').filter(Boolean);
+ var WL = [
+@@ -147,6 +154,7 @@ function allBands(dut){
+ /* sdn_rl rows: idx>sdn_name>sdn_enable>vlan_idx>subnet_idx>apg_idx>... (sdn.js sdn_rl_attr order) */
+ var ROWS = rp.list.parse(SDN_RL).map(function(r){ return {r: r, idx: r.f[0], name: r.f[1], on: r.f[2] === '1', apg: r.f[5]}; })
+   .filter(function(x){ return x.idx !== '0' && x.idx !== '' && +x.apg > 0; });
++var READY = false;    /* the networks below have been read */
+ var AP = {};          /* prefix+idx -> {enable, ssid, hide_ssid, mlo, dut_list, timesched, expiretime, disabled, security} */
+ function pfx(x){ return MAINS[x.name] ? 'apm' : 'apg'; }
+ /* review 2026-11-03 (B-3): 'security' (it carries the Wi-Fi password) is read on the Show click only */
+@@ -249,10 +257,10 @@ function switchOn(){
+   SLOTS.forEach(function(s){ o[s.key + '_11be'] = '1'; o[s.key + '_crypto'] = 'aes+gcmp256'; o[s.key + '_radio'] = '1'; o[s.key + '_timesched'] = '0'; });
+   nvSet(o); rebooting(); return true;
+ }
+-function switchOff(){
+-  var fh = ROWS.filter(function(x){ var a = AP[pfx(x) + x.apg]; return x.on && a && a.mlo === '2'; });
+-  if (!confirm((fh.length ? `<#WiFi_mlo_disable_Hint#>` + '\n' : '') + `<#AiMesh_System_Reboot_Hint#>` + '\n' + `<#RDSH_126#>`)) return false;
+-  var o = {action_mode: 'apply', rc_service: 'reboot;', mld_enable: '0'}, rl = false;
++function fhRows(){ return ROWS.filter(function(x){ var a = AP[pfx(x) + x.apg]; return x.on && a && a.mlo === '2'; }); }
++/* put "these MLO fronthaul networks go off" into a request (the switch and the band choice both need it) */
++function fhOff(o, fh){
++  var rl = false;
+   fh.forEach(function(x){
+     var a = AP[pfx(x) + x.apg];
+     if (MAINS[x.name]){
+@@ -269,23 +277,61 @@ function switchOff(){
+   });
+   if (rl) o.sdn_rl = rp.list.ser(rp.list.parse(SDN_RL).map(function(r){
+     var m = ROWS.filter(function(x){ return x.idx === r.f[0]; })[0]; return m ? m.r : r; }));
++}
++function switchOff(){
++  var fh = fhRows();
++  if (!confirm((fh.length ? `<#WiFi_mlo_disable_Hint#>` + '\n' : '') + `<#AiMesh_System_Reboot_Hint#>` + '\n' + `<#RDSH_126#>`)) return false;
++  var o = {action_mode: 'apply', rc_service: 'reboot;', mld_enable: '0'};
++  fhOff(o, fh);
+   nvSet(o); rebooting(); return true;
+ }
+ 
++/* --- the backhaul bands (REAPER-MLO-BANDS): the two groups the firmware knows for this set of radios, default first --- */
++function bandSets(){
++  var d = ' (' + `<#CTL_Default#>` + ')';
++  if (has('2g1') && has('5g2') && has('6g1') && !has('6g2')) return [['28', ['5g1', '5g2', '6g1'], d], ['25', ['2g1', '5g2', '6g1'], '']];
++  if (has('2g1') && has('5g1') && has('6g2') && !has('5g2')) return [['98', ['5g1', '6g1', '6g2'], d], ['35', ['2g1', '5g1', '6g1'], '']];
++  return [];
++}
++function paintBands(){
++  var sets = bandSets(), s = q('s_bands');
++  if (BH_BAND === '' || !sets.length) return;
++  s.innerHTML = sets.map(function(o){ return '<option value="' + o[0] + '">' + hx(o[1].map(slotName).join(' + ') + o[2]) + '</option>'; }).join('');
++  s.value = BH_BAND; if (s.selectedIndex < 0) s.value = sets[0][0];
++  s.dataset.was = s.value;
++  q('r_bands').style.display = '';
++}
++function bandsChange(){
++  var s = q('s_bands'), o = {action_mode: 'apply', mlo_bh_band: s.value}, fh = fhRows();
++  if (!MLD){ nvSet(o); s.dataset.was = s.value; return; }
++  if (!READY){ s.value = s.dataset.was; msg('topmsg', `<#ALERT_OF_ERROR_System4#>`); return; }   /* the networks are not read yet */
++  if (!confirm((fh.length ? `<#WiFi_mlo_config_change_Hint1#>` + '\n' + `<#WiFi_mlo_config_change_Hint2#>` + '\n' : '') + `<#AiMesh_System_Reboot_Hint#>` + '\n' + `<#RDSH_126#>`)){ s.value = s.dataset.was; return; }
++  o.rc_service = 'reboot;'; fhOff(o, fh);
++  nvSet(o); rebooting();
++}
++
+ function load(){
+   var keys = [];
+   ROWS.forEach(function(x){ FIELDS.forEach(function(f){ keys.push(pfx(x) + x.apg + '_' + f); }); });
+-  if (!keys.length){ paintList(); return; }
++  if (!keys.length){ READY = true; paintList(); return; }
+   appGet(keys, function(d){
+     if (!d){ msg('topmsg', `<#ALERT_OF_ERROR_System4#>`); q('mbody').innerHTML = ''; return; }
+     ROWS.forEach(function(x){
+       var a = {}; FIELDS.forEach(function(f){ a[f] = U(d[pfx(x) + x.apg + '_' + f] || ''); }); AP[pfx(x) + x.apg] = a;
+     });
+-    paintList();
++    READY = true; paintList();
+   });
+ }
+ 
+ q('t_mlo').checked = MLD;
++paintBands();
++q('s_bands').addEventListener('change', function(){ msg('topmsg', ''); bandsChange(); });
++if (ADTBW !== ''){ q('r_adt').style.display = ''; q('t_adt').checked = ADTBW !== '0'; }
++q('t_adt').addEventListener('change', function(){
++  rp.applying(`<#Reaper_c_applying#>`, `<#RNT_62#>`);
++  nvSet({action_mode: 'apply', rc_service: 'restart_wireless;', reaper_adtbw: this.checked ? '1' : '0'});
++  setTimeout(function(){ location.reload(); }, 20000);
++});
+ q('listsub').textContent = rp.sub(`<#RNW_8#>`, SDN_PAGE);
+ q('t_mlo').addEventListener('change', function(){
+   msg('topmsg', '');
 diff --git a/release/src/router/www/Reaper_Network.asp b/release/src/router/www/Reaper_Network.asp
 index 17ed6f517ec..ba2601144ea 100644
 --- a/release/src/router/www/Reaper_Network.asp
@@ -238,6 +593,29 @@ index 17ed6f517ec..ba2601144ea 100644
      e.rt = rt; e.mode = rt ? 'rt' : mode;                              /* the rules treat WISP as router mode, as stock */
      e.wifi7 = !!ui.wifi7; e.mlo = !!ui.mlo; e.mwl = !!ui.sdn_mwl; e.wpa3e = !!ui['wpa3-e']; e.ipv6 = !!ui.ipv6; e.utf8_ssid = !!ui.utf8_ssid;
      e.kr = g(nv, 'territory_code').indexOf('KR') === 0;
+diff --git a/release/src/router/www/Reaper_WPS.asp b/release/src/router/www/Reaper_WPS.asp
+index 10af07cfe5e..c99eddd4e82 100644
+--- a/release/src/router/www/Reaper_WPS.asp
++++ b/release/src/router/www/Reaper_WPS.asp
+@@ -89,7 +89,8 @@ var NV = {
+   wps_enable: <% nvram_get_js("wps_enable"); %>, wps_band_x: <% nvram_get_js("wps_band_x"); %>, wps_sta_pin: <% nvram_get_js("wps_sta_pin"); %>,
+   wl0_closed: <% nvram_get_js("wl0_closed"); %>, wl0_radio: <% nvram_get_js("wl0_radio"); %>, wl0_auth_mode_x: <% nvram_get_js("wl0_auth_mode_x"); %>, wl0_wep_x: <% nvram_get_js("wl0_wep_x"); %>,
+   wl1_closed: <% nvram_get_js("wl1_closed"); %>, wl1_radio: <% nvram_get_js("wl1_radio"); %>, wl1_auth_mode_x: <% nvram_get_js("wl1_auth_mode_x"); %>, wl1_wep_x: <% nvram_get_js("wl1_wep_x"); %>,
+-  wl2_closed: <% nvram_get_js("wl2_closed"); %>, wl2_radio: <% nvram_get_js("wl2_radio"); %>, wl2_auth_mode_x: <% nvram_get_js("wl2_auth_mode_x"); %>, wl2_wep_x: <% nvram_get_js("wl2_wep_x"); %>
++  wl2_closed: <% nvram_get_js("wl2_closed"); %>, wl2_radio: <% nvram_get_js("wl2_radio"); %>, wl2_auth_mode_x: <% nvram_get_js("wl2_auth_mode_x"); %>, wl2_wep_x: <% nvram_get_js("wl2_wep_x"); %>,
++  wl3_closed: <% nvram_get_js("wl3_closed"); %>, wl3_radio: <% nvram_get_js("wl3_radio"); %>, wl3_auth_mode_x: <% nvram_get_js("wl3_auth_mode_x"); %>, wl3_wep_x: <% nvram_get_js("wl3_wep_x"); %>
+ };
+ var ON = NV.wps_enable === '1';
+ var poll = null;
+@@ -97,7 +98,7 @@ var poll = null;
+ /* WPS radios: 2.4 and 5 GHz units (stock leaves 6 GHz out - rc never runs WPS there) */
+ var BANDS = (function(){
+   var out = [], n5 = 0, c5 = NB.filter(function(b){ return b === '1'; }).length;
+-  for (var u = 0; u < (IFN.length || 4) && u < 3; u++){
++  for (var u = 0; u < (IFN.length || 4) && u < 4; u++){
+     if (NB[u] === '2') out.push({u: u, title: '2.4 GHz'});
+     else if (NB[u] === '1'){ n5++; out.push({u: u, title: c5 > 1 ? '5 GHz-' + n5 : '5 GHz'}); }
+   }
 diff --git a/release/src/router/www/Reaper_WiFiSetup.asp b/release/src/router/www/Reaper_WiFiSetup.asp
 index c027f20169b..d30a1afeb99 100644
 --- a/release/src/router/www/Reaper_WiFiSetup.asp

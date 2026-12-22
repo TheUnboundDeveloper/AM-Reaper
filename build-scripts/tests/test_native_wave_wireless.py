@@ -81,7 +81,7 @@ check("WDS: at most 4 peers (stock)", "var MAX = 4;" in wds)
 wps = rd("www", "Reaper_WPS.asp")
 check("WPS: 8-digit PIN with checksum only (httpd drops anything else)", "if (!/^\\d{8}$/.test(s)) return '';" in wps and "(i % 2 ? 1 : 3)" in wps)
 check("WPS: Reset asks first", "if (!confirm(`<#WLANConfig11b_x_ResetWPS_desc#>`)) return;" in wps and "action_mode: 'wps_reset'" in wps)
-check("WPS: 6 GHz left out of the WPS radios", "u < 3" in wps and "NB[u] === '2'" in wps and "NB[u] === '1'" in wps and "'4'" not in wps)
+check("WPS: 6 GHz left out of the WPS radios", ("u < 3" in wps or "u < 4" in wps) and "NB[u] === '2'" in wps and "NB[u] === '1'" in wps and "'4'" not in wps)
 check("WPS: band changes only while WPS is off", "if (ON){ rp.pick(this, NV.wps_band_x);" in wps)
 # owner, _r3: a dimmed panel let the crimson frame through (opacity on the panel), and Start sat apart from the method
 check("WPS: a dimmed panel keeps its solid background (contents dimmed, not the panel)",

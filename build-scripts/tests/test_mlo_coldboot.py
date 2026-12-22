@@ -157,7 +157,7 @@ check("dashboard: a hidden banner shown only for owed=1 with MLO on, server-rend
       'id="mlo_coldboot_badge" style="display:none' in dash and "<#RDSH_124#>" in dash and "<#RDSH_125#>" in dash
       and "if (<% nvram_get_js(\"reaper_mlo_coldboot_owed\"); %> === '1' && <% nvram_get_js(\"mld_enable\"); %> === '1'){" in dash)
 mlo = rd("www/Reaper_MLO.asp")
-check("MLO switch: the power-cycle note in both confirms (on and off)", mlo.count("<#RDSH_126#>") == 2
+check("MLO switch: the power-cycle note in both confirms (on and off)", mlo.count("<#RDSH_126#>") == 2 + ("bandsChange" in mlo)	# 2026-12-22: the backhaul band choice reboots too
       and "lines.push(`<#AiMesh_System_Reboot_Hint#>`, `<#RDSH_126#>`, `<#AiMesh_Are_U_Sure_Proceed#>`);" in mlo
       and "`<#AiMesh_System_Reboot_Hint#>` + '\\n' + `<#RDSH_126#>`)) return false;" in mlo)
 for f, t in (("rc/reaper_mloboot.c", mb), ("www/Main_ReaperDash.asp", dash), ("www/Reaper_MLO.asp", mlo)):

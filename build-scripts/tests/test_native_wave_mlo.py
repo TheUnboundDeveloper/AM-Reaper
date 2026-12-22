@@ -108,6 +108,8 @@ def fn_text(head):
     a = t.find(head); b = t.find("\n}\n", a)
     return t[a:b + 3] if a >= 0 and b > a else ""
 parts = [fn_text("function mainDutNoMlo(bits){"), fn_text("function allBands(dut){"), fn_text("function switchOff(){")]
+if "function fhOff(o, fh){" in t:	# 2026-12-22: shared by the switch and the backhaul band choice
+    parts += [next(l for l in t.split("\n") if l.startswith("function fhRows(){")), fn_text("function fhOff(o, fh){")]
 check("the switch-off pieces are found in the page (band masks, mainDutNoMlo, allBands, switchOff)", m_bb is not None and all(parts), [bool(p) for p in parts])
 if node and m_bb and all(parts):
     hj = r"""

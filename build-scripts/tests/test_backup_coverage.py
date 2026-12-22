@@ -58,6 +58,7 @@ STORE = {"rwarden_ban", "rwarden_allow", "rwarden_dnsallow", "rwarden_dnsexempt"
          "rnotify_dest"}	# 2026-12-09 (REAPER-ALERTS): where alerts go (/jffs/reaper/notify/dest)
 FULL_ONLY = {   # in the full .rbk (all nvram + /jffs) only, on purpose
     "amas_bh_park": "AiMesh: this mesh's backhaul", "amas_chanfit": "AiMesh: this mesh's node channels",
+    "reaper_adtbw": "AiMesh: this mesh's backhaul (BQ16 only, 2026-12-22)",
     "firmware_check_hour": "spread per router (one shared minute would hit the manifest host at once)",
     "qos_cake_rtt": "QoS: extends the stock QoS settings (router settings only)", "qos_class_names": "QoS: as above",
     "qos_dscp_trust": "QoS: as above", "qos_ipolicer": "QoS: as above", "qos_minrates": "QoS: as above",

@@ -88,7 +88,17 @@ IDENTITY_TEXT_MODELS = {
     "release/src/router/rc/reaper_legacy_blobs_shim.c": ("BQ16", "BQ16_PRO"),   # the open check_SDN_MLO
     "release/src/router/rc/Makefile": ("BQ16", "BQ16_PRO"),                     # that one symbol made weak
     "release/src/router/www/Reaper_Network.asp": ("BQ16", "BQ16_PRO"),          # the band choices of an MLO network
-    "release/src-rt/version.conf": ("BQ16", "BQ16_PRO"),                        # the v4.2.0a label
+    "release/src-rt/version.conf": ("BQ16", "BQ16_PRO"),                        # the v4.2.0b label (was v4.2.0a)
+    # v4.2.0b (2026-12-22), the same two models: they behave as the GT-BE98 models do where the hardware allows it.
+    # Eight more shared files, under the same rule: pinned by content, back into the shared tree at the next cut.
+    "release/src/router/rc/reaper_meshchan.c": ("BQ16", "BQ16_PRO"),            # mesh channel fit on 5 GHz-1
+    "release/src/router/rc/services.c": ("BQ16", "BQ16_PRO"),                   # the 80 / 160 MHz helper has a switch
+    "release/src/router/rc/lan.c": ("BQ16", "BQ16_PRO"),                        # its other start
+    "release/src/router/rc/rc.h": ("BQ16", "BQ16_PRO"),                         # its prototype
+    "release/src/router/shared/defaults.c": ("BQ16", "BQ16_PRO"),               # its setting
+    "release/src/router/www/Reaper_MLO.asp": ("BQ16", "BQ16_PRO"),              # backhaul bands, that switch
+    "release/src/router/www/Reaper_WPS.asp": ("BQ16", "BQ16_PRO"),              # WPS on 2.4 GHz
+    "release/src/router/www/Reaper_AiMesh.asp": ("BQ16", "BQ16_PRO"),           # a link that is down is named
 }
 
 # Non-source blobs and build byproducts committed on the sibling branches. Not

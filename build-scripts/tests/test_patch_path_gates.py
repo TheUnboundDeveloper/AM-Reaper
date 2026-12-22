@@ -282,15 +282,15 @@ print(json.dumps({'out': out, 'git_calls': n_calls, 'nogit_problems': nogit}))
             return ("diff --git a/%s b/%s\nsimilarity index 100%%\nrename from %s\nrename to %s\n" % (a, b, a, b)) + extra
         model = sorted(ov.MODEL_BANNER)[0]
         op = os.path.join(td, "%s.patch" % model)
-        SVC2 = "release/src/router/rc/services.c"
-        open(op, "w", encoding="utf-8", newline="\n").write(ren(SVC2, "release/src/router/rc/services_old.c"))
+        SVC2 = "release/src/router/rc/firewall.c"      # a shared file no model's overlay may carry (services.c rides the BQ16s' since v4.2.0b)
+        open(op, "w", encoding="utf-8", newline="\n").write(ren(SVC2, "release/src/router/rc/firewall_old.c"))
         fl = ov.parse(op); probs = ov.check(model, op, pins=None)
         check("overlay gate, a renamed shared file: both names are read, the old one as taken away",
-              set(fl) == {SVC2, "release/src/router/rc/services_old.c"} and fl[SVC2]["changed"] and not fl["release/src/router/rc/services_old.c"]["changed"], fl)
+              set(fl) == {SVC2, "release/src/router/rc/firewall_old.c"} and fl[SVC2]["changed"] and not fl["release/src/router/rc/firewall_old.c"]["changed"], fl)
         check("overlay gate, a renamed shared file: judged (both names refused as shared code), not 'the files differ'",
               not any("the files this gate read" in p for p in probs)
               and any(p.startswith(SVC2 + ": unexpected file") for p in probs)
-              and any(p.startswith("release/src/router/rc/services_old.c: unexpected file") for p in probs), probs)
+              and any(p.startswith("release/src/router/rc/firewall_old.c: unexpected file") for p in probs), probs)
         idt = sorted(ov.IDENTITY_TEXT)[0]
         open(op, "w", encoding="utf-8", newline="\n").write(ren(idt, "release/src/router/rc/moved_away.c"))
         probs = ov.check(model, op, pins=None)

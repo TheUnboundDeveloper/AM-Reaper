@@ -1,5 +1,5 @@
 diff --git a/release/src-rt/version.conf b/release/src-rt/version.conf
-index ff27dbe17d8..663e02e11d6 100644
+index ff27dbe17d8..acb6f349b48 100644
 --- a/release/src-rt/version.conf
 +++ b/release/src-rt/version.conf
 @@ -4,6 +4,6 @@ KERNEL_VER_AM=$(subst .,,$(KERNEL_VER))
@@ -7,7 +7,7 @@ index ff27dbe17d8..663e02e11d6 100644
  
  SERIALNO=102.10
 -EXTENDNO=Reaper_v4.2.0
-+EXTENDNO=Reaper_v4.2.0b
++EXTENDNO=Reaper_v4.2.0c
  
  RCNO=0
 diff --git a/release/src/router/rc/Makefile b/release/src/router/rc/Makefile
@@ -320,6 +320,90 @@ index d03c9376d64..0323dfec137 100644
  #endif
  			/* reaper v3.2.8: a wireless restart clears the driver's puncture pattern
  			 * (measured) - put it back once the radios are up again. The dynamic
+diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
+index 19a2f20bddf..344816161d2 100644
+--- a/release/src/router/rc/watchdog.c
++++ b/release/src/router/rc/watchdog.c
+@@ -11638,6 +11638,69 @@ void check_mtd_data()
+  *	1. time-dependent service
+  */
+ 
++#if defined(RTCONFIG_AMAS) && defined(RTCONFIG_REAPER_LEGACY_BLOBS) && defined(BQ16)
++/* REAPER-BHFIX (2026-12-27, v4.2.0c; BQ16 only until testers report).
++ *
++ * On an AiMesh node, wlc<band>_status tells the rest of the firmware whether that band carries the uplink:
++ * add_interface_for_acsd() (shared/sysdeps/broadcom/broadcom.c) keeps the channel picker off a radio whose key
++ * says "connected" (CH_SYNC_CONNECTED, 2) and hands the radio over for the other values. The AiMesh backhaul
++ * program of the firmware level this model came from (ASUS 102_39256) put the key back to "connected" on every
++ * pass while the uplink was up; the 102_39442 program this build carries writes it on connection events only. A
++ * key left at another value lets the picker choose a channel for a radio that has to follow its parent.
++ *
++ * The same repair, from the node's own state, every 30 s: the band whose station interface is the uplink in use
++ * (amas_ifname) and whose state is "connected" (amas_wlc<band>_state 2) gets wlc<band>_status 2, and
++ * wl<unit>_chsync is cleared when it is set - what the older program did. It needs two passes in a row, and it
++ * does nothing on the main router, during a Wi-Fi restart (wlready 0), for an Ethernet uplink, or for any other
++ * band. nvram reaper_bhfix=0 switches it off. One log line each time it corrects the key. */
++static void reaper_bhfix_check(void)
++{
++	static int held[4];
++	char key[40], uplink[32], own[32], was[16];
++	int i, unit;
++
++	if (nvram_get_int("re_mode") != 1 || nvram_match("reaper_bhfix", "0") || !nvram_get_int("wlready")) {
++		memset(held, 0, sizeof(held));
++		return;
++	}
++	strlcpy(uplink, nvram_safe_get("amas_ifname"), sizeof(uplink));
++	for (i = 0; i < 4; i++) {
++		snprintf(key, sizeof(key), "amas_wlc%d_unit", i);
++		unit = nvram_get(key) ? nvram_get_int(key) : get_unit_by_wlc_bandindex(i);
++		/* this band's station interface: as the backhaul program names it, else the radio's own name */
++		snprintf(key, sizeof(key), "amas_wlc%d_ifname", i);
++		strlcpy(own, nvram_safe_get(key), sizeof(own));
++		if (!own[0] && unit >= 0 && unit < 4) {
++			snprintf(key, sizeof(key), "wl%d_ifname", unit);
++			strlcpy(own, nvram_safe_get(key), sizeof(own));
++		}
++		if (strncmp(uplink, "wl", 2) != 0 || !own[0] || strcmp(own, uplink) != 0) {
++			held[i] = 0;
++			continue;
++		}
++		snprintf(key, sizeof(key), "amas_wlc%d_state", i);
++		if (nvram_get_int(key) != 2) {
++			held[i] = 0;
++			continue;
++		}
++		if (held[i] < 2 && ++held[i] < 2)
++			continue;
++		snprintf(key, sizeof(key), "wlc%d_status", i);
++		if (nvram_get_int(key) == 2)
++			continue;
++		strlcpy(was, nvram_get(key) ? nvram_safe_get(key) : "unset", sizeof(was));
++		nvram_set_int(key, 2);
++		if (unit >= 0 && unit < 4) {
++			snprintf(key, sizeof(key), "wl%d_chsync", unit);
++			if (nvram_get_int(key) != 0)
++				nvram_set_int(key, 0);
++		}
++		logmessage("reaper_bhfix", "AiMesh uplink %s (band %d) is connected but wlc%d_status was %s - set to 2 (connected), so the channel picker leaves this radio to its parent",
++			   uplink, i, i, was);
++	}
++}
++#endif
++
+ void watchdog(int sig)
+ {
+ 	int period;
+@@ -12038,6 +12101,9 @@ wdp:
+ 	reaper_softlockup_arm_check();	/* reaper v3.3.3 */
+ 	reaper_usbmon_check();		/* reaper v3.3.3: lost mount events, aborted flashes, a disk-less bus (rc/reaper_usbmon.c) */
+ 	reaper_store_check();		/* reaper 2026-10-18: pinned long-term store - adopt on upgrade, last seen */
++#if defined(RTCONFIG_AMAS) && defined(RTCONFIG_REAPER_LEGACY_BLOBS) && defined(BQ16)
++	reaper_bhfix_check();		/* REAPER-BHFIX 2026-12-27: an AiMesh node keeps its uplink band marked connected */
++#endif
+ #ifdef RTCONFIG_NEW_USER_LOW_RSSI
+ 	roamast_check();
+ #endif
 diff --git a/release/src/router/shared/defaults.c b/release/src/router/shared/defaults.c
 index b84f2432f41..a4e3e7eab5c 100644
 --- a/release/src/router/shared/defaults.c

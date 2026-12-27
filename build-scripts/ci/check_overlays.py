@@ -99,6 +99,9 @@ IDENTITY_TEXT_MODELS = {
     "release/src/router/www/Reaper_MLO.asp": ("BQ16", "BQ16_PRO"),              # backhaul bands, that switch
     "release/src/router/www/Reaper_WPS.asp": ("BQ16", "BQ16_PRO"),              # WPS on 2.4 GHz
     "release/src/router/www/Reaper_AiMesh.asp": ("BQ16", "BQ16_PRO"),           # a link that is down is named
+    # v4.2.0c (2026-12-27), BQ16 only, a test release: one more shared file under the same rule. The BQ16 overlay's
+    # version.conf carries the v4.2.0c label; the BQ16 Pro stays at v4.2.0b.
+    "release/src/router/rc/watchdog.c": ("BQ16",),                              # an AiMesh node keeps its uplink band marked connected
 }
 
 # Non-source blobs and build byproducts committed on the sibling branches. Not

@@ -74,7 +74,7 @@ check("rmcpd binds the LAN's own IPv6 address (ipv6_rtr_addr), v6-only, never [:
       not has_all(m, ['nvram_safe_get(ipv6_nvname("ipv6_rtr_addr"))', "setsockopt(ls6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one));",
                       "inet_pton(AF_INET6, g_lan_ip6, &sa6.sin6_addr) != 1"]) and "in6addr_any" not in m and "sin6_addr = in6addr" not in m, "")
 check("the IPv6 listener is best effort: a bind failure logs and leaves the IPv4 listener armed",
-      not has_all(m, ['syslog(LOG_WARNING, "rmcpd: IPv6 listener [%s]:%d: %m - IPv4 only"', "ls6 = -1;\n\t\t\t\tg_lan_ip6[0] = 0;"]), "")
+      not has_all(m, ['syslog(LOG_WARNING, "IPv6 listener [%s]:%d: %m - IPv4 only"', "ls6 = -1;\n\t\t\t\tg_lan_ip6[0] = 0;"]), "")
 check("fence: an ip6tables twin; a pinned client belongs to one family and the other family's rule is not inserted",
       not has_all(m, ['static int fence_one(const char *tool, const char *op, const char *src)', 'fence_one("iptables", op, g_client_ip);',
                       'fence_one("ip6tables", op, pin6 ? g_client_ip : "")', "int pin6 = g_client_ip[0] && strchr(g_client_ip, ':') != NULL;"]), "")

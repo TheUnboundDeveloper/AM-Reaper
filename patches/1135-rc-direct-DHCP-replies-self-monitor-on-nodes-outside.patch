@@ -1,0 +1,1541 @@
+From 8d202651427c18dbae33fd4d477e1b25898b26f7 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:28 -0500
+Subject: [PATCH] rc: direct DHCP replies, self-monitor on nodes, outside
+ checks behind switches, shared parts
+
+- DHCP: an address offer goes to the device itself again.
+- Self-monitor: on AiMesh nodes it no longer restarts the channel-fit watcher; the IPv6 and PPPoE
+  checks contact outside hosts only with a switch on; notices list every change; far fewer
+  programs started each minute.
+- System Log on USB: no repeated log after a restart, no lines lost when the log rotates.
+- AP Isolation reads up to 256 registered AiMesh nodes; the SSH host key log says what was done.
+- Tor's saved data is copied as plain files only; firmware notes and updates have a download size
+  limit.
+- The shared parts of the BQ16, Gatekeeper, firewall-order, DDNS and Policy Routing changes of
+  this release.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src-rt/target.mak                     |   2 +-
+ release/src/router/rc/init.c                  |   5 +
+ release/src/router/rc/lan.c                   |  31 +-
+ release/src/router/rc/rc.h                    |  16 +
+ release/src/router/rc/rwatch.c                | 280 ++++++++++++++----
+ release/src/router/rc/sdn.c                   |  12 +-
+ release/src/router/rc/services.c              | 207 +++++++++++--
+ release/src/router/rc/ssh.c                   |  19 +-
+ release/src/router/rc/wan.c                   |  18 +-
+ release/src/router/rc/watchdog.c              |  68 ++++-
+ .../src/router/rom/apps_scripts/getrealip.sh  |   6 +-
+ .../router/rom/apps_scripts/gettunnelip.sh    |  16 +-
+ .../rom/webs_scripts/reaper_webs_note.sh      |   6 +-
+ .../rom/webs_scripts/reaper_webs_update.sh    |   5 +-
+ .../rom/webs_scripts/reaper_webs_upgrade.sh   |   4 +-
+ release/src/router/shared/defaults.c          |  22 +-
+ release/src/router/shared/misc.c              |   6 +-
+ 17 files changed, 608 insertions(+), 115 deletions(-)
+
+diff --git a/release/src-rt/target.mak b/release/src-rt/target.mak
+index aa9c8709cb0..a89577cdf65 100644
+--- a/release/src-rt/target.mak
++++ b/release/src-rt/target.mak
+@@ -435,7 +435,7 @@ export RT-BE92U += BUILD_NAME="RT-BE92U" EXT_PHY="BCM84880" NVSIZE="192" DHDAP=n
+ 		NFS=n SNMPD=y TOR=y UPNPIGD2=y NANO=y NTPD=y IPSET=y VPN_FUSION_MERLIN=y
+ 
+ # reaper: the models whose closed objects come from an older ASUS GPL drop than this tree
+-# (GT-BE19000: 102_39274; BQ16 and BQ16 Pro: 102_39256), and the GT-BE98, which had the same history
++# (GT-BE19000: 102_39274; BQ16 and BQ16 Pro: 102_39442 - all models: lean overlays/closed-object-drops.tsv), and the GT-BE98, which had the same history
+ # until its closed objects were re-imported at 102_40585. Their blocks are carried here
+ # verbatim from the 3006.102.8 line; REAPER_LEGACY_BLOBS=y turns on the compatibility layer
+ # (RTCONFIG_REAPER_LEGACY_BLOBS). Drop the token for a model once ASUS publishes a GPL for it at
+diff --git a/release/src/router/rc/init.c b/release/src/router/rc/init.c
+index 6cf1b8b0c6b..cc68b8a89f7 100644
+--- a/release/src/router/rc/init.c
++++ b/release/src/router/rc/init.c
+@@ -27229,6 +27229,11 @@ int init_main(int argc, char *argv[])
+ 			/* 2026-10-20: the /jffs world-write sweep ran before syslogd existed -
+ 			 * log its result now, and write the boot record (shared/reaper_jfile.c) */
+ 			reaper_jffs_perm_report();
++			/* REAPER-CURL-NOLOG (review 2026-12-20, M-1): stock curl kept every curl command line, and its
++			 * parents', in these two files (0644, on flash). This image's curl no longer writes them; what an
++			 * earlier version left behind goes. */
++			unlink("/jffs/curllst");
++			unlink("/jffs/curllst.1");
+ 			/* 2026-11-10 (security review): nosuid,nodev on the three writable filesystems, before any
+ 			 * service starts and now that syslogd can take the one line a failure writes. /jffs also
+ 			 * gets it at every mount (rc/ubifs.c); the call here covers a /jffs that start_ubifs() left
+diff --git a/release/src/router/rc/lan.c b/release/src/router/rc/lan.c
+index 3ab56fe2ac3..ffd02b716a6 100644
+--- a/release/src/router/rc/lan.c
++++ b/release/src/router/rc/lan.c
+@@ -1439,7 +1439,10 @@ static void set_ai_vlan_itf(void) {
+ #define REAPER_BRPORT_NETS	MTLAN_MAXINUM
+ #endif
+ #define REAPER_BRPORT_MAX	64
+-#define REAPER_BRPORT_NODES	64
++/* REAPER-BRPORT-NODECAP (review 2026-12-20 G-B2): the shared registry cap (rc.h, 256 since 2026-11-08) - it was 64
++ * here, about 13 nodes of a three- or four-band model, and the rest were dropped without a word */
++#define REAPER_BRPORT_NODES	REAPER_AIMESH_MAX
++#define REAPER_BRPORT_NODEDROP	REAPER_BRPORT_STATE_DIR "/brport_nodes.drop"
+ 
+ /* REAPER-BRPORT-PURE-BEGIN */
+ enum { RBP_KEEP = 0, RBP_OPEN, RBP_CLOSE, RBP_OFF, RBP_OPENG };	/* OPENG: Wi-Fi only on a bridge other than the main */
+@@ -1755,11 +1758,27 @@ static int reaper_brport_nets(const char *lan, struct reaper_brnet *nw, int max)
+ /* the AiMesh nodes' MACs (cfg_relist, rc/reaper_aimesh.c) as bytes */
+ static int reaper_brport_nodes(unsigned char (*nodes)[6], int max)
+ {
+-	char macs[REAPER_BRPORT_NODES][18];
++	char macs[REAPER_BRPORT_NODES][18], cur[12], was[12] = "";
+ 	unsigned int b[6];
+-	int n, i, c = 0, k;
+-
+-	n = reaper_aimesh_macs(macs, REAPER_BRPORT_NODES, NULL);
++	int n, i, c = 0, k, dropped = 0;
++	FILE *f;
++
++	n = reaper_aimesh_macs(macs, REAPER_BRPORT_NODES, &dropped);
++	/* REAPER-BRPORT-NODECAP (G-B2): an address past the cap is not known as a node, so its wired uplink is isolated
++	 * like a client port - said once per change of the count (rc runs anew each time: the count is kept in a file) */
++	snprintf(cur, sizeof(cur), "%d", dropped);
++	if ((f = fopen(REAPER_BRPORT_NODEDROP, "r")) != NULL) {
++		if (!fgets(was, sizeof(was), f))
++			was[0] = '\0';
++		fclose(f);
++		was[strcspn(was, "\n")] = '\0';
++	}
++	if (strcmp(cur, was[0] ? was : "0") && reaper_secure_dir(REAPER_BRPORT_STATE_DIR, 0700) == 0) {
++		(void)reaper_write_atomic(REAPER_BRPORT_NODEDROP, cur, strlen(cur), 0600);
++		if (dropped)
++			reaper_log(LOG_WARNING, "reaper", "AP Isolation: the AiMesh registry holds more than %d addresses - %d are not known as nodes, and a wired uplink among them is isolated like a client port",
++				   REAPER_BRPORT_NODES, dropped);
++	}
+ 	for (i = 0; i < n && c < max; i++) {
+ 		if (sscanf(macs[i], "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
+ 			continue;
+@@ -7478,7 +7497,7 @@ void restart_wireless(void)
+ #endif
+ #endif
+ #ifdef RTCONFIG_AMAS_ADTBW
+-	start_amas_adtbw();
++	reaper_adtbw_start();
+ #endif
+ #ifdef RTCONFIG_AMAS
+ 	if (nvram_get_int("re_mode") == 1) {
+diff --git a/release/src/router/rc/rc.h b/release/src/router/rc/rc.h
+index 92304fe5ebb..f4383223f86 100644
+--- a/release/src/router/rc/rc.h
++++ b/release/src/router/rc/rc.h
+@@ -2669,6 +2669,8 @@ extern int dsld_main(int argc, char **argv);
+ extern int write_etc_hosts();
+ void start_Tor_proxy(void);
+ void stop_Tor_proxy(void);
++int reaper_tordb_copy(const char *from, const char *to, int uid, int gid);	/* REAPER-TORDB (services.c) */
++int reaper_tordb_regular(const char *path);
+ extern void write_static_leases(FILE *fp);
+ #ifdef RTCONFIG_IPV6
+ extern void write_static_leases6(FILE *fp);	/* IPv6 A3: DHCPv6 reservations */
+@@ -3064,6 +3066,7 @@ extern void reaper_wl_readers_start(void);
+ extern void stop_gk(void);	/* reaper v1.6.8 Gatekeeper device access control (rc/gatekeeper.c) */
+ extern void start_gk(void);
+ extern void gk_refresh(void);	/* v2.6.5: re-apply after an SDN add/remove/edit */
++extern void gk_io_refresh(void);	/* REAPER-GKIO: re-apply when a router-service switch it follows changed */
+ extern int pidof_upnp(void);	/* reaper: pid of miniupnpd OR miniupnpd-igdv2 (exact-name pidof misses the latter) */
+ extern void start_wlcsm_bindfix(void);	/* reaper: arm/clear the WLCSM netlink bind() shim via /etc/ld.so.preload */
+ /* 2026-11-08: every firewall log rule takes its target from shared/reaper_fwlog.h - NFLOG to rflogd while it
+@@ -3117,6 +3120,8 @@ extern void reaper_usb_mounted_mark(const char *part);
+ extern int reaper_slp_should_arm(unsigned long up, unsigned long stamp, int have_stamp, unsigned long floor, unsigned long grace);	/* rc/watchdog.c, libc only */
+ /* v2.6.2 shared REAPER_HOOK front chains (rc/reaper_hook.c) */
+ extern void reaper_hook_gen(void);
++extern void reaper_hook_defer_begin(void);	/* REAPER-HOOK-ONCE (rc/reaper_hook.c) */
++extern void reaper_hook_defer_end(void);
+ extern void reaper_fwsim_kick(int delay);
+ extern void reaper_fw_apply(void);
+ extern void reaper_fw_confirm(void);
+@@ -3136,6 +3141,7 @@ extern void start_reaper_pbr(void);
+ /* v2.6.7: commit-confirm for policy routing (same shape as reaper_fw's) */
+ extern void reaper_pbr_apply(void);
+ extern void reaper_pbr_reassert(void);
++extern void reaper_ptb6_limit(void);	/* REAPER-PTB6-LIMIT (firewall.c): ICMPv6 Packet Too Big to the router, one a second */
+ extern void reaper_pbr_regen(void);	/* v3.1.3: a Killswitch changed - regenerate the committed rules */
+ extern void reaper_pbr_nodns(int unit, int up);	/* REAPER-PBR-NODNS: an OpenVPN client came up without a DNS server, or went down */
+ extern int reaper_fw_building;	/* REAPER-PBR-NORELOCK: start_firewall() is in its mangle step and holds the firewall lock */
+@@ -3145,6 +3151,8 @@ extern void reaper_pbr_fw_ensure(int held);	/* run the script unless a whole run
+ extern void reaper_pbr_reassert_rules(void);	/* after add_multi_routes(): its `ip rule flush` took the routing rules, nothing else */
+ extern void reaper_pbr_confirm(void);
+ extern void reaper_pbr_rollback(void);
++extern void reaper_pbr_dns_each(void (*cb)(const char *mac, const char *net, void *arg), void *arg);	/* REAPER-PBR-ENCDNS: devices a tunnel's DNS server answers */
++extern void reaper_pbr_resv_sync(void);	/* REAPER-PBR-V6DEV: the reservations changed - rebuild the marks */
+ extern void reaper_pbr_dns_refresh(void);	/* REAPER-PBR-DNS: rebuild the exclusive-DNS chains that exist, after the rule list changed */
+ /* The dnsmasq `ipset=` fragment reaper_fw generates for its FQDN objects, so
+  * the resolver drops matching answers straight into the object's ipsets.
+@@ -3159,6 +3167,7 @@ extern void reaper_pbr_dns_refresh(void);	/* REAPER-PBR-DNS: rebuild the exclusi
+ extern void stop_rwatch(void);	/* reaper v1.8.8 watchdog: WAN/DNS/Warden/accelerator health probe (rc/rwatch.c) */
+ extern void start_rwatch(void);
+ extern void stop_rnotify(void);	/* 2026-12-09 Alerts (REAPER-ALERTS): the cron job of /usr/sbin/rnotify.sh (rc/rnotify.c) */
++extern void rw_noalert_sync(void);	/* REAPER-ALERT-WOEXCL: rc/rwarden.c */
+ extern void start_rnotify(void);
+ extern int amaspark_main(int argc, char *argv[]);	/* v3.0.8: AiMesh backhaul parking daemon (rc/amaspark.c) */
+ extern void start_amaspark(void);
+@@ -3178,8 +3187,13 @@ extern void stop_rdnshc(void);
+ extern int rv6names_main(int argc, char *argv[]);	/* 2026-10-08: IPv6 device names (rc/rv6names.c) */
+ extern void start_rv6names(void);
+ extern void stop_rv6names(void);
++extern void rv6names_kick(void);	/* REAPER-V6N-ONDEMAND */
+ extern int reaper_aimesh_sync_main(int argc, char *argv[]);	/* 2026-11-01: refresh the shared AiMesh node set (rc/reaper_aimesh.c) */
+ extern int reaper_aimesh_macs(char macs[][18], int max, int *dropped);	/* the cfg_relist parser every enforcement surface shares */
++/* REAPER-AIMESH-PRESENCE (review 2026-12-20 G-1): the registry addresses of the nodes that are ONLINE (or were, within
++ * the grace); door[] = the addresses of the nodes that are offline. For the layers that exempt a node. */
++extern int reaper_aimesh_macs_live(char macs[][18], int max, int *dropped, char door[][18], int *ndoor);
++extern void reaper_aimesh_gk_mark(char macs[][18], int n, char door[][18], int nd);
+ /* REAPER-DNS-LOCALHOST (2026-12-16, field report 12-14): names that never leave the router - "localhost" and everything
+  * under it (RFC 6761 6.3), "invalid" (6.4) and "onion" (RFC 7686). One text for every DNS server rc configures, written
+  * whatever dns_fwd_local says. local= is needed beside address=: address= alone still forwards TXT, HTTPS and the rest,
+@@ -3200,6 +3214,7 @@ extern void reaper_guest_nat_reassert(void);	/* 2026-11-14: guest DNS redirect b
+ extern int reaper_fw_carry_restore(const char *bin, const char *path);	/* REAPER-FW-CARRY: the filter table loaded with the live Reaper chains inside it (rc/firewall.c) */
+ extern void reaper_fw_nat_reassert(void);	/* REAPER-FW-NAT-REASSERT: the rules engine's nat chains back after a nat restore (rc/reaper_fw.c) */
+ extern void gk_nat_reassert(void);	/* REAPER-GK-NAT-REASSERT: Gatekeeper's nat chain back after a nat restore (rc/gatekeeper.c) */
++extern void reaper_nat_head(void);	/* REAPER-NAT-HEAD (review 2026-12-20 C-B1): the Reaper nat jumps in their order (rc/reaper_hook.c) */
+ extern void reaper_guest_apply(int have_lock);	/* 2026-11-12: guest-network requests always applied (rc/sdn.c) */
+ extern int reaper_ntp_wide(void);	/* 2026-12-13 REAPER-NTP-ALLNETS: the NTP intercept covers every LAN network (rc/ntpd.c) */
+ extern void reaper_ntp_follow(void);	/* 2026-12-13: the time server's listen scope follows the firewall (rc/ntpd.c) */
+@@ -4135,6 +4150,7 @@ extern void start_adtbw();
+ extern int amas_adtbw_main(int argc, char **argv);
+ extern void stop_amas_adtbw();
+ extern void start_amas_adtbw();
++extern void reaper_adtbw_start(void);	/* services.c: start_amas_adtbw() behind the switch */
+ #endif
+ 
+ // cutomize_rc.c
+diff --git a/release/src/router/rc/rwatch.c b/release/src/router/rc/rwatch.c
+index 7e0c58e9cd0..b472e6e4613 100644
+--- a/release/src/router/rc/rwatch.c
++++ b/release/src/router/rc/rwatch.c
+@@ -99,7 +99,7 @@ static void rwatch_gen(void)
+ 	   * `_nvc` falls back to `_nv`. The names are fixed identifiers; a value is assigned through a variable and is
+ 	   * never parsed as shell text. */
+ 	  "NVC_LIST=''\n"
+-	  "_nvq=\"$(_nvs rwatch_review rwarden_enable rwarden_stats_save rwarden_log rwarden_dir reaper_dot_srv reaper_doh_srv reaper_dot_block reaper_doh_block wallguard_enable sw_mode rwatch_gdx reaper_wanbounce_enable reaper_store reaper_store_ds reaper_store_vid lan_ipaddr ipv6_service amas_chanfit wan_proto wandog_target gk_enable rconn_names rtraf_enable rchq_enable reaper_dns_v6names amas_bh_park vpn_clientx_eas vpn_client1_adns vpn_client1_rgw vpn_client2_adns vpn_client2_rgw vpn_client3_adns vpn_client3_rgw vpn_client4_adns vpn_client4_rgw vpn_client5_adns vpn_client5_rgw wgc1_enable wgc1_dns wgc2_enable wgc2_dns wgc3_enable wgc3_dns wgc4_enable wgc4_dns wgc5_enable wgc5_dns)\" || _nvq=''\n"
++	  "_nvq=\"$(_nvs rwatch_review rwarden_enable rwarden_stats_save rwarden_log rwarden_dir reaper_dot_srv reaper_doh_srv reaper_dot_block reaper_doh_block wallguard_enable sw_mode rwatch_gdx reaper_wanbounce_enable reaper_wanbounce_ping reaper_v6probe reaper_store reaper_store_ds reaper_store_vid lan_ipaddr ipv6_service amas_chanfit wan_proto wandog_target gk_enable rconn_names rtraf_enable rchq_enable reaper_dns_v6names amas_bh_park vpn_clientx_eas vpn_client1_adns vpn_client1_rgw vpn_client2_adns vpn_client2_rgw vpn_client3_adns vpn_client3_rgw vpn_client4_adns vpn_client4_rgw vpn_client5_adns vpn_client5_rgw wgc1_enable wgc1_dns wgc2_enable wgc2_dns wgc3_enable wgc3_dns wgc4_enable wgc4_dns wgc5_enable wgc5_dns)\" || _nvq=''\n"
+ 	  "_nvt=\"$(printf '\\t')\"\n"
+ 	  "while IFS=\"$_nvt\" read -r _nvk _nvv; do\n"
+ 	  "  case \"$_nvk\" in ''|*[!a-z0-9_]*) continue ;; esac\n"
+@@ -111,7 +111,7 @@ static void rwatch_gen(void)
+ 	  "STATE=" RWATCH_STATE "\n"
+ 	  /* 2026-11-01: the shared AiMesh node set (rc/reaper_aimesh.c) follows the registry even with
+ 	   * Gatekeeper off - gkd, the registry watcher, runs only with Gatekeeper on */
+-	  "[ -x /sbin/reaper_aimesh_sync ] && /sbin/reaper_aimesh_sync >/dev/null 2>&1\n"
++	  "[ -x /sbin/reaper_aimesh_sync ] && /sbin/reaper_aimesh_sync -t >/dev/null 2>&1\n"
+ 	  /* 2026-11-15 (owner): the DHCP lease files survive a restart - saved when the set of leases changed, else
+ 	   * hourly (shared/reaper_leases.c); a power cut loses at most that much */
+ 	  "[ -x /sbin/reaper_leases ] && /sbin/reaper_leases save >/dev/null 2>&1\n"
+@@ -128,7 +128,7 @@ static void rwatch_gen(void)
+ 	  "rstore_base() {\n"
+ 	  "  M=\"$(_nvc reaper_store)\"\n"
+ 	  "  case \"$M\" in\n"
+-	  "    jffs) mkdir -p /jffs/reaper 2>/dev/null; [ -d /jffs/reaper ] && [ -w /jffs/reaper ] && { echo /jffs/reaper; return; } ;;\n"
++	  "    jffs) mkdir -p -m 0700 /jffs/reaper 2>/dev/null; [ -d /jffs/reaper ] && [ -w /jffs/reaper ] && { echo /jffs/reaper; return; } ;;\n"
+ 	  "    usb)  V=\"$(_nvc reaper_store_vid)\"; [ -n \"$V\" ] && for d in /tmp/mnt/*/; do [ -d \"$d\" ] || continue; m=\"${d%/}\"; grep -qF \" $m \" /proc/mounts 2>/dev/null || continue; b=\"${d}.reaper\"; [ -d \"$b\" ] && [ ! -L \"$b\" ] && [ -f \"$b/store.id\" ] && [ ! -L \"$b/store.id\" ] && [ -w \"$b\" ] || continue; [ \"$(head -c 40 \"$b/store.id\" 2>/dev/null)\" = \"$V\" ] && { echo \"$b\"; return; }; done ;;\n"
+ 	  "  esac\n"
+ 	  "  mkdir -p /tmp/reaper 2>/dev/null; echo /tmp/reaper\n"
+@@ -185,7 +185,7 @@ static void rwatch_gen(void)
+ 	  /* 2026-10-24 (owner): Reaper's own protection switches are watched too - Warden, Dreadwatch and
+ 	   * its feeds, Gatekeeper, Wallguard, the rules engine, policy routing, the Encrypted DNS server; the
+ 	   * two list-shaped ones (country list, custom feeds) hashed. A protection turned off is drift. */
+-	  "RV_NV_S='wan0_nat_x vts_enable_x autofw_enable_x dmz_ip upnp_enable wan0_upnp_enable upnp_pinhole_enable upnp_protect_svc misc_http_x http_enable misc_httpport_x misc_httpsport_x sshd_enable sshd_port telnetd_enable jffs2_scripts script_usbmount wan0_dnsenable_x wan0_dns wan_dns_x log_ipaddr fw_enable_x ipv6_fw_enable enable_cloudsync rwarden_enable rwarden_dns rwarden_dns_feeds rwarden_self rwarden_dir rwarden_feeds gk_enable gk_default gk_captive wallguard_enable reaper_fw_enable reaper_pbr_enable reaper_dot_srv http_username enable_acc_restriction http_lanport https_lanport sshd_pass misc_ping_x wans_dualwan wan1_nat_x wan1_upnp_enable wan1_dnsenable_x enable_ftp ftp_wanac enable_samba st_samba_mode snmpd_enable snmpd_wan pptpd_enable ipsec_server_enable wgs_enable vpn_serverx_start dhcp_dns1_x dhcp_dns2_x dnspriv_enable dnsfilter_enable_x ipv6_dns1 ipv6_dns2 ipv6_dns3 ddns_enable_x ddns_server_x fw_dos_x fw_lw_enable_x url_enable_x keyword_enable_x firmware_check_enable reaper_fwbeta reaper_fwsig_override wps_enable reaper_doh_block reaper_dot_block reaper_app_allow wgs1_enable wgs1_lanaccess wgs1_psk wgs2_enable wgs2_lanaccess wgs2_psk Tor_enable rnotify_enable rnotify_ev rnotify_detail rnotify_ch'\n"
++	  "RV_NV_S='wan0_nat_x vts_enable_x autofw_enable_x dmz_ip upnp_enable wan0_upnp_enable upnp_pinhole_enable upnp_protect_svc misc_http_x http_enable misc_httpport_x misc_httpsport_x sshd_enable sshd_port telnetd_enable jffs2_scripts script_usbmount wan0_dnsenable_x wan0_dns wan_dns_x log_ipaddr fw_enable_x ipv6_fw_enable enable_cloudsync rwarden_enable rwarden_dns rwarden_dns_feeds rwarden_self rwarden_dir rwarden_feeds gk_enable gk_default gk_captive wallguard_enable reaper_fw_enable reaper_pbr_enable reaper_dot_srv http_username enable_acc_restriction http_lanport https_lanport sshd_pass misc_ping_x wans_dualwan wan1_nat_x wan1_upnp_enable wan1_dnsenable_x enable_ftp ftp_wanac enable_samba st_samba_mode snmpd_enable snmpd_wan pptpd_enable ipsec_server_enable wgs_enable vpn_serverx_start dhcp_dns1_x dhcp_dns2_x dnspriv_enable dnsfilter_enable_x ipv6_dns1 ipv6_dns2 ipv6_dns3 ddns_enable_x ddns_server_x fw_dos_x fw_lw_enable_x url_enable_x keyword_enable_x firmware_check_enable reaper_fwbeta reaper_fwsig_override wps_enable reaper_doh_block reaper_dot_block reaper_app_allow wgs1_enable wgs1_lanaccess wgs1_psk wgs2_enable wgs2_lanaccess wgs2_psk Tor_enable rnotify_enable rnotify_ev rnotify_detail rnotify_ch rnotify_wo_excl'\n"
+ 	  /* REAPER-REVIEW-WATCH-MORE (2026-11-23, owner): access to the router, services that open it, the second WAN, where names and
+ 	   * traffic go, firewall depth, the update chain and WPS (RV_NV_S, above); list-shaped ones hashed (RV_NV_H). The
+ 	   * admin password is not watched (owner, 2026-11-23, REAPER-REVIEW-NOPW). */
+@@ -195,7 +195,20 @@ static void rwatch_gen(void)
+ 	   * wgs_* proxies, the unit keys are the live state; Tor's switch too, and its device list in RV_NV_H. The peer table
+ 	   * is ONE hashed row, wgs_peers: per slot enable / name / address / allowed IPs / client allowed IPs / public key,
+ 	   * read in the same guarded nvram read. A peer's private or pre-shared key is never part of it. */
+-	  "RV_WGP=$(for _u in 1 2; do _c=1; while [ $_c -le 10 ]; do for _f in enable name addr aips caips pub; do printf 'wgs%s_c%s_%s ' $_u $_c $_f; done; _c=$((_c+1)); done; done)\n"
++	  /* REAPER-RWATCH-EB1 (review 2026-12-20 P-04): the fixed key list as text - the shell loop that built it ran on
++	   * every tick (with RV_WIFI below, 172 process starts); the same names in the same order, each followed by one space */
++	  "RV_WGP='"
++	  "wgs1_c1_enable wgs1_c1_name wgs1_c1_addr wgs1_c1_aips wgs1_c1_caips wgs1_c1_pub wgs1_c2_enable wgs1_c2_name wgs1_c2_addr wgs1_c2_aips wgs1_c2_caips wgs1_c2_pub "
++	  "wgs1_c3_enable wgs1_c3_name wgs1_c3_addr wgs1_c3_aips wgs1_c3_caips wgs1_c3_pub wgs1_c4_enable wgs1_c4_name wgs1_c4_addr wgs1_c4_aips wgs1_c4_caips wgs1_c4_pub "
++	  "wgs1_c5_enable wgs1_c5_name wgs1_c5_addr wgs1_c5_aips wgs1_c5_caips wgs1_c5_pub wgs1_c6_enable wgs1_c6_name wgs1_c6_addr wgs1_c6_aips wgs1_c6_caips wgs1_c6_pub "
++	  "wgs1_c7_enable wgs1_c7_name wgs1_c7_addr wgs1_c7_aips wgs1_c7_caips wgs1_c7_pub wgs1_c8_enable wgs1_c8_name wgs1_c8_addr wgs1_c8_aips wgs1_c8_caips wgs1_c8_pub "
++	  "wgs1_c9_enable wgs1_c9_name wgs1_c9_addr wgs1_c9_aips wgs1_c9_caips wgs1_c9_pub wgs1_c10_enable wgs1_c10_name wgs1_c10_addr wgs1_c10_aips wgs1_c10_caips wgs1_c10_pub "
++	  "wgs2_c1_enable wgs2_c1_name wgs2_c1_addr wgs2_c1_aips wgs2_c1_caips wgs2_c1_pub wgs2_c2_enable wgs2_c2_name wgs2_c2_addr wgs2_c2_aips wgs2_c2_caips wgs2_c2_pub "
++	  "wgs2_c3_enable wgs2_c3_name wgs2_c3_addr wgs2_c3_aips wgs2_c3_caips wgs2_c3_pub wgs2_c4_enable wgs2_c4_name wgs2_c4_addr wgs2_c4_aips wgs2_c4_caips wgs2_c4_pub "
++	  "wgs2_c5_enable wgs2_c5_name wgs2_c5_addr wgs2_c5_aips wgs2_c5_caips wgs2_c5_pub wgs2_c6_enable wgs2_c6_name wgs2_c6_addr wgs2_c6_aips wgs2_c6_caips wgs2_c6_pub "
++	  "wgs2_c7_enable wgs2_c7_name wgs2_c7_addr wgs2_c7_aips wgs2_c7_caips wgs2_c7_pub wgs2_c8_enable wgs2_c8_name wgs2_c8_addr wgs2_c8_aips wgs2_c8_caips wgs2_c8_pub "
++	  "wgs2_c9_enable wgs2_c9_name wgs2_c9_addr wgs2_c9_aips wgs2_c9_caips wgs2_c9_pub wgs2_c10_enable wgs2_c10_name wgs2_c10_addr wgs2_c10_aips wgs2_c10_caips wgs2_c10_pub "
++	  "'\n"
+ 	  /* REAPER-REVIEW-WIFI (2026-12-18, the review's last gap: "the Wi-Fi security mode per network"): one row per radio,
+ 	   * wifi_wl0 .. wifi_wl3, always written, holding every ENABLED network of that radio with the mode in force:
+ 	   * "wl0=psk2sae wl0.1=psk2sae wl0.2=psk2". A network switched to open, a mode made weaker, a network added or removed all
+@@ -204,7 +217,20 @@ static void rwatch_gen(void)
+ 	   * strings that hold a passphrase (apgN_security, apmN_security) are not on any list here. The key set is fixed on
+ 	   * purpose: a setting row that is NEW is adopted unasked (below), so a row that appeared with a new network would be
+ 	   * adopted instead of reported. */
+-	  "RV_WIFI=$(for _r in 0 1 2 3; do for _s in '' .1 .2 .3 .4 .5 .6 .7; do printf 'wl%s%s_bss_enabled wl%s%s_auth_mode_x wl%s%s_wep_x ' $_r \"$_s\" $_r \"$_s\" $_r \"$_s\"; done; done)\n"
++	  /* REAPER-RWATCH-EB1: as text, like RV_WGP */
++	  "RV_WIFI='"
++	  "wl0_bss_enabled wl0_auth_mode_x wl0_wep_x wl0.1_bss_enabled wl0.1_auth_mode_x wl0.1_wep_x wl0.2_bss_enabled wl0.2_auth_mode_x wl0.2_wep_x "
++	  "wl0.3_bss_enabled wl0.3_auth_mode_x wl0.3_wep_x wl0.4_bss_enabled wl0.4_auth_mode_x wl0.4_wep_x wl0.5_bss_enabled wl0.5_auth_mode_x wl0.5_wep_x "
++	  "wl0.6_bss_enabled wl0.6_auth_mode_x wl0.6_wep_x wl0.7_bss_enabled wl0.7_auth_mode_x wl0.7_wep_x wl1_bss_enabled wl1_auth_mode_x wl1_wep_x "
++	  "wl1.1_bss_enabled wl1.1_auth_mode_x wl1.1_wep_x wl1.2_bss_enabled wl1.2_auth_mode_x wl1.2_wep_x wl1.3_bss_enabled wl1.3_auth_mode_x wl1.3_wep_x "
++	  "wl1.4_bss_enabled wl1.4_auth_mode_x wl1.4_wep_x wl1.5_bss_enabled wl1.5_auth_mode_x wl1.5_wep_x wl1.6_bss_enabled wl1.6_auth_mode_x wl1.6_wep_x "
++	  "wl1.7_bss_enabled wl1.7_auth_mode_x wl1.7_wep_x wl2_bss_enabled wl2_auth_mode_x wl2_wep_x wl2.1_bss_enabled wl2.1_auth_mode_x wl2.1_wep_x "
++	  "wl2.2_bss_enabled wl2.2_auth_mode_x wl2.2_wep_x wl2.3_bss_enabled wl2.3_auth_mode_x wl2.3_wep_x wl2.4_bss_enabled wl2.4_auth_mode_x wl2.4_wep_x "
++	  "wl2.5_bss_enabled wl2.5_auth_mode_x wl2.5_wep_x wl2.6_bss_enabled wl2.6_auth_mode_x wl2.6_wep_x wl2.7_bss_enabled wl2.7_auth_mode_x wl2.7_wep_x "
++	  "wl3_bss_enabled wl3_auth_mode_x wl3_wep_x wl3.1_bss_enabled wl3.1_auth_mode_x wl3.1_wep_x wl3.2_bss_enabled wl3.2_auth_mode_x wl3.2_wep_x "
++	  "wl3.3_bss_enabled wl3.3_auth_mode_x wl3.3_wep_x wl3.4_bss_enabled wl3.4_auth_mode_x wl3.4_wep_x wl3.5_bss_enabled wl3.5_auth_mode_x wl3.5_wep_x "
++	  "wl3.6_bss_enabled wl3.6_auth_mode_x wl3.6_wep_x wl3.7_bss_enabled wl3.7_auth_mode_x wl3.7_wep_x "
++	  "'\n"
+ 	  "RV_RULES=/jffs/reaper/review/rules\n"
+ 	  "RV_TAB=$(printf '\\t')\n"
+ 	  "# 2026-10-20 (reviewer: expected churn under /jffs flagged on every run): WHAT is\n"
+@@ -500,6 +526,11 @@ static void rwatch_gen(void)
+ 	   * that of the longest mount point holding $BASE; a mount point /proc/mounts escapes (a space in the label)
+ 	   * matches no entry of its own and is walked, as before. HFS+ keeps permissions on Linux: walked.
+ 	   * RV_MOUNTS is for the tests. */
++	  /* REAPER-RWATCH-WWT1 (review 2026-12-20 E-P4, T2 2026-12-21): ONE ls per root - the root and its first-level folders
++	   * (not links, not the mnt folder of a root) as arguments, kept whole through the positional list, so a name with a
++	   * space stays one argument - instead of one ls per folder (about 50 process starts a tick). Each argument ends in a
++	   * slash as before (/var is a link to /tmp/var); ls heads each listing with the argument and a colon, and the awk
++	   * takes the slash off. With one argument ls writes no heading, so the script writes it. Same paths, same order. */
+ 	  "_rv_ww() {\n"
+ 	  /* 2026-11-05 (audit): closed programs write these 0666 (nt_center's pid file, the diag databases); nothing
+ 	   * but root (their owner) reads them - other-write comes off on every tick. And the long-term store base
+@@ -528,7 +559,7 @@ static void rwatch_gen(void)
+ 	  "  else\n"
+ 	  "    rm -f $RV_TMP/review.ww $RV_TMP/ww.said\n"
+ 	  "  fi\n"
+-	  "  for _r in ${RV_WWT_ROOTS:-/tmp /var}; do [ -d \"$_r\" ] || continue; echo \"$_r:\"; ls -lan \"$_r/\"; for _d in \"$_r\"/*; do [ -d \"$_d\" ] && [ ! -L \"$_d\" ] && [ \"$_d\" != \"$_r/mnt\" ] && { echo \"$_d:\"; ls -lan \"$_d/\"; }; done; done 2>/dev/null | awk '/^\\/.*:$/ { d=substr($0, 1, length($0)-1); next } ($1 ~ /^d.......w/ && $1 !~ /[tT]$/) { n=$0; for (i=1;i<=8;i++) sub(/^[^ ]+ +/, \"\", n); if (n==\".\" || n==\"..\") next; print d \"/\" n }' | head -n 100 > $RV_TMP/wwt.lst\n"
++	  "  for _r in ${RV_WWT_ROOTS:-/tmp /var}; do [ -d \"$_r\" ] || continue; set -- \"$_r/\"; for _d in \"$_r\"/*; do [ -d \"$_d\" ] && [ ! -L \"$_d\" ] && [ \"$_d\" != \"$_r/mnt\" ] && set -- \"$@\" \"$_d/\"; done; [ $# = 1 ] && echo \"$1:\"; ls -lan \"$@\"; done 2>/dev/null | awk '/^\\/.*:$/ { d=substr($0, 1, length($0)-1); sub(/\\/+$/, \"\", d); next } ($1 ~ /^d.......w/ && $1 !~ /[tT]$/) { n=$0; for (i=1;i<=8;i++) sub(/^[^ ]+ +/, \"\", n); if (n==\".\" || n==\"..\") next; print d \"/\" n }' | head -n 100 > $RV_TMP/wwt.lst\n"
+ 	  "  _tn=$(wc -l < $RV_TMP/wwt.lst | tr -d ' ')\n"
+ 	  "  if [ \"${_tn:-0}\" -gt 0 ]; then\n"
+ 	  "    _tp=$(head -n 1 $RV_TMP/wwt.lst | tr -d '\\000-\\037\\177')\n"
+@@ -554,6 +585,13 @@ static void rwatch_gen(void)
+ 	   * file's tail is read first. Nothing here touches httpd's own lock. */
+ 	  "RV_AUTH_N=10\n"
+ 	  "RV_LOG=/tmp/syslog.log\n"
++	  /* review 2026-12-20 (O1, field report): the one-time adoption lines were written at info - invisible with the log
++	   * level at notice - and named every key on one line, which syslog cut (a tester saw 16 of 23 ports). _rv_say <head>
++	   * [separator] writes them at notice, ten names a line, "(n of N)" when there is more than one line; the names come
++	   * one per line on stdin. */
++	  "_rv_say() {\n"
++	  "  awk -v H=\"$1\" -v S=\"${2:- }\" 'NF { a[++n] = $0 } END { p = int((n + 9) / 10); for (i = 1; i <= n; i += 10) { s = \"\"; for (j = i; j < i + 10 && j <= n; j++) { x = \"\"; if (j > i) x = S; s = s x a[j] } if (p > 1) { q = int((i + 9) / 10); s = s \" (\" q \" of \" p \")\" } print H \": \" s } }' | while IFS= read -r _sl; do logger -p user.notice -t rwatch \"$_sl\"; done\n"
++	  "}\n"
+ 	  "_rv_auth() {\n"
+ 	  "  [ -r \"$RV_LOG\" ] || return 0\n"
+ 	  "  _sz=$(wc -c < \"$RV_LOG\" 2>/dev/null | tr -d ' '); case \"$_sz\" in ''|*[!0-9]*) return 0;; esac\n"
+@@ -567,17 +605,27 @@ static void rwatch_gen(void)
+ 	  "  echo \"$_sz\" > $RV_TMP/auth.cur\n"
+ 	  "  _now=$(date +%s)\n"
+ 	  "  grep -v 'rmcpd-lab' $_win | awk -v N=\"$RV_AUTH_N\" '\n"
+-	  "    /dropbear\\[[0-9]+\\]: (Bad password attempt for|Login attempt for nonexistent user from)/ { a=$NF; if (a ~ /^\\[/) { sub(/^\\[/,\"\",a); sub(/\\]:[0-9]+$/,\"\",a) } else sub(/:[0-9]+$/,\"\",a); if (a ~ /^[0-9a-fA-F.:]+$/) c[\"ssh \" a]++; next }\n"
+-	  "    /HTTPD: \\[LOGIN\\]\\[[^]]*\\]\\[[^]]*\\] failed \\(/ { a=$0; sub(/.*failed \\(/,\"\",a); sub(/\\).*/,\"\",a); if (a ~ /^[0-9a-fA-F.:]+$/) c[\"web \" a]++ }\n"
+-	  "    END { for (k in c) if (c[k] >= N) print k, c[k] }' | while read -r _svc _ip _n; do\n"
++	  /* REAPER-AUTH-TAG (review 2026-12-20, E-B3's latent ride): both patterns matched anywhere in a line, so a line of
++	   * another program that quoted such words (a host name in a DHCP or DNS line) counted as a failed login from the
++	   * address it named. They are anchored on the program tag, which stands right after the time stamp ("Dec 19 11:50:06
++	   * HTTPD: [LOGIN]...", "Dec 18 23:36:59 dropbear[18024]: ...": read on the owner's router) - a program cannot write
++	   * another one's tag through syslog. No interval expression: BusyBox awk. */
++	  "    /^[A-Z][a-z][a-z] +[0-9]+ [0-9:]+ dropbear\\[[0-9]+\\]: (Bad password attempt for|Login attempt for nonexistent user from)/ { a=$NF; if (a ~ /^\\[/) { sub(/^\\[/,\"\",a); sub(/\\]:[0-9]+$/,\"\",a) } else sub(/:[0-9]+$/,\"\",a); if (a ~ /^[0-9a-fA-F.:]+$/) c[\"ssh \" a]++; next }\n"
++	  "    /^[A-Z][a-z][a-z] +[0-9]+ [0-9:]+ HTTPD: \\[LOGIN\\]\\[[^]]*\\]\\[[^]]*\\] failed \\(/ { a=$0; sub(/.*failed \\(/,\"\",a); sub(/\\).*/,\"\",a); if (a ~ /^[0-9a-fA-F.:]+$/) c[\"web \" a]++ }\n"
++	  "    END { for (k in c) if (c[k] >= N) print k, c[k] }' | { _aq=0; _ax=0; while read -r _svc _ip _n; do\n"
+ 	  "    _last=$(awk -v k=\"$_svc $_ip\" '($1 \" \" $2)==k {print $3}' $RV_TMP/auth.seen 2>/dev/null | tail -1)\n"
+-	  "    case \"$_last\" in ''|*[!0-9]*) _last=0;; esac\n"
++	  "    case \"$_last\" in ''|*[!0-9]*|0?*) _last=0;; esac\n"
+ 	  "    [ $((_now - _last)) -lt 3600 ] && continue\n"
+ 	  "    { grep -v \"^$_svc $_ip \" $RV_TMP/auth.seen 2>/dev/null; echo \"$_svc $_ip $_now\"; } > $RV_TMP/auth.seen.tmp && mv -f $RV_TMP/auth.seen.tmp $RV_TMP/auth.seen\n"
+ 	  "    echo \"auth $_svc $_ip $_n $_now\" >> $RV_TMP/review.auth\n"
++	  /* review 2026-12-20 (E-B3): five sources a window get a line each, the rest one summary line */
++	  "    _aq=$((_aq + 1)); if [ $_aq -gt 5 ]; then _ax=$((_ax + 1)); continue; fi\n"
+ 	  "    logger -p user.warning -t rwatch \"security review: $_n failed $_svc logins from $_ip in the last check window - listed on the Firewall page, Alerts tab. Information only: nothing has been blocked by this\"\n"
+ 	  "    _ntf login-fail \"$_n failed $_svc logins from $_ip\"\n"
+ 	  "  done\n"
++	  "  if [ $_ax -gt 0 ]; then logger -p user.warning -t rwatch \"security review: failed logins from $_ax more source(s) in the last check window - listed on the Firewall page, Alerts tab\"; _ntf login-fail \"failed logins from $_ax more source(s)\"; fi; }\n"
++	  /* E-B3: the record of who was said keeps the last hour only, 200 lines at most (it grew for ever) */
++	  "  [ -f $RV_TMP/auth.seen ] && { awk -v n=\"$_now\" '$3 + 0 > n - 3600' $RV_TMP/auth.seen | tail -n 200 > $RV_TMP/auth.seen.tmp && mv -f $RV_TMP/auth.seen.tmp $RV_TMP/auth.seen; }\n"
+ 	  "  [ -f $RV_TMP/review.auth ] && { tail -n 50 $RV_TMP/review.auth > $RV_TMP/review.auth.tmp && mv -f $RV_TMP/review.auth.tmp $RV_TMP/review.auth; }\n"
+ 	  "  rm -f $_win\n"
+ 	  "  return 0\n"
+@@ -657,7 +705,7 @@ static void rwatch_gen(void)
+ 	  "    if [ -n \"$_lf\" ]; then\n"
+ 	  "      { cat \"$RV_BASE\"; grep \"^added${RV_TAB}[SAKE]${RV_TAB}$RV_JFFS/rwarden/\" $RV_TMP/review.diff | cut -f2-; } | sort > \"$RV_BASE.tmp\" && chmod 600 \"$RV_BASE.tmp\" && mv -f \"$RV_BASE.tmp\" \"$RV_BASE\"\n"
+ 	  "      grep -v \"^added${RV_TAB}[SAKE]${RV_TAB}$RV_JFFS/rwarden/\" $RV_TMP/review.diff > $RV_TMP/review.diff.tmp; mv -f $RV_TMP/review.diff.tmp $RV_TMP/review.diff\n"
+-	  "      logger -p user.info -t rwatch \"security review: now watching the Warden / Dreadwatch list file(s) this baseline predates - adopted as they stand, not a change: $_lf\"\n"
++	  "      printf '%s\\n' $_lf | _rv_say \"security review: now watching the Warden / Dreadwatch list file(s) this baseline predates - adopted as they stand, not a change\"\n"
+ 	  "      _rw=1\n"
+ 	  "    fi\n"
+ 	  "  fi\n"
+@@ -667,11 +715,11 @@ static void rwatch_gen(void)
+ 	  "  if [ \"$_ra\" = 1 ] && grep -q \"^added${RV_TAB}N${RV_TAB}rwatch_review_ports${RV_TAB}\" $RV_TMP/review.diff; then\n"
+ 	  "    awk -F\"$RV_TAB\" -v C=\"$RV_CALM\" 'function calm(x) { return x ~ C && x !~ / \\(deleted\\)$/ } $1 == \"added\" && (($2 == \"L\" && ((x = substr($3, 5 + index(substr($3, 5), \" \"))) !~ /^\\// || calm(x))) || ($2 == \"P\" && calm($3)) || ($2 == \"N\" && $3 == \"rwatch_review_ports\"))' $RV_TMP/review.diff > $RV_TMP/review.ad\n"
+ 	  "    _pl=$(grep -c \"^added${RV_TAB}L\" $RV_TMP/review.ad); _pp=$(grep -c \"^added${RV_TAB}P\" $RV_TMP/review.ad)\n"
+-	  "    _pk=$(grep -v \"^added${RV_TAB}N\" $RV_TMP/review.ad | cut -f3 | tr '\\n' ',' | sed 's/,$//; s/,/, /g' | cut -c1-900)\n"
++	  "    _pk=$(grep -v \"^added${RV_TAB}N\" $RV_TMP/review.ad | cut -f3)\n"
+ 	  "    { cat \"$RV_BASE\"; cut -f2- $RV_TMP/review.ad; } | sort > \"$RV_BASE.tmp\" && chmod 600 \"$RV_BASE.tmp\" && mv -f \"$RV_BASE.tmp\" \"$RV_BASE\"\n"
+ 	  "    { grep -v -x -F -f $RV_TMP/review.ad $RV_TMP/review.diff; true; } > $RV_TMP/review.diff.tmp; mv -f $RV_TMP/review.diff.tmp $RV_TMP/review.diff\n"
+ 	  "    rm -f $RV_TMP/review.ad\n"
+-	  "    logger -p user.info -t rwatch \"security review: now watching open ports and programs from outside the firmware - $_pl port(s) and $_pp program(s) adopted as they stand, not a change: $_pk\"\n"
++	  "    printf '%s\\n' \"$_pk\" | _rv_say \"security review: now watching open ports and programs from outside the firmware - $_pl port(s) and $_pp program(s) adopted as they stand, not a change\" ', '\n"
+ 	  "    _rw=1\n"
+ 	  "  fi\n"
+ 	  /* REAPER-REVIEW-SEEDS (2026-12-06): the firmware's own seed entries in allow / dnsallow (see _rv_seeds) */
+@@ -701,7 +749,7 @@ static void rwatch_gen(void)
+ 	  "    _ak=$(grep \"^added${RV_TAB}N${RV_TAB}\" $RV_TMP/review.diff | cut -f3 | tr '\\n' ' ')\n"
+ 	  "    { cat \"$RV_BASE\"; grep \"^added${RV_TAB}N${RV_TAB}\" $RV_TMP/review.diff | cut -f2-; } | sort > \"$RV_BASE.tmp\" && chmod 600 \"$RV_BASE.tmp\" && mv -f \"$RV_BASE.tmp\" \"$RV_BASE\"\n"
+ 	  "    grep -v \"^added${RV_TAB}N${RV_TAB}\" $RV_TMP/review.diff > $RV_TMP/review.diff.tmp; mv -f $RV_TMP/review.diff.tmp $RV_TMP/review.diff\n"
+-	  "    logger -p user.info -t rwatch \"security review: now watching $_an setting(s) this baseline predates - adopted as they stand, not a change: $_ak\"\n"
++	  "    printf '%s\\n' $_ak | _rv_say \"security review: now watching $_an setting(s) this baseline predates - adopted as they stand, not a change\"\n"
+ 	  "    _rw=1\n"
+ 	  "  fi\n"
+ 	  /* 2026-10-25 (_r39 metal: "removed shroud_enable" after the ad blocker's rename): the other half
+@@ -716,7 +764,7 @@ static void rwatch_gen(void)
+ 	  "    { grep -v -x -F -f $RV_TMP/review.ret \"$RV_BASE\"; true; } > \"$RV_BASE.tmp\" && chmod 600 \"$RV_BASE.tmp\" && mv -f \"$RV_BASE.tmp\" \"$RV_BASE\"\n"
+ 	  "    grep -v \"^removed${RV_TAB}N${RV_TAB}\" $RV_TMP/review.diff > $RV_TMP/review.diff.tmp; mv -f $RV_TMP/review.diff.tmp $RV_TMP/review.diff\n"
+ 	  "    rm -f $RV_TMP/review.ret\n"
+-	  "    logger -p user.info -t rwatch \"security review: $_dn setting(s) in the baseline are no longer watched - retired, not a change: $_dk\"\n"
++	  "    printf '%s\\n' $_dk | _rv_say \"security review: $_dn setting(s) in the baseline are no longer watched - retired, not a change\"\n"
+ 	  "    _rw=1\n"
+ 	  "  fi\n"
+ 	  /* 2026-11-21: the two edits above are this script's own - the seal follows them, once */
+@@ -731,6 +779,7 @@ static void rwatch_gen(void)
+ 	  "      echo \"$_rs\" > $RV_TMP/review.last\n"
+ 	  "      _rn=$(printf '%s\\n' \"$_rc\" | wc -l | tr -d ' ')\n"
+ 	  "      _rf=$(printf '%s\\n' \"$_rc\" | head -6 | awk -F'\t' '{printf \"%s%s %s%s\", (NR>1?\", \":\"\"), $1, ($2==\"L\"?\"open port \":$2==\"P\"?\"program \":\"\"), $3}')\n"
++	  "      [ \"$_rn\" -gt 6 ] && _rf=\"$_rf and $((_rn - 6)) more\"\n"	/* review 2026-12-20 (O3): it said 7 and named 6 */
+ 	  "      logger -p user.warning -t rwatch \"security review: $_rn change(s) since the accepted baseline: $_rf - review on the Firewall page, Alerts tab. Information only: no failure is declared and nothing is undone\"\n"
+ 	  "      _ntf review-change \"$_rn change(s): $_rf\"\n"
+ 	  "    fi\n"
+@@ -785,7 +834,7 @@ static void rwatch_gen(void)
+ 	  "    { awk -F\"$RV_TAB\" -v p=\"$_p\" '!($2 == p && $1 ~ /^[SAKE]$/)' \"$RV_BASE\"; printf 'S\\t%s\\t%s\\n' \"$_p\" \"$_v\"; } | sort > \"$RV_BASE.tmp\" && chmod 600 \"$RV_BASE.tmp\" && mv -f \"$RV_BASE.tmp\" \"$RV_BASE\" || continue\n"
+ 	  "    _dl=$(printf '%s\\tS\\t%s\\t%s' \"$_st\" \"$_p\" \"$_v\")\n"
+ 	  "    grep -v -x -F -e \"$_dl\" $RV_TMP/review.diff > $RV_TMP/review.diff.tmp; mv -f $RV_TMP/review.diff.tmp $RV_TMP/review.diff\n"
+-	  "    logger -p user.info -t rwatch \"security review: the firmware's own one-time entries in the Warden / Dreadwatch list '$_l' adopted, not a change: $_a\"\n"
++	  "    printf '%s\\n' $_a | _rv_say \"security review: the firmware's own one-time entries in the Warden / Dreadwatch list '$_l' adopted, not a change\"\n"
+ 	  "    _sd=0\n"
+ 	  "  done < $RV_TMP/review.sd\n"
+ 	  "  rm -f $RV_TMP/review.sd\n"
+@@ -819,13 +868,11 @@ static void rwatch_gen(void)
+ 	  "if [ -n \"$_nl\" ]; then\n"
+ 	  "  for _d in bsd wlceventd debug_monitor cfg_server eapd mcpd; do\n"
+ 	  "    for _p in $(pidof $_d 2>/dev/null); do\n"
+-	  "      _c=0\n"
+-	  "      for _i in $_nl; do\n"
+-	  /* v3.2.8 (crawl 2026-09-26): the brackets were `\[` `\]` in C, which the
+-	   * compiler reduces to bare brackets - a BRE bracket expression the fd link
+-	   * text "socket:[NNN]" never matched, so this detector had never fired. */
+-	  "        ls -l /proc/$_p/fd 2>/dev/null | grep -q \"socket:\\\\[$_i\\\\]\" && _c=$((_c+1))\n"
+-	  "      done\n"
++	  /* REAPER-RWATCH-EB1 (review 2026-12-20 E-P1): ONE listing of the pid's descriptors, counted in awk against the
++	   * netlink inodes - it was one `ls | grep` per (pid x socket): about 1,000 process starts a tick. (v3.2.8: the fd link
++	   * text is socket:[NNN], brackets and all.) */
++	  "      _c=$(ls -l /proc/$_p/fd 2>/dev/null | awk -v L=\"$_nl\" 'BEGIN { n = split(L, a, /[^0-9]+/); for (i = 1; i <= n; i++) if (a[i] != \"\") w[\"socket:[\" a[i] \"]\"] = 1 } ($NF in w) { c++ } END { print c + 0 }')\n"
++	  "      case \"$_c\" in ''|*[!0-9]*) _c=0 ;; esac\n"
+ 	  "      [ \"$_c\" -ge 8 ] && logger -p user.err -t rwatch \"WLCSM NETLINK LEAK SUSPECT: $_d pid $_p holds $_c proto-31 sockets - nvram may be wedged (not killed by design)\"\n"
+ 	  "    done\n"
+ 	  "  done\n"
+@@ -1012,7 +1059,10 @@ static void rwatch_gen(void)
+ 	  "# 1c) IPv6 internet: both public anycast resolvers unreachable over v6 = the v6 WAN is\n"
+ 	  "#     down while v4 may be fine (tunnel endpoint gone, RA stopped, prefix withdrawn).\n"
+ 	  "#     Reported, never bounced: the PPPoE re-dial below is a v4 session cure.\n"
+-	  "  if ! ping6 -c1 -W3 2606:4700:4700::1111 >/dev/null 2>&1 && \\\n"
++	  /* review 2026-12-20 (E-6, X24): the router never contacts an outside host by itself - the two public resolvers
++	   * are pinged only with the switch reaper_v6probe on (WAN page; off at factory). Off: 1b's default IPv6 route
++	   * (wan6-gw) and, for a tunnel, the broker's answer are what is judged. */
++	  "  if [ \"$(_nvc reaper_v6probe)\" = 1 ] && ! ping6 -c1 -W3 2606:4700:4700::1111 >/dev/null 2>&1 && \\\n"
+ 	  "     ! ping6 -c1 -W3 2001:4860:4860::8888 >/dev/null 2>&1; then\n"
+ 	  "    FAIL=\"$FAIL wan6-internet\"\n"
+ 	  "  fi\n"
+@@ -1027,12 +1077,23 @@ static void rwatch_gen(void)
+ 	  "nslookup localhost 127.0.0.1 >/dev/null 2>&1 || { sleep 3; nslookup localhost 127.0.0.1 >/dev/null 2>&1; } || FAIL=\"$FAIL loopback-dns\"\n"
+ 	  "\n"
+ 	  "# 3) Warden canary: own LAN IP / loopback must never match a block set\n"
++	  /* REAPER-RWATCH-EB1 (review 2026-12-20 E-P6): the ban and threat sets every tick; the country sets (two `ipset test`
++	   * each - 166 process starts a tick with 83 countries) only when their names or entry counts changed since the last
++	   * clean pass, or an hour after it. A country set holding the router's own address is found at the tick after the
++	   * list update that put it there. A pass that finds one keeps no record, so the next tick tests every set again. */
+ 	  "if iptables -nL REAPER_WARDEN >/dev/null 2>&1 && [ -n \"$LANIP\" ]; then\n"
+-	  "  for s in rw_ban rw_threat $(ipset list -n 2>/dev/null | grep '^rw_g_'); do\n"
++	  "  _cs=$(ipset list -t 2>/dev/null | awk '/^Name: rw_g_/ { n = $2; next } n != \"\" && /^Number of entries:/ { print n, $4; n = \"\" }' | md5sum | cut -c1-32)\n"
++	  "  _cl=; _ct=; [ -f $STATE.canary ] && read -r _cl _ct < $STATE.canary\n"
++	  "  case \"$_ct\" in ''|*[!0-9]*) _ct= ;; esac\n"
++	  "  _cg=\n"
++	  "  if [ \"$_cs\" != \"$_cl\" ] || [ -z \"$_ct\" ] || [ \"$UP\" -lt \"$_ct\" ] || [ $((UP - _ct)) -ge 3600 ]; then _cg=$(ipset list -n 2>/dev/null | grep '^rw_g_'); _cp=1; else _cp=0; fi\n"
++	  "  _cx=0\n"
++	  "  for s in rw_ban rw_threat $_cg; do\n"
+ 	  "    if ipset test \"$s\" \"$LANIP\" 2>/dev/null || ipset test \"$s\" 127.0.0.1 2>/dev/null; then\n"
+-	  "      CRIT=\"$CRIT warden-poison:$s\"\n"
++	  "      CRIT=\"$CRIT warden-poison:$s\"; _cx=1\n"
+ 	  "    fi\n"
+ 	  "  done\n"
++	  "  if [ \"$_cp\" = 1 ]; then if [ \"$_cx\" = 0 ]; then echo \"$_cs $UP\" > $STATE.canary; else rm -f $STATE.canary; fi; fi\n"
+ 	  "fi\n"
+ 	  "\n"
+ 	  "# 3b) Warden self-filter (rwarden_self): the router's own outbound is being\n"
+@@ -1043,8 +1104,8 @@ static void rwatch_gen(void)
+ 	  "#     weeks later. FAIL, not CRIT: dropping a flagged destination is the\n"
+ 	  "#     feature working, and only the operator can say which it is.\n"
+ 	  "if iptables -nL RW_SELF >/dev/null 2>&1; then\n"
+-	  /* REAPER-ALERT-BLOCKS (2026-12-16): the live counter alone lost every hit between the last tick and the next
+-	   * fold.sh, which zeroes it each 15 minutes. blocks.sh adds what fold.sh took away; no answer = no check. */
++	  /* REAPER-ALERT-BLOCKS (2026-12-16): blocks.sh is the one reader of this count (since 2026-12-20 a sum that
++	   * fold.sh keeps in RAM plus what the counter gained since; nothing is zeroed any more). No answer = no check. */
+ 	  "  SD=$(sh /tmp/rwarden/blocks.sh 2>/dev/null | cut -d' ' -f1); case \"$SD\" in *[!0-9]*) SD='';; esac\n"
+ 	  "  SP=$(cat /tmp/reaper/rwatch_selfdrop 2>/dev/null); case \"$SP\" in ''|*[!0-9]*) SP=0;; esac\n"
+ 	  "  if [ -n \"$SD\" ]; then\n"
+@@ -1183,10 +1244,16 @@ static void rwatch_gen(void)
+ 	  "  [ -n \"$_na\" ] || return 0\n"
+ 	  "  [ \"$(echo \"$_na\" | grep -cvE -- \"$3\")\" = 0 ] && [ \"$(echo \"$_na\" | grep -c -- ' ! ')\" = 0 ]\n"
+ 	  "}\n"
++	  /* REAPER-WATCH-3D-ONEDUMP (review 2026-12-20 P-04, the rest; the idea of REAPER-GUEST-ONEDUMP): one dump of
++	   * the filter table per family, and every chain below is read out of it. It was two iptables runs for each of
++	   * the six chains and for each family, every one of them a full fetch of the table from the kernel. _cs holds
++	   * what the listing of the chain held: its -N line and its rules, in order. A dump that fails is empty, and
++	   * every chain is skipped, as it was when the listing failed. */
+ 	  "for T in iptables ip6tables; do\n"
++	  "  _fd=$($T -S 2>/dev/null)\n"
+ 	  "  for C in RW_DROP RW_ODROP RW_SDROP; do\n"
+-	  "    $T -nL \"$C\" >/dev/null 2>&1 || continue\n"
+-	  "    _cs=$($T -S \"$C\" 2>/dev/null)\n"
++	  "    _cs=$(echo \"$_fd\" | grep -e \"^-N $C\\$\" -e \"^-A $C \")\n"
++	  "    [ -n \"$_cs\" ] || continue\n"
+ 	  "    case \"$(echo \"$_cs\" | tail -1)\" in\n"
+ 	  "      \"-A $C -j DROP\") ;;\n"
+ 	  "      *) FAIL=\"$FAIL chain-tail:$T/$C\" ;;\n"
+@@ -1198,10 +1265,10 @@ static void rwatch_gen(void)
+ 	  "  for HP in INPUT:REAPER_HOOK FORWARD:REAPER_HOOK_F OUTPUT:REAPER_HOOK_O; do\n"
+ 	  "    H=\"${HP%%:*}\"; C=\"${HP##*:}\"\n"
+ 	  "    case \"$H\" in FORWARD) _n=\"$FCNARROW_F\";; *) _n=\"$FCNARROW\";; esac\n"
+-	  "    $T -nL \"$C\" >/dev/null 2>&1 || continue\n"
++	  "    echo \"$_fd\" | grep -qx -- \"-N $C\" || continue\n"
+ 	  /* -S prints the policy line first, so our jump is at LINE 2 when it holds
+ 	    * rule position 1. Anchored, so -j REAPER_HOOK never matches _F / _O. */
+-	  "    _hs=$($T -S \"$H\" 2>/dev/null)\n"
++	  "    _hs=$(echo \"$_fd\" | grep -- \"^-[PA] $H \")\n"
+ 	  "    _hn=$(echo \"$_hs\" | grep -n -- \"-j $C$\" | head -1 | cut -d: -f1)\n"
+ 	  "    if [ -z \"$_hn\" ]; then CHDRIFT=\"$CHDRIFT $T/$H:unhooked\"; continue; fi\n"
+ 	  "    [ \"$_hn\" = 2 ] && continue\n"
+@@ -1238,6 +1305,29 @@ static void rwatch_gen(void)
+ 	  "    else FCTOL=\"$FCTOL $T/$H[$(echo $_tol)]\"; fi\n"
+ 	  "  done\n"
+ 	  "done\n"
++	  /* REAPER-HOOK-CHECK (review 2026-12-20 C-4): the loop above looks at the base-chain jump only, never at what a
++	   * front chain holds - a layer left out of it by a refused rule-by-rule load (hook.sh's fallback) went unseen.
++	   * hook.sh --check compares each front chain with the layer chains that exist (the list hook.sh builds) and
++	   * changes nothing. A layer creates its chain before its hook.sh run, so a tick can land in between: the
++	   * difference must hold on two ticks. The repair is hook.sh under the firewall lock, 600 s apart, two at most;
++	   * the count is forgotten after an hour in order (3f2's rules). */
++	  "if [ -x /tmp/reaper/hook.sh ] && [ \"$UP\" -ge \"$HEALGRACE\" ]; then\n"
++	  "  _kl=$(cat /tmp/reaper/hookc.at 2>/dev/null || echo 0); case \"$_kl\" in ''|*[!0-9]*) _kl=0;; esac\n"
++	  "  if _kd=$(sh /tmp/reaper/hook.sh --check 2>/dev/null); then\n"
++	  "    rm -f /tmp/reaper/hookc.miss 2>/dev/null; [ $((UP - _kl)) -ge 3600 ] && rm -f /tmp/reaper/hookc.n /tmp/reaper/hookc.at 2>/dev/null\n"
++	  "  elif [ ! -f /tmp/reaper/hookc.miss ]; then : > /tmp/reaper/hookc.miss\n"
++	  "  else\n"
++	  "    _kn=$(cat /tmp/reaper/hookc.n 2>/dev/null || echo 0); case \"$_kn\" in ''|*[!0-9]*) _kn=0;; esac\n"
++	  "    FAIL=\"$FAIL front-chain-content\"\n"
++	  "    if [ \"$_kn\" -ge 2 ]; then\n"
++	  "      [ \"$_kn\" = 2 ] && { echo 3 > /tmp/reaper/hookc.n 2>/dev/null; logger -p user.err -t rwatch \"Reaper front chains ($_kd) still lack the jump to a layer chain that exists after two loads - loading has STOPPED; restart the firewall\"; }\n"
++	  "    elif [ \"$_kn\" = 0 ] || [ $((UP - _kl)) -ge 600 ]; then\n"
++	  "      echo $UP > /tmp/reaper/hookc.at 2>/dev/null; echo $((_kn + 1)) > /tmp/reaper/hookc.n 2>/dev/null; rm -f /tmp/reaper/hookc.miss 2>/dev/null\n"
++	  "      logger -p user.warning -t rwatch \"Reaper front chains ($_kd) lack the jump to a layer chain that exists, on two checks - loading them again with hook.sh\"\n"
++	  "      reaper_lockrun /tmp/reaper/hook.sh >/dev/null 2>&1\n"
++	  "    fi\n"
++	  "  fi\n"
++	  "fi\n"
+ 	  /* Tolerated company in front of us is NOT a failure and must not be
+ 	   * repaired: re-pinning would push a required carve-out behind Gatekeeper.
+ 	   * Say it once per state change so it is on the record without becoming
+@@ -1361,7 +1451,7 @@ static void rwatch_gen(void)
+ 	  "  grep -q '^# network ' " REAPER_RG_APPLY " 2>/dev/null || return 0\n"
+ 	  "  _gf=; _gm=; [ -f " REAPER_RG_STATE " ] && read -r _gf _gm < " REAPER_RG_STATE "\n"
+ 	  "  if [ -z \"$_gm\" ]; then RGDRIFT='not loaded'\n"
+-	  "  elif [ \"$_gf\" != 0 ]; then RGDRIFT=\"$_gf rule(s) refused\"\n"
++	  "  elif [ \"$_gf\" != 0 ]; then RGDRIFT=\"$_gf rule(s) refused or jump(s) missing\"\n"
+ 	  "  elif [ \"$_gm\" != \"$(rg_state)\" ]; then RGDRIFT='rules missing or changed'; fi; }\n"
+ 	  "_rg_say() { [ -f /tmp/reaper/rguest.said ] || { : > /tmp/reaper/rguest.said; _ntf watch-critical \"$1\"; }; }\n"
+ 	  "RGDRIFT=''; [ \"$UP\" -ge \"$HEALGRACE\" ] && _rg_chk\n"
+@@ -1420,20 +1510,33 @@ static void rwatch_gen(void)
+ 	   * (a) "blocked so far" read the LIVE counter, which fold.sh zeroes every
+ 	   *     15 minutes - so a healthy box said 0 most of the time, and 0 is the
+ 	   *     one figure an operator quotes to conclude outbound blocking is dead.
+-	   *     Now banked OUT (/jffs/rwarden/counters, written by fold.sh) + live.
++	   *     Now the window's count (2026-12-20: read through blocks.sh win, below).
+ 	   * (b) an nvram read that hit _nv's 5 s ceiling came back EMPTY and took
+ 	   *     the same branch as 0, telling the operator to switch on logging that
+ 	   *     was already on. Empty is now its own state and says so. */
+-	  "        _ob=''; [ \"$(_nvc rwarden_stats_save)\" != 0 ] && _ob=$(awk '$1==\"OUT\"{print $2+0; exit}' /jffs/rwarden/counters 2>/dev/null)\n"
+-	  "        _od=$( { echo \"$_ob\"; iptables -nvxL RW_ODROP 2>/dev/null; ip6tables -nvxL RW_ODROP 2>/dev/null; } "
+-	  "| awk '/^[0-9]+$/{s+=$1} / DROP /{s+=$1} END{print s+0}')\n"
++	  /* REAPER-WARDEN-NOZERO (review 2026-12-20, plan X8): fold.sh no longer zeroes the rule counters, so "banked
++	   * OUT + the live counter" would count the banked packets twice. blocks.sh win is the one reader: the outbound
++	   * count of the statistics window (the store in RAM + what the counters gained since the last checkpoint) and
++	   * the window's start. No answer (its lock was busy) = said as such, never as 0. */
++	  "        _ob=$(sh /tmp/rwarden/blocks.sh win 2>/dev/null); _od=${_ob%% *}; _os=${_ob#* }\n"
++	  "        case \"$_od\" in ''|*[!0-9]*) _od='not read this tick'; _os='';; esac\n"
++	  /* review 2026-12-20 (O2, field report): "blocked in this statistics window: 42591612" against rule counters of
++	   * about 2,600 - both right: the rule counters hold the last quarter hour (fold.sh banks and zeroes them), the
++	   * banked OUT is everything since the window began, and with no reset interval the window is "since the
++	   * statistics were first kept". The line now names that start and the setting instead of "this window". */
++	  "        _ow=''\n"
++	  "        case \"$_os\" in ''|0|*[!0-9]*) _ow='since the statistics began' ;;\n"
++	  "          *) _ow=\"since $(date -d \"@$_os\" '+%Y-%m-%d %H:%M' 2>/dev/null || echo \"$_os\") (statistics kept: $(_nvc rwarden_reset | tr -cd 'a-z0-9'))\" ;; esac\n"
++	  "        case \"$_ow\" in *'kept: )') _ow=\"${_ow%kept: )}kept: until cleared)\" ;; esac\n"
++	  /* statistics saving off: the count is kept in RAM only and begins again at a restart of the router */
++	  "        [ \"$(_nvc rwarden_stats_save)\" = 0 ] && _ow=\"${_ow%% (statistics kept:*} (statistics are not saved)\"\n"
+ 	  "        _rl=$(_nvc rwarden_log)\n"
+ 	  "        if [ \"$_rl\" = 1 ]; then\n"
+-	  "          WOKEY=armed; WOMSG=\"armed and logging (prefix REAPER-WARDEN-OUT); blocked in this statistics window: $_od\"\n"
++	  "          WOKEY=armed; WOMSG=\"armed and logging (prefix REAPER-WARDEN-OUT); blocked $_ow: $_od\"\n"
+ 	  "        elif [ -z \"$_rl\" ]; then\n"
+-	  "          WOKEY=unread; WOMSG=\"armed; whether it is logging could not be read this tick (nvram did not answer) - blocked in this statistics window: $_od\"\n"
++	  "          WOKEY=unread; WOMSG=\"armed; whether it is logging could not be read this tick (nvram did not answer) - blocked $_ow: $_od\"\n"
+ 	  "        else\n"
+-	  "          WOKEY=nolog; WOMSG=\"armed but NOT logging - turn on 'Log blocked traffic' on the Warden page; blocked in this statistics window: $_od\"\n"
++	  "          WOKEY=nolog; WOMSG=\"armed but NOT logging - turn on 'Log blocked traffic' on the Warden page; blocked $_ow: $_od\"\n"
+ 	  "        fi\n"
+ 	  "      else\n"
+ 	  "        WOKEY=nochain; WOMSG='enabled for out/both but the RW_ODROP chain is ABSENT - nothing outbound is being dropped'\n"
+@@ -1487,7 +1590,10 @@ static void rwatch_gen(void)
+ 	   * HEALGRACE like the heals: early boot legitimately has half a table. */
+ 	  "# 3g) firewall witnesses (reaper_fwsim, advisory - never a FAILURE)\n"
+ 	  "if [ \"$UP\" -ge \"$HEALGRACE\" ] && [ -x /usr/bin/reaper_fwsim ]; then\n"
+-	  "  /usr/bin/reaper_fwsim --run >/dev/null 2>&1\n"
++	  /* T2 EB2 (review 2026-12-20 P-02, REAPER-FWSIM-SKIP): --if-changed - the walk runs only when the tables,
++	   * the set headers, the addresses, the routing rules or the listening ports changed since the last walk, and
++	   * at least hourly; a firewall build, an apply and the page's Re-run walk by themselves. */
++	  "  /usr/bin/reaper_fwsim --run --if-changed >/dev/null 2>&1\n"
+ 	  "  _wr=$(sed -n 's/.*\"summary\":{[^}]*\"red\":\\([0-9]*\\).*/\\1/p' /tmp/reaper/fwstatus.json 2>/dev/null | head -1)\n"
+ 	  "  if [ -n \"$_wr\" ] && [ \"$_wr\" -gt 0 ]; then\n"
+ 	  "    _wl=$(tr -d '\\n' < /tmp/reaper/fwstatus.json | sed 's/},{/}\\n{/g' | grep '\"state\":\"red\"' | sed 's/.*\"id\":\"\\([^\"]*\\)\".*\"rule\":\"\\([^\"]*\\)\".*/\\1 (\\2)/' | head -8 | tr '\\n' ';')\n"
+@@ -1516,6 +1622,13 @@ static void rwatch_gen(void)
+ 	  "  for _f in $_nvw; do [ -f \"/jffs/nvram/$_f\" ] && [ ! -L \"/jffs/nvram/$_f\" ] && chmod o-w \"/jffs/nvram/$_f\"; done\n"
+ 	  "  [ -f $RV_TMP/nvw.said ] || { logger -p user.warning -t rwatch \"removed write-for-everyone from /jffs/nvram: $(echo $_nvw) (a stock binary sets it when it rewrites the file; checked every tick)\"; : > $RV_TMP/nvw.said; }\n"
+ 	  "fi\n"
++	  "# 3g3) a unit that does not route (AiMesh node, access point): reverse-path filtering is on for every bridge\n"
++	  "if [ \"$(_nvc sw_mode)\" != 1 ]; then _rb=''\n"
++	  "  for _d in /proc/sys/net/ipv4/conf/br*; do [ -f \"$_d/rp_filter\" ] || continue; read -r _v < \"$_d/rp_filter\"; [ \"$_v\" = 1 ] || _rb=\"$_rb ${_d##*/}\"; done\n"
++	  "  if [ -n \"$_rb\" ]; then\n"
++	  "    [ -f $RV_TMP/rpf.said ] || { logger -p user.warning -t rwatch \"reverse-path filtering is off on:$_rb (this unit does not route: a device on that network could address the unit itself)\"; : > $RV_TMP/rpf.said; }\n"
++	  "  else rm -f $RV_TMP/rpf.said; fi\n"
++	  "fi\n"
+ 	  "# 3h) security review (advisory - never a FAILURE): what changed since the\n"
+ 	  "#     operator accepted a baseline - see _rv_run above\n"
+ 	  "if [ \"$UP\" -ge \"$HEALGRACE\" ] && [ ! -f /tmp/reaper_fw/armed ]; then _rv_run; fi\n"
+@@ -1539,10 +1652,10 @@ static void rwatch_gen(void)
+ 	  "      _nn=0; _nx=0\n"
+ 	  "      while IFS='|' read -r _ne _nm _nc; do\n"
+ 	  "        case \"$_nm\" in [0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]) ;; *) continue;; esac\n"
+-	  "        _nc=$(printf '%s' \"$_nc\" | cut -c1-32); [ -n \"$_nc\" ] || _nc='no name'\n"
++	  "        _nc=$(printf '%s' \"$_nc\" | tr -cd 'A-Za-z0-9 ._-' | cut -c1-32); [ -n \"$_nc\" ] || _nc='no name'\n"	/* review 2026-12-20 (D-4) */
+ 	  "        _nw=cable; [ \"$_ne\" = 10010 ] && _nw=Wi-Fi\n"
+ 	  "        _nn=$((_nn+1)); [ $_nn -le 5 ] || { _nx=$((_nx+1)); continue; }\n"
+-	  "        logger -t rwatch \"new device on the network: $_nc ($_nm), by $_nw\"; _ntf new-device \"$_nc ($_nm), by $_nw\"\n"
++	  "        logger -t rwatch \"new device on the network: $_nm, by $_nw, named \\\"$_nc\\\"\"; _ntf new-device \"$_nc ($_nm), by $_nw\"\n"
+ 	  "      done < /tmp/reaper/newdev.lst\n"
+ 	  "      [ $_nx = 0 ] || { logger -t rwatch \"$_nx more new device(s) on the network since the last check\"; _ntf device-burst \"$_nx more new devices since the last check\"; }\n"
+ 	  "      rm -f /tmp/reaper/newdev.lst\n"
+@@ -1693,23 +1806,52 @@ static void rwatch_gen(void)
+   "# probe (not the gateway ping above, which cannot tell a stale session from a\n"
+   "# first hop that merely ICMP-filters).\n"
+   "BOUNCE_MARK=/tmp/reaper/reaper_wan_bounced\n"
+-  "if [ \"$(_nvc reaper_wanbounce_enable)\" != 0 ] && [ ! -f \"$BOUNCE_MARK\" ]; then\n"
++  /* review 2026-12-20 (F-B2 / F-2, X19, owner: "off by default as long as it doesn't stop their WAN working"): the
++   * probe pinged 1.1.1.1 / 8.8.8.8 at every tick for ever. The RE-DIAL stays on (reaper_wanbounce_enable keeps its 1);
++   * its trigger is now what the router already knows: wanduck's "no internet activity" state (wanN_auxstate_t 2) AND,
++   * on two ticks in a row, the ppp interface sending while it receives nothing (a black hole; an idle line has both
++   * counts flat and never fires).
++   * REAPER-WANBOUNCE-LOCAL (2026-12-27): wanduck reaches that state only with its DNS or ping monitoring on - both off
++   * by default, never in load balance - so on factory settings the re-dial could not fire at all. Its state is asked
++   * for only where it is measured; without monitoring the packet counts decide, with 5 or more packets sent per check
++   * and none received. They are IP-level counts: LCP (0xc021) never reaches them (ppp_input() keeps it on the channel). The outside ping is only an extra confirmation, with reaper_wanbounce_ping on (WAN
++   * page, off). The block ends for the boot once it re-dialled (BOUNCE_MARK) or the line carried traffic both ways
++   * (BOUNCE_OK): the stale-session case is a cold-boot case. Still once per boot, still SIGHUP only. */
++  "BOUNCE_OK=/tmp/reaper/reaper_wan_ok; BOUNCE_CTR=/tmp/reaper/reaper_wan_ctr\n"
++  "if [ \"$(_nvc reaper_wanbounce_enable)\" != 0 ] && [ ! -f \"$BOUNCE_MARK\" ] && [ ! -f \"$BOUNCE_OK\" ]; then\n"
+   "  # primary unit = the first wanN_primary=1 (what wan_primary_ifunit() reads); the\n"
+   "  # unindexed wan_primary can go stale and name the idle unit (2026-12-08 field report)\n"
+   "  BU=0; [ \"$(_nv wan0_primary)\" = 1 ] || { [ \"$(_nv wan1_primary)\" = 1 ] && BU=1; }\n"
+   "  BPROTO=\"$(_nv wan${BU}_proto)\"; [ -n \"$BPROTO\" ] || BPROTO=\"$(_nvc wan_proto)\"\n"
+   "  BWS=\"$(_nv wan${BU}_state_t)\"; [ -n \"$BWS\" ] || BWS=\"$(_nv wan_state_t)\"\n"
+   "  if [ \"$BPROTO\" = pppoe ] && [ \"$BWS\" = 2 ]; then\n"
+-  "    # real-internet reachability: only a bounce if EVERY target is unreachable,\n"
+-  "    # so a single host being down or ICMP-filtered cannot trigger a false redial.\n"
+-  "    BT=\"$(_nvc wandog_target)\"; case \"$BT\" in ''|0.0.0.0) BT=1.1.1.1 ;; esac\n"
+-  "    if ! ping -c1 -W3 \"$BT\" >/dev/null 2>&1 && \\\n"
+-  "       ! ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 && \\\n"
+-  "       ! ping -c1 -W3 8.8.8.8 >/dev/null 2>&1; then\n"
++  "    BIF=\"$(_nv wan${BU}_pppoe_ifname)\"; case \"$BIF\" in ''|*[!a-z0-9._-]*) BIF=ppp${BU} ;; esac\n"
++  "    BTX=$(cat /sys/class/net/$BIF/statistics/tx_packets 2>/dev/null); BRX=$(cat /sys/class/net/$BIF/statistics/rx_packets 2>/dev/null)\n"
++  "    OTX=; ORX=; OHIT=0; [ -f \"$BOUNCE_CTR\" ] && read -r OTX ORX OHIT < \"$BOUNCE_CTR\"\n"
++  "    for _bv in BTX BRX OTX ORX OHIT; do eval \"_bx=\\$$_bv\"; case \"$_bx\" in ''|*[!0-9]*|0?*) [ \"$_bx\" = 0 ] || eval \"$_bv=\"; ;; esac; done\n"
++  "    [ -n \"$OHIT\" ] || OHIT=0\n"
++  "    BGO=0; BMON=0; BAUX=\"$(_nv wan${BU}_auxstate_t)\"\n"
++  "    if [ \"$(_nvc wans_mode)\" != lb ]; then { [ \"$(_nvc dns_probe)\" = 1 ] || [ \"$(_nvc wandog_enable)\" = 1 ] || [ \"$(_nv wan${BU}_ppp_echo)\" = 2 ]; } && BMON=1; fi\n"
++  "    if [ -n \"$BTX\" ] && [ -n \"$BRX\" ] && [ -n \"$OTX\" ] && [ -n \"$ORX\" ] && [ \"$BTX\" -ge \"$OTX\" ] && [ \"$BRX\" -ge \"$ORX\" ]; then\n"
++  "      if [ \"$BTX\" -gt \"$OTX\" ] && [ \"$BRX\" -gt \"$ORX\" ]; then\n"
++  "        : > \"$BOUNCE_OK\"; rm -f \"$BOUNCE_CTR\"; OHIT=-\n"	/* traffic both ways: the session is good, done for this boot */
++  "      elif [ $((BTX - OTX)) -ge 5 ] && { [ \"$BMON\" = 0 ] || [ \"$BAUX\" = 2 ]; }; then\n"
++  "        OHIT=$((OHIT + 1)); [ \"$OHIT\" -ge 2 ] && BGO=1\n"
++  "      else\n"
++  "        OHIT=0\n"
++  "      fi\n"
++  "    fi\n"
++  "    [ \"$OHIT\" = - ] || [ -z \"$BTX\" ] || [ -z \"$BRX\" ] || echo \"$BTX $BRX $OHIT\" > \"$BOUNCE_CTR\"\n"
++  "    # the outside confirmation, only when switched on: every target must be unreachable\n"
++  "    if [ \"$BGO\" = 1 ] && [ \"$(_nvc reaper_wanbounce_ping)\" = 1 ]; then\n"
++  "      BT=\"$(_nvc wandog_target)\"; case \"$BT\" in ''|0.0.0.0) BT=1.1.1.1 ;; esac\n"
++  "      { ping -c1 -W3 \"$BT\" >/dev/null 2>&1 || ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 || ping -c1 -W3 8.8.8.8 >/dev/null 2>&1; } && BGO=0\n"
++  "    fi\n"
++  "    if [ \"$BGO\" = 1 ]; then\n"
+   "      BPPID=\"$(cat /var/run/ppp-wan${BU}.pid 2>/dev/null)\"\n"
+   "      if [ -n \"$BPPID\" ]; then\n"
+   "        logger -p user.warning -t rwatch \"wan${BU} PPPoE link is up but no internet is reachable - forcing one pppd re-dial to clear a stale carrier session (reboot the ONT if this recurs)\"\n"
+-  "        : > \"$BOUNCE_MARK\"\n"
++  "        : > \"$BOUNCE_MARK\"; rm -f \"$BOUNCE_CTR\"\n"
+   "        kill -HUP \"$BPPID\" 2>/dev/null\n"
+   "      fi\n"
+   "    fi\n"
+@@ -1738,7 +1880,9 @@ static void rwatch_gen(void)
+   "BF=\n"
+   "for _u in 0 1 2 3; do [ \"$(_nv wl${_u}_bwfloor)\" = 1 ] && BF=1; done\n"
+   "# reaper v3.4.6: the node fit rides the same daemon (on by default; it idles without a node)\n"
+-  "[ \"$(_nvc amas_chanfit)\" = 1 ] && BF=1\n"
++  /* the same rule as reaper_meshchan_enabled(): on an AiMesh node (or outside router / access point mode) the fit has
++   * nothing to do and the daemon exits, so it was started and logged again on every run (field report, 2026-12-29) */
++  "case \"$(_nvc sw_mode)\" in 1|3) [ \"$(_nvc amas_chanfit)\" = 1 ] && [ \"$(_nv re_mode)\" != 1 ] && BF=1 ;; esac\n"
+   "if [ -n \"$BF\" ] && [ \"$(_nv wlready)\" = 1 ]; then\n"
+   "  pidof reaper_bwfloor >/dev/null 2>&1 || { logger -p user.warning -t rwatch \"reaper_bwfloor is not running with a minimum width configured - starting it\"; (/sbin/reaper_bwfloor >/dev/null 2>&1 &); }\n"
+   "fi\n"
+@@ -1795,7 +1939,8 @@ static void rwatch_gen(void)
+   "_dk rtrafd start_rtraf $_k 'the Traffic pages'\n"
+   "_k=0; [ $_kr = 1 ] && [ \"$(_nvc rchq_enable)\" = 1 ] && _k=1\n"
+   "_dk rchqd start_rchqd $_k 'the channel quality monitor'\n"
+-  "_k=0; [ $_kr = 1 ] && [ \"$(_nvc reaper_dns_v6names)\" = 1 ] && _k=1\n"
++  /* REAPER-V6N-ONDEMAND: the daemon leaves by itself while IPv6 is off, and takes its mark with it */
++  "_k=0; [ $_kr = 1 ] && [ \"$(_nvc reaper_dns_v6names)\" = 1 ] && [ -f /tmp/reaper/v6n.run ] && _k=1\n"
+   "_dk rv6names start_rv6names $_k 'IPv6 device names'\n"
+   "_k=0; [ $_kr = 1 ] && [ \"$(_nvc amas_bh_park)\" = 1 ] && _k=1\n"
+   "_dk amaspark start_amaspark $_k 'AiMesh backhaul parking'\n"
+@@ -1877,15 +2022,34 @@ static void rwatch_gen(void)
+ 	  "case \"$DS\" in *,slog,*)\n"
+ 	  "  if [ \"$VOLATILE\" = 0 ] && [ -r /tmp/syslog.log ]; then\n"
+ 	  "    # rstore append rotates syslog.mirror to .1 past 8 MB BEFORE appending (the v3.3.4 order), no-follow\n"
++	  /* review 2026-12-20 (H-B1 = P-26): the position was kept in /tmp only, so after a reboot the whole log that
++	   * survived in /jffs was appended to the mirror again; and at a rotation the lines the old file got after the
++	   * last tick were lost. The position is now "<lines> <id>" (id = the log's first line, hashed: which file it
++	   * is), kept in /tmp and beside the mirror (rstore put / get, never by path). A rotation appends the rest of
++	   * the old file (syslog.log-1, when its first line is the id) before the new one. No position anywhere (the
++	   * first run with this firmware): the whole log, as before - once. */
+ 	  "    CURN=$(wc -l < /tmp/syslog.log 2>/dev/null || echo 0)\n"
+-	  "    LASTN=$(cat /tmp/reaper/rhist.slogn 2>/dev/null || echo 0)\n"
+-	  "    case \"$LASTN\" in ''|*[!0-9]*) LASTN=0;; esac\n"
+-	  "    if [ \"$CURN\" -ge \"$LASTN\" ]; then\n"
++	  "    case \"$CURN\" in ''|*[!0-9]*) CURN=0;; esac\n"
++	  "    SLID=$(head -n 1 /tmp/syslog.log 2>/dev/null | md5sum | cut -c1-12)\n"
++	  "    LASTN=; LID=\n"
++	  "    [ -f /tmp/reaper/rhist.slogn ] && read -r LASTN LID < /tmp/reaper/rhist.slogn\n"
++	  "    if [ -z \"$LASTN\" ] && /usr/sbin/rstore get \"$BASE\" - syslog.mirror.pos /tmp/reaper/rhist.slogn 64 2>/dev/null; then read -r LASTN LID < /tmp/reaper/rhist.slogn; fi\n"
++	  "    case \"$LASTN\" in ''|*[!0-9]*|0?*) LASTN=; LID=;; esac\n"
++	  "    if [ -z \"$LASTN\" ]; then\n"
++	  "      /usr/sbin/rstore append \"$BASE\" - syslog.mirror 8388608 < /tmp/syslog.log 2>/dev/null\n"
++	  "    elif [ \"$LID\" = \"$SLID\" ] && [ \"$CURN\" -ge \"$LASTN\" ]; then\n"
+ 	  "      [ \"$CURN\" -gt \"$LASTN\" ] && tail -n +$((LASTN+1)) /tmp/syslog.log 2>/dev/null | head -n $((CURN-LASTN)) | /usr/sbin/rstore append \"$BASE\" - syslog.mirror 8388608 2>/dev/null\n"
+ 	  "    else\n"
++	  "      SLO=$(readlink -f /tmp/syslog.log 2>/dev/null)-1\n"
++	  "      if [ -r \"$SLO\" ] && [ ! -L \"$SLO\" ] && [ \"$(head -n 1 \"$SLO\" 2>/dev/null | md5sum | cut -c1-12)\" = \"$LID\" ]; then\n"
++	  "        tail -n +$((LASTN+1)) \"$SLO\" 2>/dev/null | /usr/sbin/rstore append \"$BASE\" - syslog.mirror 8388608 2>/dev/null\n"
++	  "      fi\n"
+ 	  "      /usr/sbin/rstore append \"$BASE\" - syslog.mirror 8388608 < /tmp/syslog.log 2>/dev/null\n"
+ 	  "    fi\n"
+-	  "    echo \"$CURN\" > /tmp/reaper/rhist.slogn\n"
++	  "    if [ \"$CURN $SLID\" != \"$LASTN $LID\" ]; then\n"	/* REAPER-MIRROR-POS-CHANGED: a put is a synced file on the store */
++	  "      echo \"$CURN $SLID\" > /tmp/reaper/rhist.slogn\n"
++	  "      /usr/sbin/rstore put \"$BASE\" - syslog.mirror.pos /tmp/reaper/rhist.slogn 2>/dev/null\n"
++	  "    fi\n"
+ 	  "  fi ;;\n"
+ 	  "esac\n"
+ 	  /* rwatch reports through syslog and the /tmp/reaper state files, never
+diff --git a/release/src/router/rc/sdn.c b/release/src/router/rc/sdn.c
+index 24329632074..8ccc6df05ec 100644
+--- a/release/src/router/rc/sdn.c
++++ b/release/src/router/rc/sdn.c
+@@ -1362,10 +1362,14 @@ static int _gen_sdn_dnsmasq_conf(const MTLAN_T *pmtl, char *config_file, const s
+ 
+ 		if (have_dhcp)
+ 		{
+-			/* review 2026-11-11 (D-6): dhcp-broadcast = answer a client that has no address yet by broadcast. dnsmasq
+-			 * otherwise writes the client into the ARP table for every such reply (SIOCSARP), a call that waits
+-			 * for the kernel's network configuration lock, so anything holding that lock held up DHCP. */
+-			fprintf(fp, "dhcp-authoritative\ndhcp-broadcast\n");
++			/* REAPER-DHCP-DIRECT (2026-12-28, field report): no dhcp-broadcast line. From 2026-11-11 (review D-6) it
++			 * was written here, so that dnsmasq need not put a client without an address into the ARP table for its
++			 * reply (SIOCSARP waits for the kernel's network configuration lock). The price was paid on Wi-Fi: a
++			 * broadcast is sent once, to no station in particular, and is never repeated, so a station that misses
++			 * broadcasts (asleep, far away, behind on the group key) got no OFFER and no ACK however often it
++			 * asked. The reply goes to the client itself again, as upstream does; a client that asks for a
++			 * broadcast reply still gets one. */
++			fprintf(fp, "dhcp-authoritative\n");
+ 		}
+ 		else
+ 		{
+diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index d03c9376d64..8bb13af4495 100644
+--- a/release/src/router/rc/services.c
++++ b/release/src/router/rc/services.c
+@@ -1596,7 +1596,7 @@ void gen_apmode_dnsmasq(void)
+ 	if (nvram_get_int("dhcpd_send_wpad")) {
+ 		fprintf(fp,"dhcp-option=lan,252,\n");
+ 	}
+-	fprintf(fp,"dhcp-authoritative\ndhcp-broadcast\n");	/* review 2026-11-11 (D-6): see rc/sdn.c */
++	fprintf(fp,"dhcp-authoritative\n");	/* REAPER-DHCP-DIRECT (2026-12-28): the reply goes to the client itself, see rc/sdn.c */
+  	fprintf(fp,"listen-address=127.0.0.1,%s\n",nvram_conf_safe_get("lan_ipaddr"));
+  	fprintf(fp,"no-dhcp-interface=%s\n",nvram_conf_safe_get("lan_ifname"));
+ 
+@@ -1852,7 +1852,7 @@ void start_dnsmasq(void)
+ 				/* Gateway */
+ 				fprintf(fp, "dhcp-option=lan,3,%s\n", lan_ipaddr);
+ 				/* Faster for moving clients, if authoritative */
+-				fprintf(fp, "dhcp-authoritative\ndhcp-broadcast\n");	/* review 2026-11-11 (D-6) */
++				fprintf(fp, "dhcp-authoritative\n");	/* REAPER-DHCP-DIRECT: see rc/sdn.c */
+ 				/* caching */
+ 				fprintf(fp, "cache-size=1500\n"
+ 					    "no-negcache\n");
+@@ -2409,7 +2409,7 @@ void start_dnsmasq(void)
+ 			fprintf(fp, "dhcp-lease-max=%d\n", i);
+ #endif
+ 
+-		fprintf(fp, "dhcp-broadcast\n");	/* review 2026-11-11 (D-6): see rc/sdn.c; its own line, above the brace-less if below */
++		/* REAPER-DHCP-DIRECT (2026-12-28): the line that asked for broadcast replies stood here, see rc/sdn.c */
+ 		/* Faster for moving clients, if authoritative */
+ 		if (nvram_get_int("dhcpd_auth") >= 0)
+ 			fprintf(fp, "dhcp-authoritative\n");
+@@ -2669,6 +2669,7 @@ void start_dnsmasq(void)
+ 	rednsd_dnr_mark();	/* 2026-11-10: what this config publishes by DHCP option 162 */
+ 	/* reaper 2026-10-21: a LAN or guest network change may move Encrypted DNS's listeners */
+ 	rednsd_refresh();
++	reaper_pbr_resv_sync();	/* REAPER-PBR-V6DEV: a changed reservation renames the devices of a source rule */
+ 	TRACE_PT("end\n");
+ }
+ 
+@@ -3961,6 +3962,7 @@ void start_ipv6(void)
+ 		break;
+ 	}
+ #endif
++	rv6names_kick();	/* REAPER-V6N-ONDEMAND: IPv6 device names, when IPv6 was switched on after the services start */
+ }
+ 
+ void stop_ipv6(void)
+@@ -4597,6 +4599,23 @@ start_hspotap(void)
+ #endif
+ 
+ 
++#ifdef RTCONFIG_AMAS_ADTBW
++/* 2026-12-22 REAPER-ADTBW: the only way the open code starts the AiMesh width helper. It changes the upper 5 GHz radio
++ * between 80 and 160 MHz by the nodes' signal, and by itself after a radar detection. reaper_adtbw=0 (MLO page)
++ * leaves it stopped. BQ16 Pro: never started - no radio is assigned to it there and the one it falls back to is a
++ * 6 GHz radio, where it has nothing to do. */
++void reaper_adtbw_start(void)
++{
++#ifndef BQ16_PRO
++	if (!nvram_match("reaper_adtbw", "0")) {
++		start_amas_adtbw();
++		return;
++	}
++#endif
++	stop_amas_adtbw();
++}
++#endif
++
+ #ifdef RTCONFIG_WLCEVENTD
+ int start_wlceventd(void)
+ {
+@@ -5654,6 +5673,28 @@ static void ddns_tunbkr_rule(int add)
+ }
+ 
+ // TODO: handle wan0 only now
++#ifdef RTCONFIG_GETREALIP
++/* REAPER-REALIP-SWITCH (review 2026-12-20, F-1): may DDNS use the looked-up outside address of this WAN?
++ * 0 = the lookup is switched off: the WAN interface's own address is used, as on a build without the lookup
++ * (and what an earlier lookup stored is dropped). 1 = it is on; when no answer is stored yet (the switch was
++ * turned on after the WAN came up) the lookup is run now, once, and waited for. */
++static int reaper_realip_want(const char *prefix)
++{
++	char tmp[64];
++
++	if (!nvram_get_int("reaper_realip")) {
++		if (nvram_get_int(strcat_r(prefix, "realip_state", tmp)) != 0) {
++			nvram_set(strcat_r(prefix, "realip_state", tmp), "0");
++			nvram_set(strcat_r(prefix, "realip_ip", tmp), "");
++		}
++		return 0;
++	}
++	if (nvram_get_int(strcat_r(prefix, "realip_state", tmp)) != 2 && nvram_get_int("link_internet") == 2)
++		eval("getrealip.sh");
++	return 1;
++}
++#endif
++
+ int
+ start_ddns(char *caller, int isAidisk)
+ {
+@@ -5828,6 +5869,9 @@ start_ddns(char *caller, int isAidisk)
+ #ifdef RTCONFIG_INADYN
+ 	if (wan_public) { // private WAN IP
+ #ifdef RTCONFIG_GETREALIP
++		if (!reaper_realip_want(prefix)) {
++			/* REAPER-REALIP-SWITCH: the lookup is off - go on with the WAN interface's address */
++		} else
+ 		if (nvram_get_int(strcat_r(prefix, "realip_state", tmp)) == 2) {
+ 			wan_ip = nvram_safe_get(strcat_r(prefix, "realip_ip", tmp));
+ 			/* use External WAN IP */
+@@ -9128,9 +9172,9 @@ void start_upnp(void)
+ 				/* Provide real IP when in dual NAT situation */
+ #ifdef RTCONFIG_GETREALIP
+ 				strcat_r(prefix, "realip_state", tmp);
+-				if (nvram_get_int(tmp) != 2)
++				if (nvram_get_int("reaper_realip") && nvram_get_int(tmp) != 2)	/* REAPER-REALIP-SWITCH: no wait for a lookup that is off */
+ 					sleep(5);
+-				if (nvram_get_int(tmp) == 2)
++				if (nvram_get_int("reaper_realip") && nvram_get_int(tmp) == 2)
+ 					fprintf(f, "ext_ip=%s\n", nvram_safe_get(strcat_r(prefix, "realip_ip", tmp)));
+ #endif
+ 
+@@ -15277,7 +15321,7 @@ start_services(void)
+ 	start_nfcm();
+ #endif
+ #ifdef RTCONFIG_AMAS_ADTBW
+-	start_amas_adtbw();
++	reaper_adtbw_start();
+ #endif
+ #if defined(RTCONFIG_AMAS) && defined(RTCONFIG_VIF_ONBOARDING)
+ 	set_onboarding_vif_status();
+@@ -19924,7 +19968,7 @@ _dprintf("multipath(%s): unit_now: (%d, %d, %s), unit_next: (%d, %d, %s).\n", mo
+ 			start_wlcconnect();
+ #endif
+ #ifdef RTCONFIG_AMAS_ADTBW
+-			start_amas_adtbw();
++			reaper_adtbw_start();
+ #endif
+ 			/* reaper v3.2.8: a wireless restart clears the driver's puncture pattern
+ 			 * (measured) - put it back once the radios are up again. The dynamic
+@@ -22951,6 +22995,7 @@ retry_wps_enr:
+ 		if (strlen(script) == 10) {
+ 			if (action & RC_SERVICE_STOP) stop_ovpn_client(safe_atoi(&script[9]));
+ 			if (action & RC_SERVICE_START) start_ovpn_client(safe_atoi(&script[9]));
++			rednsd_refresh();	/* REAPER-PBR-ENCDNS: who a tunnel's DNS server answers may have changed */
+ 		}
+ 	}
+ 	else if (strncmp(script, "vpnserver" ,9) == 0) {
+@@ -22997,6 +23042,7 @@ retry_wps_enr:
+ 			 * the VPN client page fires when that switch is saved. */
+ 			reaper_pbr_regen();
+ 			file_unlock(lock);
++			rednsd_refresh();	/* REAPER-PBR-ENCDNS: who a tunnel's DNS server answers may have changed */
+ #ifdef RTCONFIG_MULTILAN_CFG
+ 			/* reaper 2026-11-15: guest-network exits follow VPN Director and the
+ 			 * OpenVPN redirect mode (rc/reaper_guest.c rg_policy_vpn); taken after
+@@ -23123,6 +23169,7 @@ retry_wps_enr:
+ 	{
+ 		if(action & RC_SERVICE_STOP) stop_mdns();
+ 		if(action & RC_SERVICE_START) start_mdns();
++		gk_io_refresh();	/* REAPER-GKIO: discovery switched on or off */
+ 	}
+ #endif
+ 
+@@ -23370,6 +23417,7 @@ retry_wps_enr:
+ 	{
+ 		if(action & RC_SERVICE_STOP) stop_rednsd();
+ 		if(action & RC_SERVICE_START) start_rednsd();
++		gk_io_refresh();	/* REAPER-GKIO: encrypted DNS switched on or off */
+ 	}
+ 	/* reaper 2026-10-21 Wallguard. restart_wallguard = the switch / subscription; the other verbs
+ 	 * never restart anything: update downloads + rebuilds, rebuild recompiles from the lists
+@@ -23532,7 +23580,7 @@ retry_wps_enr:
+ 	}
+ 	else if (strcmp(script, "reaper_pbr_apply") == 0)	/* v2.6.7: apply the DRAFT and arm commit-confirm */
+ 	{
+-		if(action & RC_SERVICE_START) reaper_pbr_apply();
++		if(action & RC_SERVICE_START) { reaper_pbr_apply(); rednsd_refresh(); }	/* REAPER-PBR-ENCDNS */
+ 	}
+ 	else if (strcmp(script, "reaper_pbr_confirm") == 0)	/* keep the armed rules (the only path that writes flash) */
+ 	{
+@@ -23540,16 +23588,16 @@ retry_wps_enr:
+ 	}
+ 	else if (strcmp(script, "reaper_pbr_rollback") == 0)	/* revert to the last confirmed rules */
+ 	{
+-		if(action & RC_SERVICE_START) reaper_pbr_rollback();
++		if(action & RC_SERVICE_START) { reaper_pbr_rollback(); rednsd_refresh(); }	/* REAPER-PBR-ENCDNS */
+ 	}
+ 	else if (strcmp(script, "reaper_pbr_dns") == 0)	/* REAPER-PBR-DNS: the timed revert (rollback.sh, run by cron) asks for the exclusive-DNS chains to be rebuilt */
+ 	{
+-		if(action & RC_SERVICE_START) reaper_pbr_dns_refresh();
++		if(action & RC_SERVICE_START) { reaper_pbr_dns_refresh(); rednsd_refresh(); }
+ 	}
+ 	else if (strcmp(script, "reaper_pbr") == 0)	/* reaper v2.5.x ipset policy routing (boot / rulelist change / enable toggle) */
+ 	{
+ 		if(action & RC_SERVICE_STOP) stop_reaper_pbr();
+-		if(action & RC_SERVICE_START) { start_reaper_pbr(); reaper_pbr_dns_refresh(); }
++		if(action & RC_SERVICE_START) { start_reaper_pbr(); reaper_pbr_dns_refresh(); rednsd_refresh(); }
+ 	}
+ 	else if (strcmp(script, "rwatch") == 0)	/* reaper v1.8.8 watchdog */
+ 	{
+@@ -23742,7 +23790,8 @@ _dprintf("test 2. turn off the USB power during %d seconds.\n", reset_seconds[re
+ 			nvram_set(strcat_r(prefix, "realip_ip", tmp), "");
+ 		}
+ 		if(action & RC_SERVICE_START){
+-			_eval(getip, ">>/dev/null", 0, &pid);
++			if (nvram_get_int("reaper_realip"))	/* REAPER-REALIP-SWITCH */
++				_eval(getip, ">>/dev/null", 0, &pid);
+ 		}
+ 	}
+ #endif
+@@ -24557,6 +24606,7 @@ _dprintf("test 2. turn off the USB power during %d seconds.\n", reset_seconds[re
+ 			if (action & RC_SERVICE_STOP) stop_wgcall();
+ 			if (action & RC_SERVICE_START) start_wgcall();
+ 		}
++		rednsd_refresh();	/* REAPER-PBR-ENCDNS: who a tunnel's DNS server answers may have changed */
+ #if defined(RTCONFIG_BWDPI) && (defined(RTCONFIG_QCA) || defined(RTCONFIG_RALINK))
+ 		/* It's a workaround for QCA / MTK platform due to accelerator / module / vpn can't work together */
+ 		start_dpi_engine_service();
+@@ -25874,6 +25924,10 @@ _dprintf("nat_rule: the nat rule file was not ready. wait %d seconds...\n", retr
+ 	run_wgs_fw_nat_scripts();
+ 	run_wgc_fw_nat_scripts();
+ #endif
++	/* REAPER-NAT-HEAD (review 2026-12-20 C-B1): the reasserts above and the VPN DNS scripts each put their jump at
++	 * position 1 - the Reaper jumps go back first, in the order guest, Gatekeeper, rules engine (rc/reaper_hook.c).
++	 * The engine's own reassert runs detached and does the same after its load. */
++	reaper_nat_head();
+ 
+ 	if (ret != 0)
+ 		return nvram_get_int("nat_state");
+@@ -25908,6 +25962,19 @@ int stop_nat_rules(void)
+ 
+ 	_dprintf("%s: apply the redirect_rules state %d ret %d\n", __FUNCTION__, nat_state, ret);
+ 	rule_apply_checking("services", __LINE__, REDIRECT_RULES, ret);
++	/* REAPER-NAT-REASSERT-WANDOWN (2026-12-18, review 2026-11-30 section 5): the WAN-down redirect rules replace the
++	 * whole nat table too, and the file they come from holds no Reaper chain - so for as long as the "no Internet"
++	 * page was up, the guests' DNS redirect, the rules engine's nat chains and Gatekeeper's sinkhole / waiting-room
++	 * chain were gone (router reading 12-18: REAPER_GKN, 38 rules, is in the live table and not in /tmp/redirect_rules).
++	 * The same three calls as after start_nat_rules(), in the same order; each puts back only its own chain, at the
++	 * head of PREROUTING, so Reaper's rules are met before the redirect page's. Also after a refused load: each call
++	 * looks at what is live first. Then the fixed order of the three jumps, as there (REAPER-NAT-HEAD). */
++#ifdef RTCONFIG_MULTILAN_CFG
++	reaper_guest_nat_reassert();
++#endif
++	reaper_fw_nat_reassert();
++	gk_nat_reassert();
++	reaper_nat_head();
+ 
+ 	if (ret != 0)
+ 		return nvram_get_int("nat_state");
+@@ -26561,19 +26628,110 @@ void start_pc_block(void)
+ #endif
+ 
+ #ifdef RTCONFIG_TOR
++/* REAPER-TORDB-BEGIN (built on the host by test_tordb_copy_20261221.py)
++ * REAPER-TORDB (review 2026-12-20 F-7, T2 2026-12-21): Tor's cache folder is the tor user's (Tor drops to it), and root
++ * used to copy it to flash with `cp -a` (links kept) and, at the next start, run a recursive chown to tor over the flash copy
++ * - BusyBox's chown follows links, so a link the tor user planted (to /etc/shadow, say) handed root's file to it.
++ * Now root copies REGULAR files only, each opened without following a link and created afresh (O_EXCL) in a folder
++ * root has just made; links, folders, devices and anything larger than 64 MB are left behind. A <from> that is a link
++ * is refused. uid / gid: the owner the copies get (-1 = root's own; the flash copy stays root's, the copy in /tmp is
++ * handed to tor file by file through its own descriptor). Returns the number of files copied, -1 when nothing could be. */
++int reaper_tordb_copy(const char *from, const char *to, int uid, int gid)
++{
++	struct stat st;
++	DIR *d;
++	struct dirent *e;
++	int fd_from, fd_to, n = 0;
++	char cmd_to[512];
++
++	if (lstat(from, &st) != 0 || !S_ISDIR(st.st_mode))
++		return -1;
++	if (snprintf(cmd_to, sizeof(cmd_to), "%s", to) >= (int)sizeof(cmd_to))
++		return -1;
++	{
++		char *argv[] = { "rm", "-rf", cmd_to, NULL };	/* rm does not follow links; waited for (no pid pointer) */
++		_eval(argv, NULL, 0, NULL);
++	}
++	if (mkdir(to, 0700) != 0)
++		return -1;
++	if (lstat(to, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid())
++		return -1;
++	if (uid >= 0 && chown(to, (uid_t)uid, (gid_t)gid) != 0)
++		return -1;
++	if ((fd_from = open(from, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) < 0)
++		return -1;
++	if ((fd_to = open(to, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) < 0) {
++		close(fd_from);
++		return -1;
++	}
++	if ((d = fdopendir(dup(fd_from))) == NULL) {
++		close(fd_from); close(fd_to);
++		return -1;
++	}
++	while ((e = readdir(d)) != NULL) {
++		int in, out;
++		char buf[8192];
++		ssize_t r;
++		long long total = 0;
++
++		if (e->d_name[0] == '.' && (e->d_name[1] == '\0' || (e->d_name[1] == '.' && e->d_name[2] == '\0')))
++			continue;
++		if (fstatat(fd_from, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) || st.st_size > (64LL << 20))
++			continue;
++		if ((in = openat(fd_from, e->d_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) < 0)
++			continue;
++		if (fstat(in, &st) != 0 || !S_ISREG(st.st_mode)) {
++			close(in);
++			continue;
++		}
++		if ((out = openat(fd_to, e->d_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) < 0) {
++			close(in);
++			continue;
++		}
++		while ((r = read(in, buf, sizeof(buf))) > 0 && total <= (64LL << 20)) {
++			if (write(out, buf, (size_t)r) != r)
++				break;
++			total += r;
++		}
++		if (uid >= 0 && fchown(out, (uid_t)uid, (gid_t)gid) != 0) {
++			close(out); close(in);
++			unlinkat(fd_to, e->d_name, 0);
++			continue;
++		}
++		close(out);
++		close(in);
++		n++;
++	}
++	closedir(d);
++	close(fd_from);
++	close(fd_to);
++	return n;
++}
++
++/* a regular file at <path>, not through a link */
++int reaper_tordb_regular(const char *path)
++{
++	struct stat st;
++	return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
++}
++/* REAPER-TORDB-END */
++
+ void stop_Tor_proxy(void)
+ {
+-	if (pids("Tor"))
++	/* REAPER-TOR-NOSLEEP (review 2026-12-20 P-27 / F-P4): the second's wait is for a Tor that was running - with none
++	 * there is nothing to wait for (it cost a second at every boot and every shutdown with Tor off) */
++	if (pids("Tor")) {
+ 		killall("Tor", SIGTERM);
+-	sleep(1);
++		sleep(1);
++	}
+ 	remove("/tmp/torlog");
+ 
+ #if (defined(RTCONFIG_JFFS2)||defined(RTCONFIG_BRCM_NAND_JFFS2))
+-	if (f_exists("/tmp/.tordb/cached-microdesc-consensus") &&
+-	    !f_exists("/jffs/.tordb/cached-microdesc-consensus"))
++	if (reaper_tordb_regular("/tmp/.tordb/cached-microdesc-consensus") &&
++	    !reaper_tordb_regular("/jffs/.tordb/cached-microdesc-consensus"))
+ 	{
+ 		//logmessage("Tor", "Backing up database");
+-		eval("cp", "-fa", "/tmp/.tordb", "/jffs/.tordb");
++		reaper_tordb_copy("/tmp/.tordb", "/jffs/.tordb", -1, -1);	/* REAPER-TORDB: regular files, root's on flash */
+ 	}
+ #endif
+ }
+@@ -26599,18 +26757,17 @@ void start_Tor_proxy(void)
+ 		return;
+ 
+ #if (defined(RTCONFIG_JFFS2)||defined(RTCONFIG_BRCM_NAND_JFFS2))
+-	if (stat("/jffs/.tordb/cached-microdesc-consensus", &mdstat_jffs) != -1) {
++	/* REAPER-TORDB: lstat - a link here is not the cache (stat used to read the link's target and its owner) */
++	if (lstat("/jffs/.tordb/cached-microdesc-consensus", &mdstat_jffs) != -1 && S_ISREG(mdstat_jffs.st_mode)) {
+ 		if(difftime(time(NULL), mdstat_jffs.st_mtime) > 60*60*24*7) {
+ 			logmessage("Tor", "Removing stale DB backup");
+ 			eval("rm", "-rf", "/jffs/.tordb");
+-		} else if (!f_exists("/tmp/.tordb/cached-microdesc-consensus")) {
++		} else if (!reaper_tordb_regular("/tmp/.tordb/cached-microdesc-consensus")) {
+ 			_dprintf("Tor: restore microdescriptor directory\n");
+-			pw = getpwuid(mdstat_jffs.st_uid);
+-			if ((pw) && (strcmp(pw->pw_name, "tor"))){
+-				eval("chown", "-R", "tor.tor","/jffs/.tordb");
+-			}
+-			eval("cp", "-fa", "/jffs/.tordb", "/tmp/.tordb");
+-			sleep(1);
++			/* REAPER-TORDB: the flash copy stays root's; the copy in /tmp is handed to tor file by file (no recursive chown) */
++			pw = getpwnam("tor");
++			if (pw)
++				reaper_tordb_copy("/jffs/.tordb", "/tmp/.tordb", (int)pw->pw_uid, (int)pw->pw_gid);
+ 		}
+ 	}
+ #endif
+diff --git a/release/src/router/rc/ssh.c b/release/src/router/rc/ssh.c
+index 9f5f2f6cc1c..5b1351dec1d 100644
+--- a/release/src/router/rc/ssh.c
++++ b/release/src/router/rc/ssh.c
+@@ -43,7 +43,9 @@ static int reaper_ssh_ecdsa_marked(void)
+ 	return f_read_string(SSH_ECDSA_MARK, b, sizeof(b)) > 0 && b[0] == SSH_ECDSA_GEN[0];
+ }
+ 
+-static void reaper_ssh_ecdsa_rekey(void)
++/* making: 1 = a new key is generated right after this (SSH on); 0 = SSH is off and no key is made now (review
++ * 2026-12-20, E-B4: the line said "replaced" in that case, though nothing replaced the deleted key until SSH is on) */
++static void reaper_ssh_ecdsa_rekey(int making)
+ {
+ 	int gone = 0;
+ 
+@@ -72,8 +74,10 @@ static void reaper_ssh_ecdsa_rekey(void)
+ 	if (!gone)
+ 		return;
+ 	f_write_string(SSH_ECDSA_ADOPT, "1\n", 0, 0600);
+-	if (gone & 2)
++	if ((gone & 2) && making)
+ 		logmessage("dropbear", "ECDSA host key replaced once (signing fix), the old key deleted; an SSH client that stored the old key will ask to accept the new one");
++	else if (gone & 2)
++		logmessage("dropbear", "ECDSA host key made before the signing fix deleted; SSH is off, a new key is made when SSH is switched on");
+ 	else
+ 		logmessage("dropbear", "the old ECDSA host key that an earlier build had set aside was deleted");
+ }
+@@ -95,11 +99,14 @@ static void check_host_keys()
+ 	if (!nojffs) {
+ 		if (!f_exists("/jffs/.ssh/dropbear_rsa_host_key"))
+ 			eval("dropbearkey", "-t", "rsa", "-f", "/jffs/.ssh/dropbear_rsa_host_key");
+-		reaper_ssh_ecdsa_rekey();	/* REAPER-SSH-ECDSA-REKEY */
++		reaper_ssh_ecdsa_rekey(1);	/* REAPER-SSH-ECDSA-REKEY */
+ 		if (!f_exists("/jffs/.ssh/dropbear_ecdsa_host_key"))
+ 			eval("dropbearkey", "-t", "ecdsa", "-f", "/jffs/.ssh/dropbear_ecdsa_host_key");
+-		if (!ssh_ecdsa_stuck && !reaper_ssh_ecdsa_marked() && f_exists(SSH_ECDSA_KEY))
+-			f_write_string(SSH_ECDSA_MARK, SSH_ECDSA_GEN, 0, 0600);
++		/* review 2026-12-20 (E-B4): the mark write is checked - an unwritten mark means the new key is replaced again
++		 * at the next start, and that is said once here instead of happening silently */
++		if (!ssh_ecdsa_stuck && !reaper_ssh_ecdsa_marked() && f_exists(SSH_ECDSA_KEY) &&
++		    f_write_string(SSH_ECDSA_MARK, SSH_ECDSA_GEN, 0, 0600) != (int)strlen(SSH_ECDSA_GEN))
++			reaper_log(LOG_ERR, "dropbear", "the ECDSA host key mark could not be written - the key will be replaced again at the next start");
+ 		if (!f_exists("/jffs/.ssh/dropbear_ed25519_host_key"))
+ 			eval("dropbearkey", "-t", "ed25519", "-f", "/jffs/.ssh/dropbear_ed25519_host_key");
+ 
+@@ -127,7 +134,7 @@ int start_sshd(void)
+ 
+ 	if (!nvram_get_int("sshd_enable")) {
+ 		/* REAPER-SSH-OLDKEY-GONE: with SSH off no key is made, and an old one is not left lying either */
+-		reaper_ssh_ecdsa_rekey();
++		reaper_ssh_ecdsa_rekey(0);
+ 		return 0;
+ 	}
+ 
+diff --git a/release/src/router/rc/wan.c b/release/src/router/rc/wan.c
+index f4b750ed2a3..f0430f35716 100644
+--- a/release/src/router/rc/wan.c
++++ b/release/src/router/rc/wan.c
+@@ -4750,8 +4750,22 @@ NOIP:
+ 		char *getip[] = {"getrealip.sh", NULL};
+ 		pid_t pid;
+ 
+-		//_eval(getip, ">>/tmp/log.txt", 0, &pid);
+-		_eval(getip, ">>/dev/null", 0, &pid);
++		/* REAPER-REALIP-SWITCH (review 2026-12-20, F-1): every WAN-up asked public STUN servers (Mozilla, Google,
++		 * Cloudflare) for the outside address - with no switch, on a default router, for two features that are off
++		 * by default (DDNS and UPnP behind another router). The router contacts no outside host by itself: the
++		 * lookup runs only while reaper_realip is 1 (DDNS page, off by default). Off: what an earlier lookup stored
++		 * goes, so nothing reads a stale answer. */
++		if (nvram_get_int("reaper_realip"))
++			_eval(getip, ">>/dev/null", 0, &pid);
++		else {
++			char rp_pfx[16], rp_tmp[48];
++
++			snprintf(rp_pfx, sizeof(rp_pfx), "wan%d_", wan_unit);
++			if (nvram_get_int(strcat_r(rp_pfx, "realip_state", rp_tmp)) != 0) {
++				nvram_set(strcat_r(rp_pfx, "realip_state", rp_tmp), "0");
++				nvram_set(strcat_r(rp_pfx, "realip_ip", rp_tmp), "");
++			}
++		}
+ #endif
+ 	}
+ 
+diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
+index 19a2f20bddf..c26a1d23230 100644
+--- a/release/src/router/rc/watchdog.c
++++ b/release/src/router/rc/watchdog.c
+@@ -10679,7 +10679,7 @@ static void Tor_microdes_check() {
+ 		while (fgets(buf, sizeof(buf), f)) {
+ 			if ((p=strstr(buf, "now have enough directory")) == NULL) continue;
+ 			*p = 0;
+-			eval("cp", "-rfa", "/tmp/.tordb", "/jffs/.tordb");
++			reaper_tordb_copy("/tmp/.tordb", "/jffs/.tordb", -1, -1);	/* REAPER-TORDB (review 2026-12-20 F-7): regular files only */
+ 			break;
+ 		}
+ 		fclose(f);
+@@ -11638,6 +11638,69 @@ void check_mtd_data()
+  *	1. time-dependent service
+  */
+ 
++#if defined(RTCONFIG_AMAS) && defined(RTCONFIG_REAPER_LEGACY_BLOBS) && (defined(BQ16) || defined(BQ16_PRO))
++/* REAPER-BHFIX (2026-12-27, v4.2.0c; BQ16 and BQ16 Pro only until testers report).
++ *
++ * On an AiMesh node, wlc<band>_status tells the rest of the firmware whether that band carries the uplink:
++ * add_interface_for_acsd() (shared/sysdeps/broadcom/broadcom.c) keeps the channel picker off a radio whose key
++ * says "connected" (CH_SYNC_CONNECTED, 2) and hands the radio over for the other values. The AiMesh backhaul
++ * program of the firmware level this model came from (ASUS 102_39256) put the key back to "connected" on every
++ * pass while the uplink was up; the 102_39442 program this build carries writes it on connection events only. A
++ * key left at another value lets the picker choose a channel for a radio that has to follow its parent.
++ *
++ * The same repair, from the node's own state, every 30 s: the band whose station interface is the uplink in use
++ * (amas_ifname) and whose state is "connected" (amas_wlc<band>_state 2) gets wlc<band>_status 2, and
++ * wl<unit>_chsync is cleared when it is set - what the older program did. It needs two passes in a row, and it
++ * does nothing on the main router, during a Wi-Fi restart (wlready 0), for an Ethernet uplink, or for any other
++ * band. nvram reaper_bhfix=0 switches it off. One log line each time it corrects the key. */
++static void reaper_bhfix_check(void)
++{
++	static int held[4];
++	char key[40], uplink[32], own[32], was[16];
++	int i, unit;
++
++	if (nvram_get_int("re_mode") != 1 || nvram_match("reaper_bhfix", "0") || !nvram_get_int("wlready")) {
++		memset(held, 0, sizeof(held));
++		return;
++	}
++	strlcpy(uplink, nvram_safe_get("amas_ifname"), sizeof(uplink));
++	for (i = 0; i < 4; i++) {
++		snprintf(key, sizeof(key), "amas_wlc%d_unit", i);
++		unit = nvram_get(key) ? nvram_get_int(key) : get_unit_by_wlc_bandindex(i);
++		/* this band's station interface: as the backhaul program names it, else the radio's own name */
++		snprintf(key, sizeof(key), "amas_wlc%d_ifname", i);
++		strlcpy(own, nvram_safe_get(key), sizeof(own));
++		if (!own[0] && unit >= 0 && unit < 4) {
++			snprintf(key, sizeof(key), "wl%d_ifname", unit);
++			strlcpy(own, nvram_safe_get(key), sizeof(own));
++		}
++		if (strncmp(uplink, "wl", 2) != 0 || !own[0] || strcmp(own, uplink) != 0) {
++			held[i] = 0;
++			continue;
++		}
++		snprintf(key, sizeof(key), "amas_wlc%d_state", i);
++		if (nvram_get_int(key) != 2) {
++			held[i] = 0;
++			continue;
++		}
++		if (held[i] < 2 && ++held[i] < 2)
++			continue;
++		snprintf(key, sizeof(key), "wlc%d_status", i);
++		if (nvram_get_int(key) == 2)
++			continue;
++		strlcpy(was, nvram_get(key) ? nvram_safe_get(key) : "unset", sizeof(was));
++		nvram_set_int(key, 2);
++		if (unit >= 0 && unit < 4) {
++			snprintf(key, sizeof(key), "wl%d_chsync", unit);
++			if (nvram_get_int(key) != 0)
++				nvram_set_int(key, 0);
++		}
++		logmessage("reaper_bhfix", "AiMesh uplink %s (band %d) is connected but wlc%d_status was %s - set to 2 (connected), so the channel picker leaves this radio to its parent",
++			   uplink, i, i, was);
++	}
++}
++#endif
++
+ void watchdog(int sig)
+ {
+ 	int period;
+@@ -12038,6 +12101,9 @@ wdp:
+ 	reaper_softlockup_arm_check();	/* reaper v3.3.3 */
+ 	reaper_usbmon_check();		/* reaper v3.3.3: lost mount events, aborted flashes, a disk-less bus (rc/reaper_usbmon.c) */
+ 	reaper_store_check();		/* reaper 2026-10-18: pinned long-term store - adopt on upgrade, last seen */
++#if defined(RTCONFIG_AMAS) && defined(RTCONFIG_REAPER_LEGACY_BLOBS) && (defined(BQ16) || defined(BQ16_PRO))
++	reaper_bhfix_check();		/* REAPER-BHFIX 2026-12-27: an AiMesh node keeps its uplink band marked connected */
++#endif
+ #ifdef RTCONFIG_NEW_USER_LOW_RSSI
+ 	roamast_check();
+ #endif
+diff --git a/release/src/router/rom/apps_scripts/getrealip.sh b/release/src/router/rom/apps_scripts/getrealip.sh
+index f7ecdf733b3..68ede518438 100755
+--- a/release/src/router/rom/apps_scripts/getrealip.sh
++++ b/release/src/router/rom/apps_scripts/getrealip.sh
+@@ -1,7 +1,11 @@
+ #!/bin/sh
+ # use STUN to find the external IP.
+ 
+-servers="default stun.l.google.com:19302 stun.cloudflare.com:3478 stun1.l.google.com:19302 stun2.l.google.com:19302 stun3.l.google.com:19302 stun4.l.google.com:19302"
++# REAPER-REALIP-SWITCH (review 2026-12-20, F-1): the lookup is a setting (DDNS page), off by default; whoever starts
++# this script while it is off gets nothing sent. A server is always named: "default" was the host compiled into
++# ministun (stun.services.mozilla.com), asked first.
++[ "$(nvram get reaper_realip)" = "1" ] || exit 0
++servers="stun.cloudflare.com:3478 stun.l.google.com:19302 stun1.l.google.com:19302 stun2.l.google.com:19302 stun3.l.google.com:19302 stun4.l.google.com:19302"
+ prefixes="wan0_ wan1_"
+ 
+ which ministun >/dev/null || exit 1
+diff --git a/release/src/router/rom/apps_scripts/gettunnelip.sh b/release/src/router/rom/apps_scripts/gettunnelip.sh
+index 688d77d3cc3..f5aef34c3b5 100755
+--- a/release/src/router/rom/apps_scripts/gettunnelip.sh
++++ b/release/src/router/rom/apps_scripts/gettunnelip.sh
+@@ -3,7 +3,9 @@ INSTANCE=$1
+ PROTO=$2
+ METHOD=$3
+ 
+-http_servers="api.ipify.org ident.me"
++# review 2026-12-20 (F-B1 / F-3, owner D2): run only from the VPN status page's Refresh button; HTTPS only, no
++# redirect, at most 64 bytes back; an answer that is not an IPv4 address stores nothing; the value is quoted.
++http_servers="https://api.ipify.org https://ident.me"
+ stun_servers="stun.l.google.com:19302 stun.cloudflare.com:3478"
+ 
+ if [ "$PROTO" == "wireguard" ] ; then
+@@ -21,15 +23,21 @@ if [ "$METHOD" == "stun" ] ; then
+ 	done
+ else
+ 	for server in $http_servers; do
+-		result=$(/usr/sbin/curl -4 -m 5 -sf --interface $IFACE $server 2>/dev/null)
++		result=$(/usr/sbin/curl -4 -m 5 -sf --proto =https --max-redirs 0 --max-filesize 64 --interface "$IFACE" "$server" 2>/dev/null)
+ 		[ $? -eq 0 ] && break
+ 		result="unknown"
+ 	done
+ fi
+ 
+ 
++case "$INSTANCE" in [1-7]) ;; *) exit 1 ;; esac
++case "$result" in
++	*[!0-9.]*|'') exit 0 ;;
++	*.*.*.*) ;;
++	*) exit 0 ;;
++esac
+ if [ "$PROTO" == "wireguard" ] ; then
+-	nvram set "wgc${INSTANCE}_rip"=$result
++	nvram set "wgc${INSTANCE}_rip=$result"
+ else
+-	nvram set "vpn_client${INSTANCE}_rip"=$result
++	nvram set "vpn_client${INSTANCE}_rip=$result"
+ fi
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_note.sh b/release/src/router/rom/webs_scripts/reaper_webs_note.sh
+index 6fb3df451d4..26225e13d36 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_note.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_note.sh
+@@ -33,12 +33,14 @@ ver=$(echo "$info" | sed 's/.*Reaper_v//; s/[^0-9.].*//')
+ # - and falls back to the plain note of the same number, then to the pointer.
+ chan=$(nvram get webs_state_channel)
+ got=0
++# REAPER-FWUPD-CAP (review 2026-12-20 F-8): at most 256 KB into RAM; past it the download counts as failed
++get_note() { ( ulimit -c 0; ulimit -f 512; exec /usr/sbin/wget $wget_options "$1" -O "$NOTE_PATH" ); }
+ if [ "$chan" = "beta" ]; then
+-	/usr/sbin/wget $wget_options "$RAW_BASE/Reaper_v${ver}-beta.txt" -O "$NOTE_PATH"
++	get_note "$RAW_BASE/Reaper_v${ver}-beta.txt"
+ 	[ "$?" = "0" ] && [ -s "$NOTE_PATH" ] && got=1
+ fi
+ if [ "$got" != "1" ]; then
+-	/usr/sbin/wget $wget_options "$RAW_BASE/Reaper_v${ver}.txt" -O "$NOTE_PATH"
++	get_note "$RAW_BASE/Reaper_v${ver}.txt"
+ 	[ "$?" = "0" ] && [ -s "$NOTE_PATH" ] && got=1
+ fi
+ if [ "$got" != "1" ]; then
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_update.sh b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+index 8526a91e08f..41f460bba32 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_update.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_update.sh
+@@ -77,9 +77,12 @@ esac
+ 
+ echo "---- model=$model variant=$variant running=$cur_ver beta=$cur_beta ----" >> "$LOG"
+ 
+-/usr/sbin/wget $wget_options "$MANIFEST_URL" -O "$TMP"
++# REAPER-FWUPD-CAP (review 2026-12-20 F-8): /tmp is RAM, and nothing bounded what the server could send. 64 KB (128 blocks
++# of 512) is some ten times the manifest; past it the download is stopped and counts as failed, never as a short manifest
++( ulimit -c 0; ulimit -f 128; exec /usr/sbin/wget $wget_options "$MANIFEST_URL" -O "$TMP" )
+ if [ "$?" != "0" ] || [ ! -s "$TMP" ]; then
+ 	echo "---- manifest fetch failed ----" >> "$LOG"
++	rm -f "$TMP"
+ 	nvram set webs_state_error=1
+ 	nvram set webs_state_update=1
+ 	exit 0
+diff --git a/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh b/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
+index 3ff8c246770..748ffc9c5fa 100644
+--- a/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
++++ b/release/src/router/rom/webs_scripts/reaper_webs_upgrade.sh
+@@ -139,7 +139,9 @@ fi
+ echo "---- downloading $base ----" >> "$LOG"
+ logger -p user.info -t REAPER_UPGRADE "downloading $base"
+ # GNU wget; --output-file feeds ej_get_fwdl_percent (the page's progress bar)
+-/usr/sbin/wget -t 2 -T 30 --output-file="$WGET_LOG" "$url" -O "$DL"
++# REAPER-FWUPD-CAP (review 2026-12-20 F-8): no more than the size the manifest names (without one, the 120 MB the room check
++# above assumed) may arrive in RAM; the write past it ends the download, which then counts as failed
++( ulimit -c 0; ulimit -f $(( (${size:-125829120} + 511) / 512 )); exec /usr/sbin/wget -t 2 -T 30 --output-file="$WGET_LOG" "$url" -O "$DL" )
+ if [ "$?" != "0" ] || [ ! -s "$DL" ]; then
+ 	fail "download failed" 1
+ fi
+diff --git a/release/src/router/shared/defaults.c b/release/src/router/shared/defaults.c
+index b84f2432f41..97e6684cc17 100644
+--- a/release/src/router/shared/defaults.c
++++ b/release/src/router/shared/defaults.c
+@@ -3182,6 +3182,11 @@ struct nvram_tuple router_defaults[] = {
+ 	/* reaper v3.4.6: keep the channel picker on channels every registered AiMesh node can use (rc/reaper_meshchan.c);
+ 	 * ON by default - it changes nothing until a node is registered; the Wireless page has the switch */
+ 	{ "amas_chanfit", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++#if defined(RTCONFIG_AMAS_ADTBW) && !defined(BQ16_PRO)
++	/* 2026-12-22: 1 = the AiMesh helper that changes the upper 5 GHz radio between 80 and 160 MHz by the nodes'
++	 * signal runs (as shipped); 0 = it is not started, the radio keeps its own setting. The MLO page has the switch. */
++	{ "reaper_adtbw", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++#endif
+ 	/* review 2026-11-11 (C-5): ASUS's background-DFS rule (rc/sysdeps/init-broadcom.c). OFF by default = the radios
+ 	 * keep background DFS as every Reaper release shipped it; the Tweaks page has the switch */
+ 	{ "reaper_bgdfs_stock", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+@@ -3195,6 +3200,19 @@ struct nvram_tuple router_defaults[] = {
+ 	{ "reaper_dut_redir_proto", "https", CKN_STR8, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "reaper_dut_redir_host", "", CKN_STR64, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "reaper_dut_redir_port", "", CKN_STR8, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	/* review 2026-12-20 (field report R1): Administration > System > Local access - other names this router is reached
++	 * by (up to 8, space separated); the web server's host-name note does not log them. Empty by default; read by httpd
++	 * only, nothing restarts on a change. */
++	{ "reaper_host_names", "", CKN_STR512, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	/* review 2026-12-20 (F-2 / E-6, plan X19 / X24): WAN page > Connection checks - the watcher contacts no outside host
++	 * by itself. reaper_wanbounce_ping 1 = confirm the PPPoE stale-session re-dial with pings to 1.1.1.1 / 8.8.8.8 /
++	 * the network monitoring target (the re-dial itself, reaper_wanbounce_enable, stays on); reaper_v6probe 1 = judge
++	 * IPv6 internet by pinging two public resolvers. Off; read by the watcher at every check, nothing restarts. */
++	{ "reaper_wanbounce_ping", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	{ "reaper_v6probe", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	/* review 2026-12-20 (field report R2, owner D10): Warden page - one main-network IPv4 address (a LAN resolver such as
++	 * Unbound) whose DNS queries pass Warden's outbound COUNTRY rules; threat feeds still apply. Empty = none. */
++	{ "rwarden_dns_resolver", "", CKN_STR15, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "reaper_mdns_types", "", CKN_STR256, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* 2026-11-20 (owner): Tweaks > mDNS across networks, the service types relayed on the main side; "" = every type */
+ 	{ "reaper_ap_isolate_lan", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* 2026-11-19 (owner): AP Isolation of the main network - 0 Wi-Fi only, 1 Wi-Fi and LAN ports */
+ 	/* 2026-11-20 (owner): Network page - hold the Wi-Fi restart of a create / edit / switch-on until Apply now
+@@ -3223,6 +3241,7 @@ struct nvram_tuple router_defaults[] = {
+ 	/* 2026-10-10: the dashboard's LAN name resolution check (rc/rdnshc.c landns_*): status only, switch on the DNS
+ 	 * Failover page. Off at factory (owner 2026-10-12: every DNSMASQ switch on that page starts off; was on). */
+ 	{ "reaper_landns_enable", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	{ "reaper_realip", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* REAPER-REALIP-SWITCH (review 2026-12-20, F-1): ask a public STUN server for the outside address; OFF by default */
+ 	{ "reaper_landns_domain", "", CKN_STR128, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* the random label goes under this; empty = dns_probe_host */
+ 	{ "reaper_dns_strict", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* dnsmasq strict-order */
+ 	{ "reaper_dns_nocache", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* dnsmasq cache-size=0 */
+@@ -3274,6 +3293,7 @@ struct nvram_tuple router_defaults[] = {
+ 	{ "rnotify_enable", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* reaper 2026-12-09: Alerts master switch (GUI: Firewall > Alerts) */
+ 	{ "rnotify_ev", "", CKN_STR512, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* reaper 2026-12-09: Alerts - the events switched on, comma list; "-" = none; empty = the security set (EV_DEF in rnotify.sh) */
+ 	{ "rnotify_detail", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* reaper 2026-12-09: Alerts - 1 = messages name the device, address or setting; 0 = event, time and count only */
++	{ "rnotify_wo_excl", "", CKN_STR512, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* 2026-12-22: Alerts - devices left out of the Warden outbound alert, at most 16 MAC addresses, comma list */
+ 	{ "rnotify_ch", "", CKN_STR128, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* reaper 2026-12-09: Alerts - <channel>:<on>:<minimum severity 1-4>, comma list; channels ntfy tg mail hook */
+ 	/* reaper v1.9.2: PPPoE stale-session bounce (rides the rwatch tick, rc/rwatch.c). On a PPPoE WAN that is link-up (wanX_state_t==2) but has no reachable internet after boot, force ONE pppd SIGHUP re-dial to clear a stale carrier/OLT session (field GT-BE98 2026-08-20). At most once per boot (tmpfs latch); PPPoE-only; own 3-target probe so a single dead host can't false-trigger. */
+ 	{ "reaper_wanbounce_enable", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* master switch (default ON - one SIGHUP redial max per boot, PPPoE only) */
+@@ -4029,7 +4049,7 @@ struct nvram_tuple router_defaults[] = {
+ #ifdef RTCONFIG_SECURE_BY_DEFAULT
+ 	{ "http_enable", "2", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* 0:http 1:https 2:both */
+ #else
+-	{ "http_enable", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* 0: http */
++	{ "http_enable", "2", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* 0:http 1:https 2:both, on every model (G-3); a stored value is not touched */
+ #endif
+ 	{ "http_lanport", "80", CKN_STR5, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ #ifdef RTCONFIG_HTTPS
+diff --git a/release/src/router/shared/misc.c b/release/src/router/shared/misc.c
+index ac34445ed6a..ef9df0ef515 100644
+--- a/release/src/router/shared/misc.c
++++ b/release/src/router/shared/misc.c
+@@ -543,8 +543,10 @@ int restore_cert(void)
+ 	/* cert.crt is archived to /tmp/cert.tar and is used to export certificate. */
+ 	if (!f_exists("/etc/cert.crt"))
+ 		eval("ln", "-sf", HTTPD_ROOTCA_CERT, "/etc/cert.crt");
+-	/* generate certificate for lighttpd (AiCloud) */
+-	system("cat " HTTPD_KEY " " HTTPD_CERT " > " LIGHTTPD_CERTKEY);
++	/* REAPER-NO-CERTKEY (review 2026-12-20, E-1): stock joined the key and the certificate into /etc/server.pem
++	 * here for AiCloud's web server, through a shell redirect: mode 0644, at every boot - the web interface's
++	 * private key readable by every local account. Nothing in this firmware reads that file (AiCloud is not
++	 * built; the guest portal's server has no TLS lines), so it is no longer made. */
+ 
+ 	return !r;
+ }
+-- 
+2.25.1
+

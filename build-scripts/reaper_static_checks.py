@@ -1093,6 +1093,22 @@ def check_warden_outbound_log(router):
                 bad.append("a counter-zeroing loop omits RW_ODROP (`%s`) -- its "
                            "packets would be re-banked on every checkpoint"
                            % " ".join(chains))
+        # 2026-12-20 (REAPER-WARDEN-NOZERO, review C-B2): no Warden script zeroes a
+        # rule counter any more - fold.sh banks the difference to its last read.
+        # A `-Z` put back into a generated script (a string-literal line, not a
+        # comment) would rewrite the filter table outside the firewall lock and
+        # be read by every reader as "the chains were built anew".
+        if "REAPER-WARDEN-NOZERO" in src:
+            for ln in src.split("\n"):
+                if ln.lstrip().startswith('"') and re.search(r'ip6?tables -Z\b', ln):
+                    bad.append("a Warden script zeroes rule counters again (`%s`) -- "
+                               "the statistics are banked as differences; nothing "
+                               "may write the table for them" % ln.strip()[:60])
+                    break
+            if 'ch==\\"RW_DROP\\"||ch==\\"RW_SDROP\\"||ch==\\"RW_ODROP\\"' not in src:
+                bad.append("the shared counter reader's total no longer takes "
+                           "RW_ODROP -- outbound blocks would be missing from the "
+                           "total while still counted as outbound")
 
     # -- 5. the GUI viewer tells the three prefixes apart -------------------
     if os.path.isfile(page):

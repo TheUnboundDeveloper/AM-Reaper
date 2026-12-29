@@ -850,7 +850,7 @@ ok("if (!rview_seal_holds(base)) {" in seg(cgi, 'if (!strcmp(action, "ack_one"))
 ok('\\"enabled\\":%d,\\"seal\\":\\"%s\\",\\"rwatch\\":%d,\\"armed\\":%d,\\"error\\":\\"no report yet\\"' in cgi and "rview_seal_word[en ? rview_seal_state() : RVS_NONE]" in cgi,
    "web.c: the no-report answer carries the seal state, so the pages can paint it before the first run after a boot")
 ok('"rwatch_review_seal"' not in seg(web, "rcfg_flags[] = {", "\n};") and web.count("RVIEW_SEAL_NV") >= 6
-   and "nvram_unset(RVIEW_SEAL_NV);\n\t\tsystem(\"rm -rf /jffs/*\");" in web,
+   and "nvram_unset(RVIEW_SEAL_NV);\n\t\trbk_jffs_wipe();" in web,
    "web.c: the seal is not in the settings file; a full restore drops this router's seal with the /jffs it described")
 ok('{ "rwatch_review_seal"' not in defaults and '{ "rwatch_review", "0", CKN_STR1' in defaults and "nvram_set(RVIEW_SEAL_NV, v);" in web,
    "defaults.c: no row for the seal (state httpd writes, not a setting - nvram restore takes it by its rwatch_review prefix, which IS a row)")

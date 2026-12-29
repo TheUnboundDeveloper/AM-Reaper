@@ -68,7 +68,7 @@ try:
     g = cfun(rw, "static void rw_emit_geo_clean(FILE *f)"); vc = cfun(rw, "static int rw_valid_cc(")
     check("rw_emit_geo_clean is there, after the rules in apply.sh and ahead of the updater's save",
           bool(g) and rw.count("\trw_emit_geo_clean(f);") == 2 and rw.find("\trw_emit_geo_clean(f);") > rw.find("fprintf(f, REAPER_HOOK_RUN);")
-          and 0 < rw.rfind("\trw_emit_geo_clean(f);") < rw.find('": > " RW_SAVE ".tmp\\n"'))
+          and 0 < rw.rfind("\trw_emit_geo_clean(f);") < rw.find('"SVT=$TMP.sets; : > $SVT\\n"'))   # 2026-12-20: the copy is put together in RAM first
     if g:
         x = build("geoclean", "#define _GNU_SOURCE\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <ctype.h>\nstatic char *V;\nstatic char *nvram_safe_get(const char *k) { (void)k; return V; }\n"
                   + vc + g + "int main(int c, char **v) { V = c > 1 ? v[1] : \"\"; rw_emit_geo_clean(stdout); return 0; }\n")
@@ -94,8 +94,9 @@ logger() { echo "LOG $*"; }
 
     # ---- R-02: IPv6 behind a provider that drops ICMPv6 - the TCP probe was held out of v4.2.0 (owner 2026-12-19: the
     # router makes no new outbound request by itself). Section 1c stays ping-only and reports the fault as before.
-    i = wt.find('"  if ! ping6 -c1 -W3 2606:4700:4700::1111'); blk = shell(wt[i:wt.find('"# 2) loopback DNS', i)])
-    check("section 1c is there", i > 0 and "wan6-internet" in blk)
+    # review 2026-12-20 (E-6, X24): the ping itself now needs reaper_v6probe on (off at factory)
+    i = wt.find('"  if [ \\"$(_nvc reaper_v6probe)\\" = 1 ] && ! ping6 -c1 -W3 2606:4700:4700::1111'); blk = shell(wt[i:wt.find('"# 2) loopback DNS', i)])
+    check("section 1c is there, and pings only with reaper_v6probe on", i > 0 and "wan6-internet" in blk)
     check("section 1c makes no TCP or HTTPS connection (no curl, no nc, no wget): no new outbound request",
           not re.search(r"\b(curl|nc|wget)\b", blk) and "TCPPROBE" not in wt, blk[:400])
     check("section 1c: no ping answer = the wan6-internet fault, as in v4.1.0", 'FAIL=\\"$FAIL wan6-internet\\"' in wt[i:i + 400], wt[i:i + 400])

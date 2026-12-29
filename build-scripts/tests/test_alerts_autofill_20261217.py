@@ -51,6 +51,7 @@ function $(id){reg(root);if(!els[id])throw new Error('no element '+id);return el
 var root=mk('div');
 ['al_chs','al_evs','al_state','al_warn','al_msg','al_save','al_first'].forEach(function(i){var e=mk('div');e.id=i;root.appendChild(e);});
 ['al_en','al_detail'].forEach(function(i){var w=mk('span'),t=mk('span');t.id=i;t.className='tg';w.appendChild(t);root.appendChild(w);});
+var ReaperNames={refresh:function(){},byMac:function(m,d){return d;},macs:function(){return [];}};   // REAPER-ALERT-WOEXCL: the excluded devices' picker
 var document={createElement:mk,get activeElement(){return FOCUS;}},window={crypto:{getRandomValues:function(a){for(var i=0;i<a.length;i++)a[i]=(i*37+11)&255;}}};
 var REAPER_HTTPID='tok',rvTimer=null,rvEn=false,posts=[],AL_SRC={warden:'1',self:'1',dir:'both',dread:'1'};
 function rvLoad(){}

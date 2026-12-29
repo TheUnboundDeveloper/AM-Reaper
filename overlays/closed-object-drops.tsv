@@ -1,0 +1,35 @@
+# Closed objects per model: which ASUS GPL drop each model's closed objects come from (review 2026-12-20 G-2 (a) /
+# G-B4, BA8 2026-12-21). The one place a cut reads the closed-object level from; release/src-rt/target.mak and
+# rc/reaper_legacy_blobs_shim.c name the same drops in their comments, and build-scripts/tests/test_closed_object_drops.py
+# holds the three together. The source tree is 3006.102.10 at the ASUS GPL 102_40585 level.
+#
+# Columns (TAB-separated): MODEL, DROP (the drop of the Wi-Fi driver / dataplane / rc / httpd / mesh objects), WHERE
+# (canon = the objects are in the source tree; archive = overlays/<MODEL>-platform.tar.gz), LEGACY (yes = target.mak sets
+# REAPER_LEGACY_BLOBS=y: the compatibility layer supplies what the older objects lack), NOTE.
+# A model moves to a newer drop by re-importing its objects (as the GT-BE98 did): change its row, its target.mak block
+# and the shim comment together, and record what ASUS changed in between when it is known (G-2 (c) below).
+MODEL	DROP	WHERE	LEGACY	NOTE
+RT-BE96U	102_40585	canon	no	Merlin's blob merge d7c6a53e440 (2026-10-20)
+RT-BE86U	102_40585	canon	no	Merlin's blob merge bcb94d5b688 (2026-10-16)
+RT-BE88U	102_40585	canon	no	Merlin's blob merge efa0cdbfe2a (2026-10-16)
+GT-BE98_PRO	102_40585	canon	no	Merlin's blob merge f1f34c12be8 (2026-10-16)
+GT-BE98	102_40585	archive	no	re-imported 2026-11-16 (b827bd00e02); 20 objects from 102_39448 (the nvram line-break guard: rc, shared, cevent pair); bootloader objects and build-host tools from 102_39274
+GT-BE19000	102_39274	archive	yes	no newer GPL published for it; 26 closed web functions differ in size from 102_40585 (G-2)
+BQ16	102_39442	archive	yes	since 2026-12-02 (e38db1ae528; 102_39256 before); 16 closed web functions differ in size from 102_40585 (G-2); built by ASUS with AMAS_DIS_HASH_KEY_GEN_CHECK=y (kit factory key)
+BQ16_PRO	102_39442	archive	yes	since 2026-11-18 (2e640415896; 102_39256 before); as the BQ16
+RT-BE92U	unrecorded	canon	no	retired from the fleet after v3.1.2 (not built); its objects are the 3006.102.8-era tree's, never re-imported
+#
+# G-2 (c): the four closed web functions (httpd/prebuild/<MODEL>/web_hook.o) whose size difference against 102_40585 had
+# no reading. Bounded reading of 2026-12-21 (objdump with relocations, 102_39274 / 102_39442 against 102_40585): what
+# ASUS added, and why none of it can be reached on a Reaper build of these three models.
+#  safe_atoi (104 -> 160 bytes): 102_40585 returns 0 for a NULL string; the older copy hands NULL to strtol. It is the
+#    object's own copy of an older shutils.h inline: the open code uses today's header, which has the check. Its closed
+#    callers pass a field only after _vstrsep returned all three fields (do_get_nonce_cgi, find_httpd_nonce), after a
+#    NULL test (check_asus_downgrade_flag), or sit in handlers Reaper compiles out (Instant Guard, Surfshark).
+#  app_auth (416 -> 432): 102_40585 refuses a password whose encoded length exceeds 127 before set_enc_nvram. Nothing
+#    calls app_auth: no closed caller, and the open code only declares it.
+#  httpd_oauth_check (1032-1036 -> 1060): 102_40585 adds four NULL tests on fields of the decrypted JSON before strcmp /
+#    strtoul. Its only callers are the account-binding token handlers, built only with RTCONFIG_ACCOUNT_BINDING, which
+#    no model sets (release/src-rt/Makefile forces it off).
+#  gen_random_string_v2 (GT-BE19000 240 -> 168): 102_40585 moved the seeding into init_rand_seed() (4 bytes of
+#    /dev/urandom XOR the time, srand, on every call); the 102_39274 copy does the same inline. Same behaviour.

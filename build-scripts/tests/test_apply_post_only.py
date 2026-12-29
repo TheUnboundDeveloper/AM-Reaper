@@ -116,9 +116,10 @@ CASES = {
     "Reaper_GK.asp?mac=aa:bb:cc:dd:ee:ff": "/Reaper_GK.asp?mac=aa:bb:cc:dd:ee:ff",
     "Reaper_VPNServer.asp?tab=ovpn": "/Reaper_VPNServer.asp?tab=ovpn",
     "Reaper_Devices.asp": "/Reaper_Devices.asp",
-    "AiMesh.asp": "/AiMesh.asp", "SDN.asp": "/SDN.asp", "MLO.asp": "/MLO.asp", "APP_Installation.asp": "/APP_Installation.asp",
-    "Advanced_WWPS_Content.asp": "/Advanced_WWPS_Content.asp", "Main_ReaperDash.asp": "/Main_ReaperDash.asp",
-    "user1.asp": "/user1.asp", "Captive_Portal.asp": "/Captive_Portal.asp", "Logout.asp": "/Logout.asp",
+    # REAPER-FRAME-LIST (review 2026-12-20 B-1, 2026-12-22): stock names no page links to any more are not framed
+    "AiMesh.asp": "/Main_ReaperDash.asp", "SDN.asp": "/SDN.asp", "MLO.asp": "/Main_ReaperDash.asp", "APP_Installation.asp": "/Main_ReaperDash.asp",
+    "Advanced_WWPS_Content.asp": "/Main_ReaperDash.asp", "Main_ReaperDash.asp": "/Main_ReaperDash.asp",
+    "user1.asp": "/user1.asp", "Captive_Portal.asp": "/Main_ReaperDash.asp", "Logout.asp": "/Main_ReaperDash.asp",
     # the attack and its kin
     "start_apply.htm?action_mode=apply&sshd_enable=1&sshd_authkeys=ssh-ed25519+AAAA": "/Main_ReaperDash.asp",
     "start_apply.htm": "/Main_ReaperDash.asp", "start_apply2.htm?action_mode=apply": "/Main_ReaperDash.asp",
@@ -130,13 +131,13 @@ CASES = {
     "Reaper_System.asp?x=a/b": "/Main_ReaperDash.asp", "Reaper_System.asp?x=a+b": "/Main_ReaperDash.asp",
     "//evil.example/x.asp": "/Main_ReaperDash.asp", "javascript:alert(1)": "/Main_ReaperDash.asp",
     "/Reaper_System.asp": "/Main_ReaperDash.asp", "..\\x.asp": "/Main_ReaperDash.asp", "a/b.asp": "/Main_ReaperDash.asp",
-    "Reaper_System.asp#x": "/Main_ReaperDash.asp", "reaper_shell.asp": "/reaper_shell.asp", "": "/Main_ReaperDash.asp",
+    "Reaper_System.asp#x": "/Main_ReaperDash.asp", "reaper_shell.asp": "/Main_ReaperDash.asp", "": "/Main_ReaperDash.asp",
 }
 node = shutil.which("node")
 if not node:
     print("note: node not found - frameUrl() is pinned statically only")
 else:
-    js = "var DEFAULT_PAGE='Main_ReaperDash.asp';\n" + fu + "\nvar c=" + json.dumps(list(CASES.keys())) + ";var o={};c.forEach(function(p){o[p]=frameUrl(p);});console.log(JSON.stringify(o));\n"
+    js = "var DEFAULT_PAGE='Main_ReaperDash.asp';function inMenu(b){return b===DEFAULT_PAGE;}\n" + fu + "\nvar c=" + json.dumps(list(CASES.keys())) + ";var o={};c.forEach(function(p){o[p]=frameUrl(p);});console.log(JSON.stringify(o));\n"
     with tempfile.TemporaryDirectory() as td:
         p = os.path.join(td, "f.js"); open(p, "w").write(js)
         r = subprocess.run([node, p], capture_output=True, text=True, timeout=30)

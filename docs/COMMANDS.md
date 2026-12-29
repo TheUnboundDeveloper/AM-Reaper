@@ -1,6 +1,6 @@
 # Reaper — the commands, and what each one is for
 
-> **Doc status:** current as of **v3.6.5** · 2026-11-02 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
 
 Everything in [`build-scripts/`](../build-scripts) exists to make one of four
 things happen: **build an image**, **cut a rung**, **fan a rung out to the
@@ -95,7 +95,7 @@ The entry point for a release. It runs, in this order and no other:
    bump; the CI workflow writable; the documentation claims agreeing with the repo
    (see [Keeping the docs honest](#keeping-the-docs-honest)).
 2. `cut_rung.sh`
-3. **port** the rung onto the line's sibling branches (`REAPER_MODELS`), committing on each
+3. **port** the rung onto the sibling branches (`REAPER_MODELS`), committing on each
 4. **then** regenerate and gate the identity overlays
 
 **The order is not negotiable.** Regenerating an overlay *before* the port
@@ -117,7 +117,7 @@ It never commits in the lean repo and never pushes anything, anywhere.
 A test build is not a cut. **Never cut a rung to test something**: a cut pins the
 version, the provenance and the CI, and unpicking one is real work. To test:
 
-- **locally** — `build_<model>.sh` with no `ship` argument. Builds and verifies,
+- **locally** — `build_be96u.sh` with no `ship` argument. Builds and verifies,
   copies nothing to the ladder.
 - **in the clean room** — dispatch **Actions → Build firmware from source** with
   `publish` **unticked**. Builds every model × variant you ask for from the

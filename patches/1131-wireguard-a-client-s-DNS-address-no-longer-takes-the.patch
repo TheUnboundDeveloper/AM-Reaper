@@ -1,0 +1,165 @@
+From 00499635e318cb942cd7ef7018f2d6eaa4059ade Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:22 -0500
+Subject: [PATCH] wireguard: a client's DNS address no longer takes the
+ router's own traffic into the tunnel
+
+The rule by destination address sent everything the router itself sends to that address through
+the tunnel, also its own DNS-over-TLS when the WAN DNS had the same address. A network bound to
+the client now asks through a socket tied to the tunnel, and one rule per address family matches
+such sockets only.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/vpnc_fusion.c | 68 ++++++++++++++++++++++++++++-
+ release/src/router/rc/wireguard.c   | 14 ++++++
+ 2 files changed, 80 insertions(+), 2 deletions(-)
+
+diff --git a/release/src/router/rc/vpnc_fusion.c b/release/src/router/rc/vpnc_fusion.c
+index cb7714a5b0b..f654c10da57 100644
+--- a/release/src/router/rc/vpnc_fusion.c
++++ b/release/src/router/rc/vpnc_fusion.c
+@@ -2598,9 +2598,31 @@ int write_vpn_fusion_mangle()
+ 	return 0;
+ }
+ 
++/* REAPER-WGDNS-BIND (field report 2026-12-29): the device of a WireGuard client, from the fixed index mapping
++ * (get_vpnx_by_vpnc_idx). 1 and dev = "wgcN" for a WireGuard client, else 0. */
++static int reaper_vpnc_wg_dev(const int vpnc_idx, char *dev, size_t sz)
++{
++#if defined(RTCONFIG_MULTILAN_CFG) && defined(RTCONFIG_WIREGUARD)
++	VPN_VPNX_T vpnx;
++
++	if (vpnc_idx > 0 && get_vpnx_by_vpnc_idx(&vpnx, vpnc_idx) && vpnx.proto == VPN_PROTO_WG && vpnx.unit > 0) {
++		snprintf(dev, sz, "%s%d", WG_CLIENT_IF_PREFIX, vpnx.unit);
++		return 1;
++	}
++#endif
++	if (sz)
++		dev[0] = 0;
++	return 0;
++}
++
++/* REAPER-WGDNS-BIND: a WireGuard client's servers are written bound to its tunnel ("server=<dns>@wgcN"), as
++ * OpenVPN's have been since 2026-10-30. The network bound to the client then asks through the tunnel by its
++ * socket, and no rule by destination address is needed (see _set_network_routing_rule). */
+ int _gen_vpnc_resolv_conf(const int vpnc_idx)
+ {
+-	return _gen_vpnc_resolv_conf_dev(vpnc_idx, NULL);
++	char dev[IFNAMSIZ];
++
++	return _gen_vpnc_resolv_conf_dev(vpnc_idx, reaper_vpnc_wg_dev(vpnc_idx, dev, sizeof(dev)) ? dev : NULL);
+ }
+ 
+ /* 2026-10-30: dev = the tunnel these servers must be asked through
+@@ -2680,11 +2702,25 @@ int vpnc_set_iif_routing_rule(const int vpnc_idx, const char *br_ifname)
+ #define REAPER_VPNC_DNS_RULES_MAX 16
+ void vpnc_purge_dns_rules(const int vpnc_idx)
+ {
+-	char id_str[8], priority[8];
++	char id_str[8], priority[8], wgdev[IFNAMSIZ];
+ 	char *fam[2] = { "-4", "-6" };
+ 	int i, f, n, found;
+ 
+ 	snprintf(id_str, sizeof(id_str), "%d", IP_ROUTE_TABLE_ID_VPNC_BASE + vpnc_idx);
++	/* REAPER-WGDNS-BIND: a WireGuard client has one "oif wgcN" rule per family at + 1 in their place */
++	if (reaper_vpnc_wg_dev(vpnc_idx, wgdev, sizeof(wgdev)))
++	{
++		snprintf(priority, sizeof(priority), "%d", IP_RULE_PREF_VPNC_POLICY_IF + vpnc_idx * 3 + 1);
++		for (f = 0; f < 2; f++)
++		{
++			for (n = 0; n < REAPER_VPNC_DNS_RULES_MAX; n++)
++			{
++				char *argv[] = { "ip", fam[f], "rule", "del", "priority", priority, "oif", wgdev, "table", id_str, NULL };
++				if (_eval(argv, ">/dev/null", 0, NULL) != 0)
++					break;
++			}
++		}
++	}
+ 	for (i = 1; i <= REAPER_VPNC_DNS_RULES_MAX; i++)
+ 	{
+ 		snprintf(priority, sizeof(priority), "%d", IP_RULE_PREF_VPNC_POLICY_IF + vpnc_idx * 3 + i);
+@@ -2745,6 +2781,34 @@ static int _set_network_routing_rule(const VPNC_ROUTE_CMD cmd, const int vpnc_id
+ 	vpnc_purge_dns_rules(vpnc_idx);
+ 	if (cmd == VPNC_ROUTE_ADD && vpnc_dns[0] != '\0') // write dns setting of VPN client to resolv.dnsmasq
+ 	{
++		char wgdev[IFNAMSIZ];
++
++		/* REAPER-WGDNS-BIND (field report 2026-12-29): the stock rule below, "iif lo to <dns>", sends EVERYTHING the
++		 * router itself sends to that address into the tunnel: with the same address as the WAN DNS, the router's own
++		 * DNS-over-TLS ran through the VPN, with no VPN Director rule set. Its one user is the dnsmasq of a network
++		 * bound to the client, and for WireGuard that one now asks through a socket bound to the tunnel
++		 * (_gen_vpnc_resolv_conf). So a WireGuard client gets one rule per family that matches such sockets only:
++		 * "oif wgcN table <client>". IPv4 would leave without it (the kernel sends a bound socket on-link), IPv6 not.
++		 * Kept as stock: every other protocol, and a client that is the default connection (the router's own
++		 * resolver uses its servers then). */
++		if (reaper_vpnc_wg_dev(vpnc_idx, wgdev, sizeof(wgdev)) && nvram_get_int("vpnc_default_wan") != vpnc_idx)
++		{
++			int v4 = 0, v6 = 0;
++
++			foreach (tmp, vpnc_dns, next)
++			{
++				if (is_valid_ip6(tmp))
++					v6 = 1;
++				else
++					v4 = 1;
++			}
++			snprintf(priority, sizeof(priority), "%d", IP_RULE_PREF_VPNC_POLICY_IF + vpnc_idx * 3 + 1);
++			if (v4)
++				eval("ip", "-4", "rule", "add", "oif", wgdev, "table", id_str, "priority", priority);
++			if (v6)
++				eval("ip", "-6", "rule", "add", "oif", wgdev, "table", id_str, "priority", priority);
++			return 0;
++		}
+ 		//_dprintf("[%s, %d]<%s>\n", __FUNCTION__, __LINE__, vpnc_dns);
+ 		i = 1;
+ 		foreach (tmp, vpnc_dns, next)
+diff --git a/release/src/router/rc/wireguard.c b/release/src/router/rc/wireguard.c
+index 8c33bb56f72..a4c87657140 100644
+--- a/release/src/router/rc/wireguard.c
++++ b/release/src/router/rc/wireguard.c
+@@ -1863,6 +1863,11 @@ void start_wgc(int unit)
+ 	_wg_client_dns_setup_vpnc(prefix, ifname, vpnc_idx);
+ 	// Create vpnc%d_resolv config file for SDN
+ 	_gen_vpnc_resolv_conf(vpnc_idx);
++#ifdef RTCONFIG_MULTILAN_CFG
++	/* REAPER-WGDNS-BIND (field report 2026-12-29): the file now names the tunnel ("server=<dns>@wgcN", plain again
++	 * when the client stops), so the dnsmasq of a network bound to this client must read it again at each change */
++	reload_dnsmasq(ALL_SDN);
++#endif
+ #else
+ 	// Creates resolv file for main dnsmasq + routes
+ 	_wg_client_dns_setup(prefix, ifname);
+@@ -1895,6 +1900,7 @@ void start_wgc(int unit)
+ 	logmessage("WireGuard", "Starting client %d.", unit);
+ }
+ 
++extern int _gen_vpnc_resolv_conf_dev(const int vpnc_idx, const char *dev);	/* vpnc_fusion.c */
+ void stop_wgc(int unit)
+ {
+ 	char prefix[16] = {0};
+@@ -1954,6 +1960,13 @@ void stop_wgc(int unit)
+ 	/* reaper 2026-11-08: the "iif lo to <dns>" rules vpnc_up() made for this client; a restart
+ 	 * (restart_wgc) comes through here without vpnc_down() */
+ 	vpnc_purge_dns_rules(vpnc_idx);
++#ifdef RTCONFIG_MULTILAN_CFG
++	/* REAPER-WGDNS-BIND: the tunnel goes. Its servers file back to plain lines, as it always was with the client
++	 * stopped, and every dnsmasq told: a network still bound to this client would otherwise keep asking through a
++	 * device that is gone and get no answer. */
++	_gen_vpnc_resolv_conf_dev(vpnc_idx, NULL);
++	reload_dnsmasq(ALL_SDN);
++#endif
+ #endif
+ 
+ 	/// netfilter
+@@ -2283,6 +2296,7 @@ void check_wgc_endpoint()
+ 				 * the DNS steps start_wgc() runs. */
+ 				_wg_client_dns_setup_vpnc(prefix, wg_ifname, vpnc_idx);
+ 				_gen_vpnc_resolv_conf(vpnc_idx);
++				reload_dnsmasq(ALL_SDN);	/* REAPER-WGDNS-BIND: see start_wgc() */
+ 				vpnc_up(vpnc_idx, wg_ifname);
+ 				wgc_set_exclusive_dns(unit);
+ 				amvpn_update_exclusive_dns_rules();
+-- 
+2.25.1
+

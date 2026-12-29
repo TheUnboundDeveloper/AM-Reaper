@@ -1,0 +1,536 @@
+From e9125d68f701080a7ddfeaeb6d70087d2b7cbf0d Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:12 -0500
+Subject: [PATCH] rule status: no walk while nothing changed; limited port
+ forwards tested from their address set
+
+- The five-minute check runs only when one of its inputs changed, and at least once an hour.
+- A port forward that a custom rule limits to an address set is tested from an address in that
+  set.
+- A port-forward source address with a leading zero is refused instead of read as another address.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ .../src/router/reaper_fwsim/reaper_fwsim.c    | 331 +++++++++++++++++-
+ release/src/router/shared/reaper_fwdsrc.h     |   7 +-
+ 2 files changed, 325 insertions(+), 13 deletions(-)
+
+diff --git a/release/src/router/reaper_fwsim/reaper_fwsim.c b/release/src/router/reaper_fwsim/reaper_fwsim.c
+index 8da0a8dcc72..d3ea4e210ee 100644
+--- a/release/src/router/reaper_fwsim/reaper_fwsim.c
++++ b/release/src/router/reaper_fwsim/reaper_fwsim.c
+@@ -48,7 +48,8 @@
+ #include <shared.h>
+ #endif
+ 
+-#define FWSIM_VER	"1.18"
++#define FWSIM_VER	"1.21"
++/* v1.21 (2026-12-22, REAPER-GKIO): an internet-only or guest-pass device and the router's own services (D3c, D3d). */
+ /* v1.18 (2026-12-16, REAPER-FWD-SRC): a port forward whose source cannot be read is not in the firewall: a note, no rows. */
+ /* v1.16 (image 2, 2026-11-19): the opt-in paths across guest isolation - a guest network reaches its chosen
+  * main-network devices (G5), device discovery (G6), and Firewall > Zone policies may open one-way paths from the main
+@@ -95,6 +96,54 @@ static const char *opt_dumpin = NULL;
+ static const char *opt_dump = NULL;
+ static const char *opt_used = NULL;
+ static int opt_delay = 0;
++/* REAPER-FWSIM-SKIP (review 2026-12-20 P-02, X13; T2 EB2, 2026-12-21): the watcher's five-minute call (--if-changed)
++ * walks only when an input changed. A walk asks `ipset test` once per (set, address) question - about 2,000 process
++ * starts on a box with Warden's country sets - and no answer can change while the rule tables, the set headers, the
++ * addresses, the routing rules and the listening ports stay the same. The signature covers exactly those (the rule
++ * counters, the save comments and the address lifetimes left out). A set whose MEMBERS change while its entry count
++ * stays is the one change it cannot see, so a full walk still runs at least every FWSIM_FULL_EVERY seconds. A
++ * firewall build, a rules-engine or Policy Routing apply and the page's Re-run never pass --if-changed: they always
++ * walk, and every walk leaves its signature for the next call. On a skip the report keeps its content and takes the
++ * new time ("ts", "uptime"); "walked" keeps the time of the walk. */
++#define FWSIM_SIG	FWSIM_DIR "/fwsim.sig"
++#define FWSIM_TMPS	FWSIM_DIR "/fwsim.sets"
++#define FWSIM_FULL_EVERY 3600
++static int opt_ifchanged = 0;
++static const char *opt_sigfile = FWSIM_SIG;
++static unsigned long long sig_h = 14695981039346656037ULL;	/* FNV-1a 64 */
++
++static void sig_add(const char *s)
++{
++	for (; *s; s++) { sig_h ^= (unsigned char)*s; sig_h *= 1099511628211ULL; }
++	sig_h ^= '\n'; sig_h *= 1099511628211ULL;
++}
++
++/* one input file under its label. kind 's' = an iptables-save dump: comment lines out, a chain line's
++ * "[packets:bytes]" out; 'a' = `ip -o addr`: everything from "valid_lft" on out (the lifetimes count down);
++ * 'r' = as read. A missing file hashes as missing. */
++static void sig_file(const char *label, const char *path, int kind)
++{
++	FILE *f = path ? fopen(path, "r") : NULL; char line[4096], *q;
++	sig_add(label);
++	if (!f) { sig_add("(missing)"); return; }
++	while (fgets(line, sizeof(line), f)) {
++		line[strcspn(line, "\n")] = '\0';
++		if (kind == 's') {
++			if (line[0] == '#') continue;
++			if (line[0] == ':' && (q = strstr(line, " [")) != NULL) *q = '\0';
++		} else if (kind == 'a' && (q = strstr(line, "valid_lft")) != NULL)
++			*q = '\0';
++		sig_add(line);
++	}
++	fclose(f);
++}
++
++static long sig_uptime(void)
++{
++	FILE *u = fopen("/proc/uptime", "r"); double d = 0;
++	if (u) { if (fscanf(u, "%lf", &d) != 1) d = 0; fclose(u); }
++	return (long)d;
++}
+ 
+ static char *xstrdup(const char *s) { char *p = strdup(s ? s : ""); if (!p) { fprintf(stderr, "oom\n"); exit(2); } return p; }
+ static void *xrealloc(void *p, size_t n) { p = realloc(p, n); if (!p) { fprintf(stderr, "oom\n"); exit(2); } return p; }
+@@ -356,6 +405,18 @@ static void load_listeners(const char *path, int proto)
+ 	fclose(f);
+ }
+ 
++/* REAPER-FWSIM-SKIP: the listening ports in the signature, whatever order the kernel lists them in */
++static void sig_lsn(void)
++{
++	unsigned long long sum = 0; char b[48]; int i;
++	for (i = 0; i < nlsn; i++) {
++		unsigned long long x = (unsigned long long)(lsn[i].proto * 65536 + lsn[i].port) * 0x9E3779B97F4A7C15ULL;
++		sum += x ^ (x >> 29);
++	}
++	snprintf(b, sizeof(b), "lsn %d %d %016llx", lsn_known, nlsn, sum);
++	sig_add(b);
++}
++
+ static int lsn_has(int proto, int port)
+ {
+ 	int i;
+@@ -533,6 +594,18 @@ static const char *banlist(void)
+ #endif
+ }
+ 
++/* Gatekeeper's device list, "<MAC>state>expiry[>1]" - the fourth field is the admin's "router services" mark. Read from
++ * the SAVED list: a missing jump in the live chain must not read as "the admin allowed it". */
++static const char *gklist(void)
++{
++#ifdef FWSIM_HOST
++	return nv_get("gk_rl");
++#else
++	char *v = gk_rl_get();
++	return v ? v : "";
++#endif
++}
++
+ /* copy '>'-separated field `idx` of `rec`. Returns 0 for absent AND for "does
+  * not fit" - the same contract rfw_field() settled on in 2026-08-21, because a
+  * truncated value would otherwise read as "no constraint" and silently widen
+@@ -1971,6 +2044,127 @@ static int host_free(const struct addr *net, int want, char *out, size_t len)
+  * source ("a", "a:b" ranges, "a,b" lists; TCP or BOTH; no source restriction). A6b's DROP is then not the
+  * promise: the forward is the user's own, its translation is witnessed under B, and the router's own port stays
+  * closed. A forward restricted to some sources keeps A6b - from the witness source it must still drop. */
++/* REAPER-FWSIM-ALLOWSET (field report 2026-12-20, a ZenWiFi BQ16): a port forward that a custom rule limits to the
++ * sources of an ipset. The tester's nat-start put `-A VSERVER -p tcp --dport 443 -m set ! --match-set cf_origin4 src
++ * -j RETURN` in front of the forward (only their CDN's ranges may reach it). The walker's own source is in no such
++ * set, so it left by that RETURN, was never translated, and B1 / B2 read "to review" for a firewall that did exactly
++ * what its owner asked. The picker (wansrc_pick) only steps around sets that CLAIM a source; a set that ADMITS only
++ * its members never claims an outsider.
++ *
++ * fwd_srcset: the set that gates this forward, if a rule of nat PREROUTING or VSERVER tests the SOURCE against a
++ * set and either sends a non-member away (`! --match-set X src` with RETURN / ACCEPT) or translates members only
++ * (`--match-set X src -j DNAT`). The rule must name the forward's port, or, in VSERVER, name no port at all (a limit
++ * on every forward). A rule that carries any OTHER condition is left alone: the walker cannot say from its shape
++ * that it applies to this forward, and a wrong guess would turn the negative row below red on a sound firewall.
++ * 1 = found, name in `set`. */
++static int rule_gate_shape(const struct rule *r, int proto, int port, int *named)
++{
++	int k;
++
++	*named = 0;
++	if (!r->has_set || r->set_dir != 1 || r->depends[0]) return 0;
++	if (r->has_src || r->has_dst || r->out[0] || r->has_mac || r->has_ct || r->ctdir || r->has_codp || r->has_mark || r->has_cmark ||
++	    r->has_spt || r->has_tf || r->has_icmp || r->has_dscp || r->has_addrtype_local) return 0;
++	if (r->in[0] && (r->in_neg || strcmp(r->in, wan_ifname))) return 0;
++	if (r->proto == -2 || (r->proto >= 0 && (r->proto_neg || r->proto != proto))) return 0;
++	if (r->has_dpt) {
++		if (r->dpt_neg || port < r->dpt_lo || port > r->dpt_hi) return 0;
++		*named = 1;
++	}
++	if (r->nmp) {
++		if (r->mp_neg || !(r->mp_kind & 1) || (r->mp_kind & 2)) return 0;
++		for (k = 0; k < r->nmp; k++) if (port >= r->mp[k][0] && port <= r->mp[k][1]) break;
++		if (k == r->nmp) return 0;
++		*named = 1;
++	}
++	return 1;
++}
++static int fwd_srcset(int proto, int port, char *set, size_t sl)
++{
++	static const char *chains[] = { "PREROUTING", "VSERVER", NULL };
++	struct table *t = table_get(&fw4, "nat", 0);
++	int ci, k, named;
++
++	if (!t) return 0;
++	for (ci = 0; chains[ci]; ci++) {
++		struct chain *ch = chain_get(t, chains[ci], 0);
++
++		if (!ch) continue;
++		for (k = 0; k < ch->n; k++) {
++			const struct rule *r = &ch->r[k];
++			int xlat = !strcmp(r->target, "DNAT") || !strcmp(r->target, "REDIRECT");
++
++			if (!rule_gate_shape(r, proto, port, &named)) continue;
++			if (r->set_neg) {
++				if (strcmp(r->target, "RETURN") && strcmp(r->target, "ACCEPT")) continue;
++				if (!named && ci == 0) continue;	/* PREROUTING, no port: not a statement about forwards */
++			} else if (!xlat || !named)
++				continue;
++			snprintf(set, sl, "%s", r->set);
++			return 1;
++		}
++	}
++	return 0;
++}
++/* an IPv4 address that IS in the set (to witness the forward from). The router asks `ipset list`; the host build
++ * takes the addresses its members file gives the set. A network member gives its first host. Of the first few, the
++ * one no OTHER source set claims wins (a member that Warden also bans would only show Warden's verdict); when every
++ * one is claimed the first is used, and a red row is then the truth. 0 = the set has no member to offer. */
++#define GATE_CAND	4
++static int set_member_pick(const char *set, char *out, size_t ol)
++{
++	char cand[GATE_CAND][48];
++	struct addr a;
++	int nc = 0, i, ti, tj, tk;
++#ifdef FWSIM_HOST
++	for (i = 0; i < nmembers && nc < GATE_CAND; i++)
++		if (members[i].in && !strcmp(members[i].set, set) && addr_parse(members[i].addr, 4, &a) == 0)
++			snprintf(cand[nc++], sizeof(cand[0]), "%s", members[i].addr);
++#else
++	char cmd[96], line[128];
++	const char *c;
++	FILE *p;
++	int in = 0;
++
++	for (c = set; *c; c++)
++		if (!isalnum((unsigned char)*c) && !strchr("_.:-", *c)) return 0;
++	if (!set[0] || strlen(set) > 31) return 0;
++	snprintf(cmd, sizeof(cmd), "ipset list %s 2>/dev/null", set);
++	if ((p = popen(cmd, "r")) == NULL) return 0;
++	while (nc < GATE_CAND && fgets(line, sizeof(line), p)) {
++		unsigned b[4], len = 32;
++
++		if (!in) { if (!strncmp(line, "Members:", 8)) in = 1; continue; }
++		if (sscanf(line, "%u.%u.%u.%u/%u", &b[0], &b[1], &b[2], &b[3], &len) < 4) continue;
++		if (b[0] > 255 || b[1] > 255 || b[2] > 255 || b[3] > 255 || len > 32) continue;
++		if (len < 31) b[3] |= 1;		/* a network: its first host (the network address ends in an even number) */
++		snprintf(cand[nc], sizeof(cand[0]), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
++		if (addr_parse(cand[nc], 4, &a) == 0 && set_test(set, &a)) nc++;	/* a `nomatch` entry is passed over */
++	}
++	pclose(p);
++#endif
++	if (!nc) return 0;
++	for (i = 0; i < nc; i++) {
++		int claimed = 0;
++
++		if (addr_parse(cand[i], 4, &a) != 0) continue;
++		for (ti = 0; ti < fw4.nt && !claimed; ti++)
++			for (tj = 0; tj < fw4.t[ti].n && !claimed; tj++) {
++				struct chain *ch = &fw4.t[ti].c[tj];
++
++				for (tk = 0; tk < ch->n && !claimed; tk++) {
++					const struct rule *r = &ch->r[tk];
++
++					if (!r->has_set || r->set_dir != 1 || r->set_neg || !strcmp(r->set, set)) continue;
++					if (set_test(r->set, &a)) claimed = 1;
++				}
++			}
++		if (!claimed) { snprintf(out, ol, "%s", cand[i]); return 1; }
++	}
++	snprintf(out, ol, "%s", cand[0]);
++	return 1;
++}
++
+ static int vts_forwards_tcp(int port, char *to, size_t tl)
+ {
+ 	char *rl, *p, *row; int hit = 0;
+@@ -2343,12 +2537,35 @@ static void gen_witnesses(void)
+ 				}
+ 				for (j = 0; j < np; j++) {
+ 					const char *src = restricted ? f[5] : wansrc;
++					/* REAPER-FWSIM-ALLOWSET: a custom rule admits only the sources of a set to this forward */
++					char gset[40] = "", gmem[48] = "";
++					int gp = !strcmp(plist[j], "tcp") ? 6 : !strcmp(plist[j], "udp") ? 17 : 0, gated = 0;
++					if (!restricted && gp && fwd_srcset(gp, atoi(port), gset, sizeof(gset)))
++						gated = set_member_pick(gset, gmem, sizeof(gmem)) ? 1 : 2;
+ 					snprintf(id, sizeof(id), "B1.%d%s", n, np == 2 ? (j ? "u" : "t") : "");
++					if (gated == 2) {
++						snprintf(feat, sizeof(feat), "Port forward %.16s %.5s/%.4s, limited to set %.20s", f[0][0] ? f[0] : "(unnamed)", port, plist[j], gset);
++						wit_shape(id, feat, 4, "NOTE a custom rule limits this forward to the sources in that set, and the set is empty or cannot be listed - there is no source to witness from", "OK");
++						continue;
++					}
++					if (gated == 1) {
++						src = gmem;
++						snprintf(feat, sizeof(feat), "Port forward %.16s %.5s/%.4s, limited to set %.20s", f[0][0] ? f[0] : "(unnamed)", port, plist[j], gset);
++					} else
+ 					snprintf(feat, sizeof(feat), "Port forward %s %s/%s -> %s", f[0][0] ? f[0] : "(unnamed)", port, plist[j], f[2]);
+ 					wit_pkt(id, feat, 4, wan_ifname, src, wanip, plist[j], port, "NEW", "DNAT", "", "");
+ 					snprintf(id, sizeof(id), "B2.%d%s", n, np == 2 ? (j ? "u" : "t") : "");
+ 					snprintf(feat, sizeof(feat), "Port forward %s: forwarded flow passes FORWARD", f[0][0] ? f[0] : "(unnamed)");
+ 					wit_pkt(id, feat, 4, wan_ifname, src, wanip, plist[j], port, "NEW", "DNAT+ACCEPT", "", "");
++					if (gated == 1) {
++						/* the limit is the promise: a source that is NOT in the set must not be translated */
++						struct addr wa;
++						if (addr_parse(wansrc, 4, &wa) == 0 && !set_test(gset, &wa)) {
++							snprintf(id, sizeof(id), "B3.%d%s", n, np == 2 ? (j ? "u" : "t") : "");
++							snprintf(feat, sizeof(feat), "Forward %.14s: a source outside %.19s is not translated", f[0][0] ? f[0] : "(unnamed)", gset);
++							wit_pkt(id, feat, 4, wan_ifname, wansrc, wanip, plist[j], port, "NEW", "NODNAT", "", "");
++						}
++					}
+ 					/* B3 - the restriction is the promise, so it needs its own
+ 					 * NEGATIVE: a source the rule does not list must not be
+ 					 * translated. Without this row a forward whose `-s` was
+@@ -2442,6 +2659,22 @@ static void gen_witnesses(void)
+ 				wit_pkt(id, feat, 4, lan_ifname, lanhost, wandst, "tcp", "443", "NEW", "ACCEPT", "", r->mac);
+ 				snprintf(id, sizeof(id), "D3b.%d", ns); snprintf(feat, sizeof(feat), "Gatekeeper: internet-only device %s cannot reach the LAN (L3)", r->mac);
+ 				wit_pkt(id, feat, 4, lan_ifname, lanhost, lh2, "tcp", "445", "NEW", "DROP", "", r->mac);
++				/* D3c / D3d - REAPER-GKIO: and of the router itself only what the device needs */
++				{
++					const char *q; int gst = -1, gsv = 0;
++					for (q = gklist(); (q = strchr(q, '<')) != NULL; q++)
++						if (!strncasecmp(q + 1, r->mac, 17)) { if (sscanf(q + 1, "%*[^>]>%d>%*[^><]>%d", &gst, &gsv) != 2) gsv = 0; break; }
++					snprintf(id, sizeof(id), "D3c.%d", ns);
++					if (gsv == 1) {
++						snprintf(feat, sizeof(feat), "Gatekeeper: internet-only %s and the router's services", r->mac);
++						wit_shape(id, feat, 4, "NOTE the Gatekeeper page allows this device the router's services", "OK");
++					} else {
++						snprintf(feat, sizeof(feat), "Gatekeeper: internet-only %s cannot reach the router's shares", r->mac);
++						wit_pkt(id, feat, 4, lan_ifname, lanhost, rtr, "tcp", "445", "NEW", "DROP", "", r->mac);
++					}
++					snprintf(id, sizeof(id), "D3d.%d", ns); snprintf(feat, sizeof(feat), "Gatekeeper: internet-only %s still gets DNS from the router", r->mac);
++					wit_pkt(id, feat, 4, lan_ifname, lanhost, rtr, "udp", "53", "NEW", "RESOLVED", "", r->mac);
++				}
+ 			}
+ 		}
+ 	}
+@@ -2506,6 +2739,16 @@ static void gen_witnesses(void)
+ 					 (char)toupper((unsigned char)cc[0]), (char)toupper((unsigned char)cc[1]));
+ 				snprintf(buf, sizeof(buf), "MATCHSET filter/REAPER_WARDEN/rw_g_%s", cc);
+ 				wit_shape(id, feat, 4, buf, "OK");
++				/* E10 (2026-12-20, field report R2; rc/rwarden.c REAPER-WARDEN-RESOLVER): with a DNS resolver
++				 * named on the Warden page, its port-53 rule stands in RW_OUT AHEAD of the country rules - and it is
++				 * the rule that tests the threat set there (`! --match-set rw_threat dst`), so the feeds still apply
++				 * to the resolver. Order, like E6: the first rule that names rw_threat before the first country
++				 * rule. Red = the box holds an address Warden did not take (its log line says why), or the rule
++				 * went missing. Only while the outbound direction is on; one row, on the first country. */
++				if (k == 1 && nv_get("rwarden_dns_resolver")[0] && (nv_is("rwarden_dir", "out") || nv_is("rwarden_dir", "both"))) {
++					snprintf(buf, sizeof(buf), "BEFORE filter/RW_OUT/rw_threat rw_g_%s", cc);
++					wit_shape("E10", "Warden: the DNS resolver passes ahead of the outbound country rules", 4, buf, "OK");
++				}
+ 			}
+ 			free(geo);
+ 		}
+@@ -3119,7 +3362,7 @@ static const char *dump_keys[] = {
+ 	"https_lanport", "misc_http_x", "misc_httpsport_x", "misc_ping_x", "fw_enable_x", "fw_dos_x",
+ 	"sshd_enable", "sshd_wan", "sshd_port",
+ 	"vts_enable_x", "vts_rulelist",
+-	"gk_enable", "gk_default", "rwarden_enable", "rwarden_dir", "rwarden_geo",
++	"gk_enable", "gk_default", "rwarden_enable", "rwarden_dir", "rwarden_geo", "rwarden_dns_resolver",	/* E10 */
+ 	"enable_acc_restriction", "restrict_rulelist",
+ 	"dhcp_staticlist",	/* v1.10: reservations keep stand-ins off devices */
+ 	"dhcp_static_x", "reaper_fw_zpol_guest", "sdn_rl", "subnet_rl",	/* v1.16: G5 / G6 / F2, and G1 / G3 resolve pairs */
+@@ -3357,10 +3600,10 @@ static void write_json(const char *path, int skeleton)
+ 	/* mode is a constant, not a switch: the report is advisory by design
+ 	 * (owner, 2026-09-16) - it informs, it never declares a failure and
+ 	 * nothing acts on it. Consumers key off this field. */
+-	fprintf(f, "{\"ok\":1,\"ver\":\"%s\",\"mode\":\"advisory\",\"ts\":%ld,\"uptime\":%ld,\"family\":%d,\"skeleton\":%d,\"v4\":%d,\"v6\":%d,"
++	fprintf(f, "{\"ok\":1,\"ver\":\"%s\",\"mode\":\"advisory\",\"ts\":%ld,\"uptime\":%ld,\"walked\":%ld,\"family\":%d,\"skeleton\":%d,\"v4\":%d,\"v6\":%d,"
+ 		   "\"wansrc\":\"%s\",\"wansrc_note\":\"%s\",\"wan6src\":\"%s\",\"wan6src_note\":\"%s\",\"lanhost\":\"%s\",\"lanhost_note\":\"%s\",\"wandst\":\"%s\",\"wandst_note\":\"%s\",\"wan6dst\":\"%s\",\"wan6dst_note\":\"%s\","
+ 		   "\"summary\":{\"total\":%d,\"green\":%d,\"red\":%d,\"held\":%d,\"depends\":%d,\"na\":%d},\"witnesses\":[",
+-		FWSIM_VER, (long)time(NULL), up, opt_family, skeleton, fw4.loaded, fw6.loaded,
++		FWSIM_VER, (long)time(NULL), up, (long)time(NULL), opt_family, skeleton, fw4.loaded, fw6.loaded,
+ 		sub_get("WANSRC") ? sub_get("WANSRC") : "", wansrc_why,
+ 		sub_get("WAN6SRC") ? sub_get("WAN6SRC") : "", wan6src_why,
+ 		sub_get("LANHOST") ? sub_get("LANHOST") : "", lanhost_why,
+@@ -3474,20 +3717,25 @@ static void router_inputs(void)
+ 	char *a4[] = { "iptables-save", NULL }, *a6[] = { "ip6tables-save", NULL };
+ 	char *ad4[] = { "ip", "-4", "-o", "addr", NULL }, *ad6[] = { "ip", "-6", "-o", "addr", NULL };
+ 	mkdir(FWSIM_DIR, 0700);	/* 2026-10-09 (F14): rc creates it 0700 at boot; never widen it */
+-	if (opt_family & 1) { run_to(FWSIM_TMP4, a4); load_save(&fw4, FWSIM_TMP4, 4); unlink(FWSIM_TMP4); }
+-	if (opt_family & 2) { run_to(FWSIM_TMP6, a6); load_save(&fw6, FWSIM_TMP6, 6); unlink(FWSIM_TMP6); }
+-	run_to(FWSIM_TMPA, ad4); load_addrs(FWSIM_TMPA);
+-	run_to(FWSIM_TMPA, ad6); load_addrs(FWSIM_TMPA);
++	if (opt_family & 1) { run_to(FWSIM_TMP4, a4); sig_file("v4", FWSIM_TMP4, 's'); load_save(&fw4, FWSIM_TMP4, 4); unlink(FWSIM_TMP4); }
++	if (opt_family & 2) { run_to(FWSIM_TMP6, a6); sig_file("v6", FWSIM_TMP6, 's'); load_save(&fw6, FWSIM_TMP6, 6); unlink(FWSIM_TMP6); }
++	run_to(FWSIM_TMPA, ad4); sig_file("a4", FWSIM_TMPA, 'a'); load_addrs(FWSIM_TMPA);
++	run_to(FWSIM_TMPA, ad6); sig_file("a6", FWSIM_TMPA, 'a'); load_addrs(FWSIM_TMPA);
+ 	unlink(FWSIM_TMPA);
+ 	/* the routing policy database - the Killswitch lives here and nowhere
+ 	 * else (C6). Read for both families regardless of --family: a v4-only run
+ 	 * still wants to know the v4 prohibit is installed. */
+ 	{
+ 		char *r4[] = { "ip", "-4", "rule", "show", NULL }, *r6[] = { "ip", "-6", "rule", "show", NULL };
+-		if (opt_family & 1) { run_to(FWSIM_TMPR, r4); load_iprules(FWSIM_TMPR, 4); }
+-		if (opt_family & 2) { run_to(FWSIM_TMPR, r6); load_iprules(FWSIM_TMPR, 6); }
++		if (opt_family & 1) { run_to(FWSIM_TMPR, r4); sig_file("r4", FWSIM_TMPR, 'r'); load_iprules(FWSIM_TMPR, 4); }
++		if (opt_family & 2) { run_to(FWSIM_TMPR, r6); sig_file("r6", FWSIM_TMPR, 'r'); load_iprules(FWSIM_TMPR, 6); }
+ 		unlink(FWSIM_TMPR);
+ 	}
++	/* REAPER-FWSIM-SKIP: every set's header (type, entry count, references) in one listing - one process */
++	{
++		char *ls[] = { "ipset", "list", "-t", NULL };
++		run_to(FWSIM_TMPS, ls); sig_file("sets", FWSIM_TMPS, 'r'); unlink(FWSIM_TMPS);
++	}
+ 	/* the router's own listening sockets (F7). Read directly - these are
+ 	 * ordinary proc files, no helper process, and a missing one simply
+ 	 * leaves that protocol unknown. */
+@@ -3495,6 +3743,7 @@ static void router_inputs(void)
+ 	load_listeners("/proc/net/tcp6", 6);
+ 	load_listeners("/proc/net/udp", 17);
+ 	load_listeners("/proc/net/udp6", 17);
++	sig_lsn();
+ 	/* v1.10: the addresses devices hold, so no stand-in is one of them -
+ 	 * the neighbour table and every dnsmasq instance's leases (main +
+ 	 * dnsmasq-<sdn>.leases). The reservations come from nvram (used_from_nv). */
+@@ -3514,6 +3763,51 @@ static void router_inputs(void)
+ }
+ #endif
+ 
++/* REAPER-FWSIM-SKIP: the report of the last walk takes the time of this check - its "ts" and "uptime" only, in place.
++ * 0 = done; -1 = no report, another version's or another layout's: then the caller walks. */
++static int json_retime(const char *path, long up)
++{
++	FILE *f = fopen(path, "r"); char *buf = NULL, *q, *r, head[160], tmp[300]; long len, now = (long)time(NULL);
++	size_t got;
++	int k;
++	if (!f) return -1;
++	if (fseek(f, 0, SEEK_END) || (len = ftell(f)) <= 0 || len > (8L << 20) || fseek(f, 0, SEEK_SET)) { fclose(f); return -1; }
++	buf = malloc((size_t)len + 1);
++	if (!buf) { fclose(f); return -1; }
++	got = fread(buf, 1, (size_t)len, f); fclose(f); buf[got] = '\0';
++	k = snprintf(head, sizeof(head), "{\"ok\":1,\"ver\":\"%s\",\"mode\":\"advisory\",\"ts\":", FWSIM_VER);
++	if (strncmp(buf, head, (size_t)k) || !(q = strstr(buf + k, ",\"uptime\":")) || !(r = strstr(q + 10, ",\"walked\":"))) { free(buf); return -1; }
++	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++	f = fopen(tmp, "w");
++	if (!f) { free(buf); return -1; }
++	fprintf(f, "%s%ld,\"uptime\":%ld%s", head, now, up, r);
++	if (fclose(f)) { unlink(tmp); free(buf); return -1; }
++	free(buf);
++	if (rename(tmp, path)) { unlink(tmp); return -1; }
++	return 0;
++}
++
++/* REAPER-FWSIM-SKIP: 1 = the inputs are what the last walk read, that walk is under FWSIM_FULL_EVERY old and its
++ * report took the new time - nothing to walk */
++static int sig_skip(void)
++{
++	FILE *f = fopen(opt_sigfile, "r"); unsigned long long h = 0; long wup = -1, wts = 0, up = sig_uptime(); char ver[16] = "";
++	if (!f) return 0;
++	if (fscanf(f, "%llx %ld %ld %15s", &h, &wup, &wts, ver) != 4) { fclose(f); return 0; }
++	fclose(f);
++	if (h != sig_h || strcmp(ver, FWSIM_VER) || wup < 0 || up < wup || up - wup >= FWSIM_FULL_EVERY) return 0;
++	return json_retime(opt_json, up) == 0;
++}
++
++static void sig_write(void)
++{
++	char tmp[300]; FILE *f;
++	snprintf(tmp, sizeof(tmp), "%s.tmp", opt_sigfile);
++	if (!(f = fopen(tmp, "w"))) return;
++	fprintf(f, "%016llx %ld %ld %s\n", sig_h, sig_uptime(), (long)time(NULL), FWSIM_VER);
++	if (fclose(f) || rename(tmp, opt_sigfile)) unlink(tmp);
++}
++
+ static void usage(void)
+ {
+ 	fprintf(stderr,
+@@ -3523,6 +3817,8 @@ static void usage(void)
+ 		"  --family 4|6|both     which tables (default both)\n"
+ 		"  --json FILE           output file (default %s)\n"
+ 		"  --delay N             sleep N s first (for the post-apply run)\n"
++		"  --if-changed          walk only when an input changed since the last walk (at least hourly)\n"
++		"  --sig-file FILE       where the last walk's input signature is kept (default %s)\n"
+ 		"  --witness FILE        take witnesses from FILE instead of generating\n"
+ 		"  --static FILE         the static witness file (default %s)\n"
+ 		"  --dump FILE           write the generated witnesses to FILE\n"
+@@ -3530,7 +3826,7 @@ static void usage(void)
+ 		"  host mode: --save4 FILE --save6 FILE --addr FILE --members FILE --nv FILE\n"
+ 		"             --rule4 FILE --rule6 FILE --wan IF --lan IF\n"
+ 		"             --used FILE   (addresses devices hold: any text, every IPv4 in it)\n"
+-		"             --lsn-tcp FILE --lsn-udp FILE   (/proc/net/tcp|udp format)\n", FWSIM_VER, FWSIM_JSON, FWSIM_JSON, FWSIM_STATIC);
++		"             --lsn-tcp FILE --lsn-udp FILE   (/proc/net/tcp|udp format)\n", FWSIM_VER, FWSIM_JSON, FWSIM_JSON, FWSIM_SIG, FWSIM_STATIC);
+ }
+ 
+ int main(int argc, char **argv)
+@@ -3543,6 +3839,8 @@ int main(int argc, char **argv)
+ 		else if (!strcmp(a, "--family") && v) { opt_family = !strcmp(v, "4") ? 1 : !strcmp(v, "6") ? 2 : 3; i++; }
+ 		else if (!strcmp(a, "--json") && v) { opt_json = v; i++; }
+ 		else if (!strcmp(a, "--delay") && v) { opt_delay = atoi(v); i++; }
++		else if (!strcmp(a, "--if-changed")) opt_ifchanged = 1;
++		else if (!strcmp(a, "--sig-file") && v) { opt_sigfile = v; i++; }
+ 		else if (!strcmp(a, "--witness") && v) { opt_witness = v; i++; }
+ 		else if (!strcmp(a, "--static") && v) { opt_static = v; i++; }
+ 		else if (!strcmp(a, "--dump") && v) { opt_dump = v; i++; }
+@@ -3576,6 +3874,14 @@ int main(int argc, char **argv)
+ 	if (opt_lsntcp) load_listeners(opt_lsntcp, 6);
+ 	if (opt_lsnudp) load_listeners(opt_lsnudp, 17);
+ 	if (opt_used) load_used(opt_used);
++	/* REAPER-FWSIM-SKIP: the host inputs in the same order and kinds as on the router */
++	if (opt_save4) sig_file("v4", opt_save4, 's');
++	if (opt_save6) sig_file("v6", opt_save6, 's');
++	if (opt_addr) sig_file("a4", opt_addr, 'a');
++	if (opt_rule4) sig_file("r4", opt_rule4, 'r');
++	if (opt_rule6) sig_file("r6", opt_rule6, 'r');
++	sig_file("sets", opt_members, 'r');
++	sig_lsn();
+ 	if (opt_dumpin) { fprintf(stderr, "--dump-inputs collects from a live router; the host build has nothing to collect\n"); return 2; }
+ 	if (!opt_save4 && !opt_save6) { usage(); return 2; }
+ 	(void)do_run;
+@@ -3585,6 +3891,7 @@ int main(int argc, char **argv)
+ 	if (opt_dumpin) return dump_inputs(opt_dumpin);
+ #endif
+ 	if (!fw4.loaded && !fw6.loaded) { fprintf(stderr, "no tables loaded\n"); return 1; }
++	if (opt_ifchanged && !opt_witness && sig_skip()) return 0;	/* REAPER-FWSIM-SKIP: nothing changed - the report stands */
+ 
+ 	/* the boot skeleton is reported before anything is walked */
+ 	if (fw4.loaded) { struct table *t = table_get(&fw4, "filter", 0); skeleton = t && !chain_get(t, "INPUT_ICMP", 0) && !chain_get(t, "SECURITY", 0) && nv_is("sw_mode", "1"); }
+@@ -3594,6 +3901,8 @@ int main(int argc, char **argv)
+ 	eval_all();
+ 	if (opt_dump) dump_witnesses(opt_dump);
+ 	write_json(opt_json, skeleton);
++	if (!opt_witness) sig_write();	/* REAPER-FWSIM-SKIP: the next --if-changed call compares with this walk */
++	else unlink(opt_sigfile);	/* a report of other witnesses: the next --if-changed call must walk */
+ 	if (opt_print) print_text(skeleton);
+ 	return 0;
+ }
+diff --git a/release/src/router/shared/reaper_fwdsrc.h b/release/src/router/shared/reaper_fwdsrc.h
+index 3b362f8d532..eaabee03b18 100644
+--- a/release/src/router/shared/reaper_fwdsrc.h
++++ b/release/src/router/shared/reaper_fwdsrc.h
+@@ -36,6 +36,9 @@ static inline int rfs_quad(const char *s, struct in_addr *a)
+ 			dots++;
+ 		else if (*p < '0' || *p > '9')
+ 			return 0;
++		/* review 2026-12-20 (C-B3; the F-10 rule): no part with a leading zero - inet_aton reads 010 as eight */
++		else if (*p == '0' && (p == s || p[-1] == '.') && p[1] >= '0' && p[1] <= '9')
++			return 0;
+ 	}
+ 	return dots == 3 && inet_aton(s, a) != 0;
+ }
+@@ -79,7 +82,7 @@ static inline int reaper_fwdsrc(const char *text, char *out, size_t size)
+ 			return RFS_BAD;
+ 		if (!strchr(q, '.')) {
+ 			k = strlen(q);
+-			if (k < 1 || k > 3 || strspn(q, "0123456789") != k || atoi(q) > 255)
++			if (k < 1 || k > 3 || strspn(q, "0123456789") != k || (k > 1 && q[0] == '0') || atoi(q) > 255)
+ 				return RFS_BAD;
+ 			b.s_addr = (a.s_addr & htonl(0xffffff00)) | htonl((unsigned int)atoi(q));
+ 		} else if (!rfs_quad(q, &b))
+@@ -105,7 +108,7 @@ static inline int reaper_fwdsrc(const char *text, char *out, size_t size)
+ 				i++;
+ 		} else {
+ 			k = strlen(q);
+-			if (k < 1 || k > 2 || strspn(q, "0123456789") != k || (i = atoi(q)) > 32)
++			if (k < 1 || k > 2 || strspn(q, "0123456789") != k || (k > 1 && q[0] == '0') || (i = atoi(q)) > 32)
+ 				return RFS_BAD;
+ 		}
+ 	}
+-- 
+2.25.1
+

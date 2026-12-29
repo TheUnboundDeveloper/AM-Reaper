@@ -34,21 +34,33 @@ internal quality, or deferred by decision.
 ## Pending Cut
 
 *Fixed in the source; ships with the next version. At the cut every line here leaves the backlog
-(recorded in the changelog), except a **[partial: ...]** line: it goes back to its section with only the open part.*
+(recorded in the changelog), except a **[partial: ...]** line: it goes back to its section with only the open part.
+A **[not built]** line is wanted for the next version but not in the source yet: built before the cut, or it stays here.*
 
+- **[P3] Page shell: the client and mesh counts from a counts-only request, not both full lists** **[not built]** ↳ report: `review-2026-12-20` P-19 · notes: `plan-2026-12-20-bugs-efficiency-lows.md`
+- **[P3] Autofill guard: watch for new password boxes only on pages that have one or ask for it** **[not built: 17 pages need a scan() call first]** ↳ report: `review-2026-12-20` P-30 · notes: `plan-2026-12-20-bugs-efficiency-lows.md`
+- **[P3] Front-chain script (hook.sh): its checks by shell built-ins** **[not built: the script runs once per build now]** ↳ report: `review-2026-12-20` C-P3 · notes: `plan-2026-12-20-bugs-efficiency-lows.md`
 
 ## Open bugs / under investigation
 
 *Not fixed yet — work still to start or finish.*
 
-- **[P2] Self-monitor: an IPv6 failure is reported while only ping is filtered by the provider** **[held out of v4.2.0; needs a design with no new request]** ↳ notes: `field-report-bq16pro-2026-12-16.md`
+- **[P2] Wi-Fi (BQ16 / BQ16 Pro): mesh channel fit on 5 GHz-1, Backhaul Bands choice, 80 / 160 MHz switch, WPS on 2.4 GHz** **[v4.2.0b, commit dd3adb3; tester check owed]** ↳ notes: `field-report-v420-bq16-mlo-backhaul-2026-12-21.md`
+- **[P2] Wi-Fi (BQ16 Pro, MLO on): radio firmware crash during a Wi-Fi restart, all radios down 30 minutes, no recovery; seen once** **[needs data: the tester's Diagnostics report]** ↳ notes: `field-report-v420-bq16pro-wifi-crash-2026-12-21.md`
+- **[P2] Network page (BQ16 / BQ16 Pro / GT-BE19000): MLO network saved with the backhaul's bands; a 5 + 6 GHz choice on the BQ16s** **[fix in a BQ16 Pro test image; tester check owed]** ↳ notes: `field-report-v420-bq16pro-wifi-crash-2026-12-21.md`
+- **[P2] Wireless MAC Filter (BQ16 / BQ16 Pro): the list is saved for the base radio, not `wlN.1`, so a deny list blocks nobody** **[needs data: the tester's reply]** ↳ notes: `field-report-v420-bq16pro-wifi-crash-2026-12-21.md`
 - **[P2] AI Advisor: arming code and lockout move to reset-proof `/data/reaper/advisor/`** **[not scheduled]** ↳ notes: `advisor-arming-code-admin-reset.md`
 - **[P2] Guest Portal on AiMesh nodes: sign-in and network separation for guests joining through a node** **[not verified]** ↳ notes: `guest-portal-aimesh-nodes.md`
+- **[P2] QoS: "Trust DSCP marking" never applies to web ports, the built-in Web rule is checked first** **[not started]** ↳ notes: `qos-dscp-trust-2026-12-28.md`
 - **[P3] Security Review: an open port can carry the name of a child program that inherited it** **[watch; seen once, not reported as a change]** ↳ notes: `secaudit-feedback-2026-12-16.md`
 - **[P3] DNS: a tester says `/jffs/configs/dnsmasq.conf.add` is ignored; the code reads it** **[question for the tester]** ↳ notes: `field-report-bq16pro-2026-12-16.md`
 - **[P3] Settings: a tester could not change `webs_update_beta`, an ASUS leftover Reaper does not use** **[question for the tester]** ↳ notes: `field-report-bq16pro-2026-12-16.md`
 - **[P3] System Log (BQ16 Pro): repeating 802.11 hex dump lines from the Wi-Fi driver; an LLDP line when an IPv6 address goes** **[needs data]** ↳ notes: `field-report-bq16pro-2026-12-16.md`
 - **[P3] System Log: an SSH lockout (only ASUS's Notification Center hears it) is not logged** **[needs a reading]** ↳ notes: `nt-center-events-syslog-2026-12-08.md`, `three-items-plan-2026-12-16.md`
+- **[P3] Rules engine: a tester says custom rules do not reach IPv6 while the IPv6 sets are empty** **[needs a reading]** ↳ notes: `field-feedback-2026-12-21-secaudit-review-defaults.md`
+- **[P3] QoS: "Trust DSCP marking" goes by a connection's first packet only; a later mark is not read** **[not started; study first]** ↳ notes: `qos-dscp-trust-2026-12-28.md`
+- **[P3] Wi-Fi: switch off MSCS, SCS and DSCP Policy requests, which nothing serves (hex lines in the System Log)** **[not started]** ↳ notes: `wifi-mscs-hex-lines-2026-12-28.md`
+- **[P3] Self-monitor: with *Check IPv6 internet with a ping* on, IPv6 is judged by ping alone** **[not started]** ↳ report: `review-2026-12-20` E-6, F-2, F-B2 · notes: `plan-2026-12-20-bugs-efficiency-lows.md`, `field-report-bq16pro-2026-12-16.md`, `plan-2026-12-27-prerelease-fixes.md`
 
 ---
 
@@ -57,32 +69,41 @@ internal quality, or deferred by decision.
 *Open items from the security and code reviews, one line each. `↳ report:` names the maintainer's
 private review report and the finding ID in it; review reports are never published.*
 
+- **[P3] Review 2026-12-20: the 28 low findings** **[open: C-6, C-7, E-4, F-4, the rest of B-2]** ↳ report: `review-2026-12-20` (section 3) · notes: `plan-2026-12-20-bugs-efficiency-lows.md`, `plan-2026-12-28-log-review-wallguard.md`
+- **[P3] Review 2026-12-20: the 27 bugs with no security effect** **[one open: E-B2]** ↳ report: `review-2026-12-20` (section 4) · notes: `plan-2026-12-20-bugs-efficiency-lows.md`, `plan-2026-12-28-log-review-wallguard.md`
+- **[P3] Review 2026-12-20: the 31 efficiency and performance items** **[open: P-09, 10, 14, 15, 31; on hold: P-13, 28, 29]** ↳ report: `review-2026-12-20` (section 10) · notes: `plan-2026-12-20-bugs-efficiency-lows.md`, `plan-2026-12-28-log-review-wallguard.md`
+- **[P3] Watcher tick: the single-line settings read in one batch** **[deferred: needs a review-row hash test first]** ↳ report: `review-2026-12-20` E-P2 / E-P3 · notes: `plan-2026-12-20-bugs-efficiency-lows.md`
+- **[P3] Web server: files served before login opened without following a link** **[deferred: add-on pages are links; needs a design]** ↳ notes: `review-2026-12-20-remediation.md`
 - **[P2] Gatekeeper: its rules rebuilt without taking them down first, as the other firewall layers are** **[planned 2026-12-14; not started]** ↳ notes: `gatekeeper-no-teardown-plan-2026-12-14.md`, `review-2026-12-13-surface.md`
 - **[P2] Mesh firmware upgrade: a time limit for a unit that has its image and waits for the mesh to start the flash** **[needs data]** ↳ notes: `review-2026-12-13-surface.md`
 - **[P3] jQuery Mobile 1.4.5 (end of life) ships for the AiMesh add-node wizard** **[with the wizard rewrite]** ↳ report: `review-2026-11-03` B-4
 - **[P3] Review coverage not reached: closed listener parsers, closed ioctl handlers, closed packet-path objects, some stock pages** **[watch]** ↳ report: `review-2026-11-17` (section 10)
 - **[P3] Maintainer tooling proposals (2026-11-11)** **[approved 2026-11-11; 11 of 18 done (1 dropped, 1 half)]** ↳ notes: `tooling-proposals-2026-11-11.md`
 - **[P3] Unused closed programs to remove after a consumer check** **[group B left; ceventd, nt_center, nt_monitor, wlc_nt stay]** ↳ report: `review-2026-11-03` F-11 · notes: `unused-programs-2026-11-09.md`
-- **[P3] Package versions: monthly CVE re-check of network-facing packages** **[last 2026-12-19; next 2027-01-19]** ↳ report: `review-2026-11-30` F-9 · notes: `cve-check-2026-12-01.md`, `cve-check-2026-12-19.md`
-- **[P3] Firewall: Reaper's address-translation chains (guest DNS, rules engine, Gatekeeper) put back when the WAN-down redirect rules load** **[built; held out of v4.2.0; router pass owed]** ↳ report: `review-2026-11-30` (section 5) · notes: `plan-2026-12-18-eight-items.md`
+- **[P3] Package versions: monthly CVE re-check of network-facing packages** **[last 2026-12-27; next 2027-01-27; with the ASUS bulletins]** ↳ report: `review-2026-11-30` F-9 · notes: `cve-check-2026-12-19.md`, `cve-check-2026-12-27.md`
 - **[P3] libxml2: update 2.10.4** **[deferred: closed programs need .so.2; none reachable]** ↳ report: `review-2026-11-30` F-9 · notes: `cve-check-2026-12-01.md`
-- **[P3] FFmpeg 4.4.2 (Media Server): a crafted MPEG-TS or AVI file in a shared folder crashes or exhausts minidlna (CVE-2026-154756, -154746)** **[low; Media Server off by default]** ↳ notes: `cve-check-2026-12-19.md`
-- **[P3] Kernel IPv6: a flood of Packet Too Big messages can stall the CPU in the route cache cleanup (CVE-2026-146023)** **[low; IPv6 off by default]** ↳ notes: `cve-check-2026-12-19.md`
 - **[P3] Kernel: the SIP and H.323 connection helpers keep a chain of expected connections with no depth limit (CVE-2026-146101)** **[low; both helpers off by default]** ↳ notes: `cve-check-2026-12-19.md`
 - **[P3] Kernel IPsec (xfrm): a state cleanup race and unset IPv6 fragment selectors (CVE-2026-146117, -146029)** **[low; IPsec off by default]** ↳ notes: `cve-check-2026-12-19.md`
-- **[P3] SQLite 3.55.0, full-text search (FTS5): five flaws that need attacker SQL or a planted database (CVE-2026-152923, -154739 to -154742)** **[latent; nothing shipped uses FTS5]** ↳ notes: `cve-check-2026-12-19.md`
-- **[P3] dropbear scp: a copied-in file keeps its setuid / setgid bits (CVE-2026-151151; upstream 69bc83ff)** **[low; admin only, no other users log in]** ↳ notes: `cve-check-2026-12-19.md`
+- **[P3] curl 8.17.0 to 8.24.0** **[after the release; no reachable flaw today]** ↳ notes: `cve-check-2026-12-27.md`
+- **[P3] Kernel IPv4: a locked path MTU is used while forwarding (CVE-2026-157638)** **[low; needs a kernel rebuild on every model]** ↳ notes: `cve-check-2026-12-27.md`
+- **[P3] hostapd 2.10: a replayed 802.11r frame disconnects a client (CVE-2026-156772)** **[low; 802.11r is off by default]** ↳ notes: `cve-check-2026-12-27.md`
+- **[P2] OpenVPN client: an imported profile may hold lines that run a program; refuse them on import (CVE-2024-0401)** **[not started]** ↳ notes: `asus-39574-intake-2026-12-28.md`
+- **[P2] AiMesh: the node authentication and key hardening of ASUS firmware 102_39574 (December 2026)** **[needs a design; else waits for ASUS objects]** ↳ notes: `asus-39574-intake-2026-12-28.md`
+- **[P3] Guest Portal: stricter handling of what a guest's device sends to the sign-in server (ASUS 102_39574)** **[part open code, part waits for ASUS]** ↳ notes: `asus-39574-intake-2026-12-28.md`
+- **[P3] ASUS 102_39574: six security items that name no component, compared again once ASUS publishes the source** **[waits for the ASUS GPL]** ↳ notes: `asus-39574-intake-2026-12-28.md`
+- **[P3] Wi-Fi: the radio firmware of 2026-11-16 (in ASUS 102_39574), compared and tried on an RT-BE88U** **[needs a tester; owner call]** ↳ notes: `asus-39574-intake-2026-12-28.md`
+- **[P3] ASUS bulletins CVE-2026-124614 and -75776: no component named** **[LAN only, a crash; waits for ASUS fixed objects]** ↳ notes: `cve-check-2026-12-27.md`
 - **[P3] AP Isolation (Wi-Fi and LAN ports): stronger proof before a wired port counts as an AiMesh uplink** **[needs data]** ↳ report: `review-2026-11-30` C-5 · notes: `review-2026-11-30-remediation.md`
 - **[P3] RT-BE86U: packet-buffer modules are the shared jumbo-frame builds; a reading from an RT-BE86U decides if it gets its own** **[needs data]** ↳ notes: `driver-check-followups-2026-12-07.md`
 - **[P3] Build checks: the board-id window check fails only for the models whose stock firmware checks it** **[not started]** ↳ notes: `review-2026-12-13-surface.md`
-- **[P3] Tweaks: "Redirect the login page" says it needs HTTPS with a certificate the browser trusts** **[not started]** ↳ notes: `review-2026-12-13-surface.md`
-- **[P3] Diagnostics: the stuck-process re-check samples all candidates together** **[not started]** ↳ notes: `review-2026-12-13-surface.md`
 - **[P3] Update check: a router on a beta with the beta channel on - the stable of its number first, or a newer beta** **[owner call]** ↳ notes: `review-2026-12-13-surface.md`
 - **[P3] Dashboard: the "Whole mesh" label counts only AiMesh nodes that are online** **[needs data]** ↳ notes: `review-2026-12-13-surface.md`
 - **[P3] Code cleanup: leftovers of removed stock handlers (upload handlers, prototypes, the setup wizard's add-node branch)** **[not started]** ↳ notes: `review-2026-12-13-surface.md`
 - **[P3] Code cleanup: one MAC-format check and one JSON escaper for rc, httpd and libovpn; page helpers into the shared kit** **[not started]** ↳ notes: `review-2026-12-13-surface.md`
 - **[P3] Release pipeline: the two scan gates read a patch through the shared reader too** **[not started]** ↳ notes: `release-pipeline-plan-2026-12-14.md`
 - **[P3] Web server: refuse a request addressed to a host name that is not the router's own** **[logged since v4.2.0; refuse after a two-week soak]** ↳ report: `review-2026-11-30` A-3 · notes: `review-2026-11-30-remediation.md`, `plan-2026-12-18-eight-items.md`
+- **[P3] Security Review: list a firmware program that runs code loaded from outside the firmware** **[not started]** ↳ notes: `plan-2026-12-28-log-review-wallguard.md`
+- **[P3] Kernel: Packet Too Big messages to the router itself, the upstream fix (CVE-2026-146023)** **[waits for a kernel rebuild; limited since v4.5.0]** ↳ notes: `cve-check-2026-12-19.md`, `plan-2026-12-27-prerelease-fixes.md`
 
 ---
 
@@ -110,16 +131,21 @@ private review report and the finding ID in it; review reports are never publish
 - **[P3] Wallguard: show per device when its DNS bypasses the router** **[planned 2026-12-15; not started]** ↳ notes: `five-items-plan-2026-12-15.md`, `wallguard-device-bypass-hint.md`
 - **[P3] Ethernet port lock: a LAN port locks to the device first plugged into it until the admin clears it (sticky MAC)** **[idea; not started]** ↳ notes: `ethernet-port-lock.md`
 - **[P3] AiMesh: recognise a device that uses a node's MAC where that node is not (log first; disconnect once the logs show no false hits)** **[needs data]** ↳ notes: `aimesh-node-impersonation-check.md`
+- **[P2] AiMesh: Reaper Optimization, a node uplink chosen from measured link quality (button with a confirm step, optional automatic mode)** **[planned 2026-12-28; not started]** ↳ notes: `plan-2026-12-28-reaper-mesh-optimization.md`
 - **[P3] AiMesh: node logs on the main router, labelled per node (client joins, leaves, deauth reasons, roaming; System Log and USB storage)** **[planned 2026-12-13; not started]** ↳ notes: `node-log-collection-plan-2026-12-13.md`, `aimesh-node-log-collection-2026-12-12.md`
 - **[P3] Alerts, Webhook: an "Email API" format (Resend / Brevo / Mailgun style, JSON with a Bearer key) for mail without SMTP sign-in** **[not started]** ↳ notes: `alerts-email-auth-options-2026-12-14.md`
 - **[P3] Alerts, ntfy: an optional "also email to" address, forwarded by the ntfy server** **[not started]** ↳ notes: `alerts-email-auth-options-2026-12-14.md`
 - **[P3] Encrypted DNS advertisement (DHCP option 162): its own setting, with per-device exclusions** **[planned 2026-12-15; not started]** ↳ notes: `five-items-plan-2026-12-15.md`, `dnr-offer-switch-and-exclusions-2026-12-14.md`
 - **[P3] Policy Routing: an optional source on a destination-list rule, so a WireGuard rule bypasses the accelerator for that source only** **[field request 2026-12-16; not started]** ↳ notes: `pbr-source-scoped-wg-bypass-2026-12-16.md`
+- **[P3] Security Review: about 27 more built-in settings, and the VPN user lists by user name** **[field request 2026-12-21; owner call]** ↳ notes: `field-feedback-2026-12-21-secaudit-review-defaults.md`
+- **[P3] Alerts: an event for a successful SSH login** **[field request 2026-12-21; owner call]** ↳ notes: `field-feedback-2026-12-21-secaudit-review-defaults.md`
+- **[P3] Wi-Fi: a banner and an Alerts event when a radio's firmware crashes and stays down; no automatic power cycle** **[waiting on the tester's report; owner call]** ↳ notes: `field-report-v420-bq16pro-wifi-crash-2026-12-21.md`
+- **[P3] Accessibility: a high-contrast mode for the whole interface, beyond colour-blind mode (text, borders, focus, charts, sign-in page)** **[idea 2026-12-28; not started]** ↳ notes: `high-contrast-mode-2026-12-28.md`
 - **[P4] Advanced tier: TLS interception for URL-level inspection** **[threat model first]** ↳ notes: `encrypted-dns.md`, `security-leftovers-plan-2026-11-10.md`
 
 ---
 
 ## Documentation
 
-- **[P3] Add-on integration points: what an external audit may read** **[owner call]** ↳ notes: `secaudit-external-addon.md`
+- **[P3] Add-on integration points: what an external audit may read** **[owner call]** ↳ notes: `secaudit-external-addon.md`, `field-feedback-2026-12-21-secaudit-review-defaults.md`
 - **[P3] Guide: a section for scripts - login and `http_id`, which posted fields a page saves, SSH logins per address, MLO's `apmN_mlo` values** **[not started]** ↳ notes: `field-report-bq16pro-2026-12-16.md`

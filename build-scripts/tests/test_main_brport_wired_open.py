@@ -104,7 +104,8 @@ check("VLAN port isolation, MAINBH and the portal profile (types 1, 2, 4; unread
       and "cpt.cp_type == 1 || cpt.cp_type == 2 || cpt.cp_type == 4" in nb and "nw[n].portal = 1;" in nb)
 check("a network without a bridge of its own rides the main bridge", "m->nw_t.br_ifname[0] ? m->nw_t.br_ifname : lan" in nb)
 check("the list is freed", "FREE_MTLAN((void *)pmtl);" in nb)
-check("the AiMesh nodes come from the shared cfg_relist parser", "reaper_aimesh_macs(macs, REAPER_BRPORT_NODES, NULL)" in nb)
+# 2026-12-20 (review G-B2, REAPER-BRPORT-NODECAP): the shared cap, and the overflow count is kept (and said once per change)
+check("the AiMesh nodes come from the shared cfg_relist parser, with its overflow count", "reaper_aimesh_macs(macs, REAPER_BRPORT_NODES, &dropped)" in nb)
 body = block[:nets.start()] + block[nets.end():]
 check("nothing outside the marked part calls a closed AiMesh-group helper (both lines link the same code)",
       not re.search(r"\b(get_ap_iso_mode|get_port_iso_mode|get_fh_eth_ifnames|is_ap_group_if|set_brport_isolated|"
@@ -149,6 +150,7 @@ static int file_lock(const char *tag)
 static void file_unlock(int fd) { if (fd != 7 || !t_locked) printf("UNLOCKERR\n"); t_locked = 0; }
 static int reaper_write_atomic(const char *path, const void *data, size_t len, int mode)
 { FILE *f = fopen(path, "w"); (void)mode; if (!f) return -1; fwrite(data, 1, len, f); fclose(f); return 0; }
+#define REAPER_AIMESH_MAX 256	/* rc/rc.h: the shared registry cap (REAPER-BRPORT-NODECAP) */
 struct reaper_brnet;
 static int reaper_brport_nets(const char *lan, struct reaper_brnet *nw, int max);
 static int reaper_brport_nodes(unsigned char (*nodes)[6], int max);

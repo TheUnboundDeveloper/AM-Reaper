@@ -47,6 +47,8 @@ try:
     def fn(name):
         a = rwd.index("static void %s(void)\n{" % name); return rwd[a:rwd.index("\n}\n", a) + 3]
     defs = "\n".join(re.findall(r'^#define RW_\w+\s+(?:"|RW_)[^\n]*', rwd, re.M))
+    # 2026-12-20 (REAPER-WARDEN-NOZERO): the shell text fold.sh, blocks.sh and stats.sh share (a macro of several lines)
+    defs += "\n" + re.search(r"#define RW_SH_CTR \\\n(?:.*\\\n)*.*\n", rwd).group(0)
     c = ("#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\n#include <sys/stat.h>\n#include \"reaper_nv.h\"\n" + defs + "\n"
          + fn("rw_gen_fold") + fn("rw_gen_blocks") + "int main(void) { rw_gen_fold(); rw_gen_blocks(); return 0; }\n")
     c = c.replace("/tmp/rwarden", rt).replace("/jffs/rwarden", jf)
@@ -55,16 +57,18 @@ try:
     check("the two writers build on the host", r.returncode == 0, r.stderr)
     subprocess.run([os.path.join(tmp, "g")])
     fold, blocks = os.path.join(rt, "fold.sh"), os.path.join(rt, "blocks.sh")
-    # iptables: -nvxL prints the counts kept in files, -Z <chain> empties one
-    wr(os.path.join(binp, "iptables"), r'''#!/bin/sh
+    # iptables: -nvxL prints the counts kept in files; any other call would write a table and is recorded
+    # (2026-12-20, REAPER-WARDEN-NOZERO: fold.sh zeroed the counters and kept a carry file; it writes nothing now - it
+    # banks what the counters gained since its last read, and blocks.sh prints two sums that fold.sh keeps in RAM)
+    wr(os.path.join(binp, "iptables"), r"""#!/bin/sh
 f=${0##*/}; D=$CNT
 show() { echo "Chain $1 (1 references)"; echo "    pkts      bytes target     prot opt in     out     source               destination"; echo "    $(cat $D/$f.$1 2>/dev/null || echo 0)     60 DROP       all  --  *      *       0.0.0.0/0            0.0.0.0/0"; echo; }
 case "$1" in
 -nL) exit 0 ;;
 -nvxL) if [ -n "$2" ]; then show $2; else for c in RW_DROP RW_SDROP RW_ODROP; do show $c; done; fi ;;
--Z) echo 0 > $D/$f.$2 ;;
+*) echo "$f $*" >> $D/writes.log ;;
 esac
-''', True)
+""", True)
     shutil.copy(os.path.join(binp, "iptables"), os.path.join(binp, "ip6tables"))
     wr(os.path.join(binp, "nvram"), '#!/bin/sh\n[ "$1" = get ] && cat "$NVD/$2" 2>/dev/null\nexit 0\n', True)
     wr(os.path.join(binp, "logger"), '#!/bin/sh\necho "$*" >> "$LOGF"\n', True)
@@ -75,23 +79,29 @@ esac
         for k, v in kw.items(): wr(os.path.join(cnt, k.replace("ip6_", "ip6tables.").replace("ip4_", "iptables.")), str(v))
     def live(): return open(os.path.join(cnt, "iptables.RW_SDROP")).read().strip()
     def blk(): return subprocess.run(["sh", blocks], capture_output=True, text=True, env=env).stdout.strip()
-    def do_fold(): subprocess.run(["sh", fold], capture_output=True, env=env)
+    def do_fold(*a): subprocess.run(["sh", fold] + list(a), capture_output=True, env=env)
     setc(ip4_RW_SDROP=3, ip6_RW_SDROP=2, ip4_RW_ODROP=10, ip6_RW_ODROP=1, ip4_RW_DROP=999)
     b0 = blk(); do_fold(); z = live(); b1 = blk()
     check("blocks.sh: '<router itself> <outbound>', both IP families, the inbound drops not in it", b0 == "5 11", b0)
-    check("fold.sh zeroes the live counters and the sum stays the same", z == "0" and b1 == "5 11", (z, b1))
-    setc(ip4_RW_SDROP=4); do_fold(); setc(ip4_RW_SDROP=1)
-    check("... and keeps growing over a second one", blk() == "10 11", blk())
-    wr(os.path.join(nvd, "rwarden_reset"), "24h"); wr(os.path.join(jf, "counters"), "SINCE 1000\nTOTAL 50\nOUT 1\n")
+    check("fold.sh leaves the live counters alone and the sum stays the same", z == "3" and b1 == "5 11", (z, b1))
+    setc(ip4_RW_SDROP=4); do_fold()
+    check("... and keeps growing over a second run", blk() == "6 11", blk())
+    setc(ip4_RW_SDROP=1, ip4_RW_ODROP=0, ip4_RW_DROP=0)    # the IPv4 chains were built anew: its counters count from zero
+    check("chains built anew (counters went down): the sum goes on from where it was", blk() == "7 11", blk())
+    do_fold(); do_fold("rebuilt"); do_fold()
+    check("... also through apply.sh's bank and 'rebuilt', and nothing is counted twice", blk() == "7 11", blk())
+    wr(os.path.join(nvd, "rwarden_reset"), "24h"); wr(os.path.join(rt, "counters"), "SINCE 1000\nTOTAL 50\nOUT 1\n")
     do_fold()
-    check("a retention reset zeroes them too, and the sum stays", live() == "0" and blk() == "10 11" and "TOTAL 0" in open(os.path.join(jf, "counters")).read(), blk())
-    os.unlink(os.path.join(nvd, "rwarden_reset")); wr(os.path.join(nvd, "rwarden_stats_save"), "0"); setc(ip4_RW_SDROP=2); do_fold()
-    check("with statistics saving off fold.sh takes nothing away", live() == "2" and blk() == "12 11", blk())
+    check("a retention reset starts a new window in the store; the alert sums stay",
+          live() == "1" and blk() == "7 11" and "TOTAL 0" in open(os.path.join(jf, "counters")).read(), blk())
+    os.unlink(os.path.join(nvd, "rwarden_reset")); wr(os.path.join(nvd, "rwarden_stats_save"), "0"); setc(ip4_RW_SDROP=3); do_fold()
+    check("with statistics saving off the sums are kept all the same (they are in RAM)", live() == "3" and blk() == "9 11", blk())
     hold = subprocess.Popen(["sh", "-c", "exec 9>%s/ctr.lock; flock -n 9; echo held; sleep 3" % rt], stdout=subprocess.PIPE, text=True)
     hold.stdout.readline(); b = blk(); hold.wait()
     check("while fold.sh holds the lock nothing is printed", b == "", b)
     f3 = fn("rw_gen_fold")
-    check("each -Z in fold.sh has the carry right before it", f3.count("iptables -Z \\\"$C\\\" 2>/dev/null; ip6tables") == 2 and f3.count("_carry") == 3)
+    check("fold.sh writes no table: no -Z, no carry file; not one writing call was made",
+          "iptables -Z" not in f3 and "_carry" not in f3 and "RW_CARRY" not in rwd and not os.path.exists(os.path.join(cnt, "writes.log")))
     check("rwatch 3b follows the same sum, and no answer is no finding", "SD=$(sh /tmp/rwarden/blocks.sh 2>/dev/null | cut -d' ' -f1)" in rwt and "iptables -nvxL RW_SDROP" not in rwt)
 
     # ------------------------------------------------------------------ the sender
@@ -101,7 +111,7 @@ esac
         T = "[%s] " % label
         d = os.path.join(tmp, label); D, J = os.path.join(d, "n"), os.path.join(d, "j")
         os.makedirs(D); os.makedirs(J); Q = os.path.join(D, "q")
-        wr(os.path.join(nvd, "rnotify_enable"), "1"); wr(os.path.join(nvd, "ntp_ready"), "1"); wr(os.path.join(nvd, "rnotify_ev"), EVS)
+        wr(os.path.join(nvd, "rnotify_enable"), "1"); wr(os.path.join(nvd, "sw_mode"), "1"); wr(os.path.join(nvd, "ntp_ready"), "1"); wr(os.path.join(nvd, "rnotify_ev"), EVS)
         wr(os.path.join(nvd, "rwarden_stats_save"), "1")
         num, fwl, dc = os.path.join(d, "num"), os.path.join(d, "fw.log"), os.path.join(d, "dc")
         wr(os.path.join(d, "blocks.sh"), 'cat "%s"\n' % num)

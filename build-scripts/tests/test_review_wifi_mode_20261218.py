@@ -38,7 +38,15 @@ if ia >= 0:
         if "review.nvs" in l: break
 check("the program has no `name (` form - BusyBox awk reads that as a call to a function (found by this test, 12-18)",
       not re.search(r"\b(?!if\b|for\b|while\b|substr\b|index\b|gsub\b|printf\b)[A-Za-z_][A-Za-z0-9_]*\s\(", prog.split("END", 1)[-1]), prog)
-wl = next((cstr(l) for l in lines if l.lstrip().startswith('"RV_WIFI=$(')), "")
+# REAPER-RWATCH-EB1 (T2 2026-12-21): the list is written as text over several literal lines (it was a shell loop run on
+# every tick); gather them from "RV_WIFI=' to the closing quote and run that text exactly as the script would
+_i0 = next((k for k, l in enumerate(lines) if l.lstrip().startswith('"RV_WIFI=\'')), None)
+wl = ""
+if _i0 is not None:
+    for l in lines[_i0:_i0 + 40]:
+        wl += cstr(l)
+        if l.lstrip().startswith('"\'\\n"'):
+            break
 check("the row program and the key list are in rc/rwatch.c", bool(prog) and prog.rstrip().endswith("$RV_TMP/review.nvs") and bool(wl), (prog[:80], wl[:60]))
 if fails:
     print("\n%d FAILED" % len(fails)); sys.exit(1)

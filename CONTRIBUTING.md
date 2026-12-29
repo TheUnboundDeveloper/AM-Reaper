@@ -1,11 +1,11 @@
 # Contributing
 
-> **Doc status:** current as of **v3.6.5** · 2026-11-02 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
 
 Thanks for wanting to help harden the RT-BE Series. The **RT-BE96U** is the primary
 model; the project also ships **RT-BE86U**, **RT-BE88U**, **GT-BE98**, **GT-BE98 Pro**,
-**GT-BE19000**, **ZenWiFi BQ16** and **ZenWiFi BQ16 Pro** (BCM4916 / WiFi 7) from per-model
-branches of one tree (Asuswrt-Merlin 3006.102.10). Development happens on the branch `Dev-Uni`;
+**GT-BE19000**, **ZenWiFi BQ16** and **ZenWiFi BQ16 Pro** (BCM4916 / WiFi 7) from one tree
+(Asuswrt-Merlin 3006.102.10) plus a per-model overlay. Development happens on the branch `Dev-Uni`;
 stable releases come from `Uni-Main`, which is reached by pull request from `Dev-Uni`. Open pull
 requests against `Dev-Uni`.
 

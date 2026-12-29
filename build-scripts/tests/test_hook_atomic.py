@@ -124,7 +124,7 @@ def lifted_script(csrc, needle, macros):
 MAC = macros_of(rd("rc", "reaper_hook.h"))
 HOOK = lifted_script(rd("rc", "reaper_hook.c"), "_front_pos()", MAC)
 check("hook.sh is lifted from rc/reaper_hook.c with the names of rc/reaper_hook.h",
-      HOOK.startswith("#!/bin/sh\n") and HOOK.rstrip().endswith("exit 0")
+      HOOK.startswith("#!/bin/sh\n") and HOOK.rstrip().endswith("exit $_hrc")
       and all(MAC.get(k) for k in ("REAPER_HOOK_DIR", "GK_IFS_FILE", "REAPER_FRONT_EXEMPT", "REAPER_HOOK_IN", "REAPER_HOOK_FWD", "REAPER_HOOK_OUT")),
       HOOK[:200])
 if fails:
@@ -152,9 +152,10 @@ for _nm, _t in (("rule-by-rule", leg), ("one-step", HOOK[HOOK.find("_hook_payloa
     _a, _b, _c = _t.find("REAPER_GKI"), _t.find("REAPER_PBRD"), _t.find("REAPER_FWI")
     check("source (%s path): REAPER_PBRD is placed in INPUT after Gatekeeper and before the rules engine, only when it exists" % _nm,
           0 < _a < _b < _c and _t.count("REAPER_PBRD") == 2, (_a, _b, _c))
-check("source: the main loop calls it only after two refused tries, behind one log line; nothing else in the loop writes a rule",
+# 2026-12-20 (review C-4, REAPER-HOOK-CHECK): five tries with a doubling pause, then the rule-by-rule path
+check("source: the main loop calls it only after five refused tries, behind one log line; nothing else in the loop writes a rule",
       tail.count("_hook_legacy") == 1 and tail.find('if [ "$_ok" != 1 ]; then') < tail.find("front chains were not loaded in one step") < tail.find('_hook_legacy "$T"')
-      and '[ "$_try" -lt 2 ]' in tail and "$T-restore --noflush" in tail
+      and '[ "$_try" -lt 5 ]' in tail and '_us=$((_us * 2))' in tail and "$T-restore --noflush" in tail
       and not re.search(r"\$T -[AIDFNX] ", tail), tail[:400])
 pay = HOOK[HOOK.find("_hook_payload() {"):HOOK.find("\n}\n", HOOK.find("_hook_payload() {"))] if "_hook_payload() {" in HOOK else ""
 check("source: the load is built from ONE table read into a file of the private directory; no tool call in it writes a rule",
@@ -307,6 +308,10 @@ try:
     else:
         if args == ["-S"] and flag("noread"):
             raise Err("table read failed (forced)")
+        fa = flag("failA")
+        if fa and args[:1] == ["-A"] and args[-1] == fa.split(":")[0] and int(fa.split(":")[1]) > 0:
+            open(D + "/failA." + fam, "w").write(fa.split(":")[0] + ":" + str(int(fa.split(":")[1]) - 1))
+            raise Err("rule refused (forced)")
         st = load()
         out = op(st, list(args))
         if args and args[0] in ("-A", "-I", "-D", "-N", "-F", "-X"):
@@ -351,9 +356,9 @@ def want_front(st, ifs):
     }
 
 class Run(object):
-    pass
+    out = ""
 
-def run_hook(tmp, shell, script, world):
+def run_hook(tmp, shell, script, world, args=()):
     """one run of `script` from the start state `world`; returns the end state of both families, the calls, the log"""
     d = tempfile.mkdtemp(dir=tmp)
     for sub in ("bin", "reaper", "gk", "jffs"):
@@ -368,6 +373,8 @@ def run_hook(tmp, shell, script, world):
             wr(os.path.join(d, "noread." + fam), "1")
         if world.get("race", {}).get(fam):
             wr(os.path.join(d, "race." + fam), world["race"][fam])
+        if world.get("failA", {}).get(fam):
+            wr(os.path.join(d, "failA." + fam), world["failA"][fam])
     wr(os.path.join(d, "calls.log"), "")
     if world.get("ifs") is not None:
         wr(os.path.join(d, "gk", "ifs"), world["ifs"])
@@ -382,8 +389,8 @@ def run_hook(tmp, shell, script, world):
     env = dict(os.environ, PATH=os.path.join(d, "bin") + os.pathsep + os.environ.get("PATH", ""), HA_DIR=d)
     r = Run()
     try:
-        p = subprocess.run(shell + [os.path.join(d, "hook.sh")], capture_output=True, timeout=60, env=env, cwd=d)
-        r.rc, r.err = p.returncode, p.stderr.decode("latin1")
+        p = subprocess.run(shell + [os.path.join(d, "hook.sh")] + list(args), capture_output=True, timeout=60, env=env, cwd=d)
+        r.rc, r.err, r.out = p.returncode, p.stderr.decode("latin1"), p.stdout.decode("latin1")
     except subprocess.TimeoutExpired:
         r.rc, r.err = 124, "TIMEOUT"
     r.st = {fam: json.load(open(os.path.join(d, "st." + fam))) for fam in ("4", "6")}
@@ -495,7 +502,7 @@ try:
         ("IPv4 in place, IPv6 fresh", {"4": inplace(), "6": table(), "ifs": IFS2}, None, {"4": None, "6": ALL3}, (1, 1, 1)),
     ]
     FORCED = [
-        ("the IPv4 load is refused twice", both(s_displaced, refuse={"4": 2}), None),
+        ("the IPv4 load is refused five times", both(s_displaced, refuse={"4": 5}), None),
         ("the IPv4 table read fails", both(table, noread=("4",)), None),
         ("a chain vanishes between the IPv4 read and the load", both(table, race={"4": "REAPER_GUA"}),
          {"4": s_vanished(), "6": table(), "ifs": IFS2}),
@@ -576,19 +583,50 @@ try:
         check(tag + "no log line and no file left in the private directory", not bad["left"] and not bad["log"], (bad["left"][:2], bad["log"][:2]))
         check(tag + "a second run from the state the first one left: one read per family, nothing written", not bad["again"], bad["again"][:2])
 
-        # ---- forced: the load is refused twice (IPv4 only)
+        # ---- forced: the load is refused five times (IPv4 only) - REAPER-HOOK-CHECK (C-4): was twice
         name, world, _ = FORCED[0]
         r = run_hook(tmp, shell, HOOK, copy.deepcopy(world))
         L4, w4 = loads(r, "4"), writes(r, "4")
-        check(tag + "refused twice: two tries of the one load, then the rule-by-rule path runs ONCE for that family",
-              r.rc == 0 and [c["rc"] for c in L4] == [1, 1] and all(c["a"] == ["--noflush"] for c in L4) and len(reads(r, "4")) == 2
+        check(tag + "refused five times: five tries of the one load, then the rule-by-rule path runs ONCE for that family",
+              r.rc == 0 and [c["rc"] for c in L4] == [1] * 5 and all(c["a"] == ["--noflush"] for c in L4) and len(reads(r, "4")) == 5
               and w4.count("-F " + HIN) == 1 and w4.count("-F " + HFW) == 1 and w4.count("-F " + HOUT) == 1
               and w4.count("-I INPUT 1 -j " + HIN) == 1, ([c["rc"] for c in L4], w4[:6], r.err[:200]))
-        check(tag + "refused twice: ONE log line says so and names the family",
+        check(tag + "refused five times: ONE log line says so and names the family",
               len(r.log) == 1 and "hook: iptables front chains were not loaded in one step - rule by rule" in r.log[0] and "-t reaper" in r.log[0], r.log)
-        check(tag + "refused twice: the end state is the rule-by-rule path's; the other family took its one load and wrote no rule",
+        check(tag + "refused five times: the end state is the rule-by-rule path's; the other family took its one load and wrote no rule",
               r.st == REFEND[name] and not writes(r, "6") and [c["rc"] for c in loads(r, "6")] == [0] and not r.left,
               (r.st["4"]["rules"].get("INPUT"), writes(r, "6")[:3], r.left))
+        # ---- REAPER-HOOK-CHECK (review 2026-12-20 C-4): refused twice is no longer the rule-by-rule path
+        r = run_hook(tmp, shell, HOOK, both(s_displaced, refuse={"4": 2}))
+        check(tag + "C-4: refused twice, taken at the third try - no rule-by-rule write, no log line",
+              r.rc == 0 and [c["rc"] for c in loads(r, "4")] == [1, 1, 0] and not writes(r, "4") and not r.log
+              and all(jump_at(r.st["4"], b) == [1] for b in ("INPUT", "FORWARD")), ([c["rc"] for c in loads(r, "4")], writes(r, "4")[:3], r.log))
+        # ...and on the rule-by-rule path a refused -A is tried again, and one that stays refused is counted
+        r = run_hook(tmp, shell, HOOK, both(s_displaced, refuse={"4": 5}, failA={"4": "REAPER_GUI:1"}))
+        check(tag + "C-4: one -A refused once on the rule-by-rule path - tried again, in place, exit 0, the one fallback line only",
+              r.rc == 0 and r.st == REFEND[FORCED[0][0]] and len(r.log) == 1 and "not loaded in one step" in r.log[0]
+              and writes(r, "4").count("-A %s -j REAPER_GUI" % HIN) == 2, (r.rc, r.log, r.st["4"]["rules"].get(HIN)))
+        r = run_hook(tmp, shell, HOOK, both(s_displaced, refuse={"4": 5}, failA={"4": "REAPER_GUI:2"}))
+        check(tag + "C-4: one -A refused twice - the layer is missing, the run says how many and exits 1",
+              r.rc == 1 and "-j REAPER_GUI" not in r.st["4"]["rules"][HIN] and len(r.log) == 2
+              and "hook: iptables - 1 jump(s) could not be put in the front chains rule by rule (each tried twice)" in r.log[1]
+              and "-p user.err -t reaper" in r.log[1], (r.rc, r.log, r.st["4"]["rules"].get(HIN)))
+        # ---- hook.sh --check: changes nothing, says which family's front chains differ (rwatch 3d2)
+        r = run_hook(tmp, shell, HOOK, both(inplace), ("--check",))
+        check(tag + "C-4 --check: everything in place - exit 0, nothing printed, one read per family, no load, no write, no log",
+              r.rc == 0 and not r.out.strip() and not loads(r, "4") and not loads(r, "6") and not writes(r, "4") and not writes(r, "6")
+              and not r.log and len(reads(r, "4")) == 1 and not r.left, (r.rc, r.out, r.log, r.left))
+        r = run_hook(tmp, shell, HOOK, both(s_newlayer), ("--check",))
+        check(tag + "C-4 --check: a layer chain without its jump - exit 1, both families named, nothing written",
+              r.rc == 1 and r.out.split() == ["iptables", "ip6tables"] and not loads(r, "4") and not writes(r, "4") and not r.log
+              and r.st["4"] == s_newlayer(), (r.rc, r.out, r.log))
+        r = run_hook(tmp, shell, HOOK, {"4": s_newlayer(), "6": inplace(), "ifs": IFS2}, ("--check",))
+        check(tag + "C-4 --check: one family differs - only that one is named", r.rc == 1 and r.out.split() == ["iptables"], (r.rc, r.out))
+        r = run_hook(tmp, shell, HOOK, both(s_displaced), ("--check",))
+        check(tag + "C-4 --check: a displaced base-chain jump is rwatch 3d's own check - not reported here", r.rc == 0 and not r.out.strip(), (r.rc, r.out))
+        r = run_hook(tmp, shell, HOOK, both(inplace, ifs=""), ("--check",))
+        check(tag + "C-4 --check: Gatekeeper's interface list missing while its chains exist - no finding (a load would unhook it; gkd re-applies), no log",
+              r.rc == 0 and not r.out.strip() and not r.log, (r.rc, r.out, r.log))
         # ---- forced: the table read fails
         name, world, _ = FORCED[1]
         r = run_hook(tmp, shell, HOOK, copy.deepcopy(world))

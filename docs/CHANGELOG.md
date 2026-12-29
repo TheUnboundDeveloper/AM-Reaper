@@ -6,14 +6,17 @@ High-level history of the Reaper build. One entry per version, big changes only 
 the exhaustive security detail is in [`REAPER-FIXES.md`](REAPER-FIXES.md) and the
 per-release summary in [`RELEASE-NOTES.md`](RELEASE-NOTES.md).
 
-From v3.6.0 there are two firmware lines with the same Reaper version: `3006.102.10_Reaper_v<X>`
+From v4.0.0 there is one firmware line: every model is built from the same source tree on the Asuswrt-Merlin
+3006.102.10 base and its image is named `3006.102.10_Reaper_v<X>`; the GT-BE98, GT-BE19000, ZenWiFi BQ16 and BQ16 Pro
+keep the closed objects of their own ASUS GPL release.
+From v3.6.0 to v3.9.0 there were two firmware lines with the same Reaper version: `3006.102.10_Reaper_v<X>`
 on the Asuswrt-Merlin 3006.102.10 base (ASUS GPL 102_40585) for the RT-BE96U, RT-BE86U, RT-BE88U
 and GT-BE98 Pro, and `3006.102.8_Reaper_v<X>` on the 3006.102.8 base for the GT-BE98, GT-BE19000,
 ZenWiFi BQ16 and BQ16 Pro; v1.0 - v3.5.0 are the 3006.102.8 line for every model. All are for the
 ASUS RT-BE Series (BCM4916 platform).
 The RT-BE96U is the primary model; the **RT-BE86U**,
 **RT-BE88U**, **GT-BE98**, **GT-BE98 Pro**, from v3.1.4 the **GT-BE19000** and from v3.3.2
-the **ZenWiFi BQ16** (BE25000) and from v3.3.4 the **ZenWiFi BQ16 Pro** (BE30000) are built from per-model branches of their line's tree. See `RELEASE-NOTES.md` for each release's summary.
+the **ZenWiFi BQ16** (BE25000) and from v3.3.4 the **ZenWiFi BQ16 Pro** (BE30000) are built from that tree with a per-model overlay (from per-model branches of their line's tree up to v3.9.0). See `RELEASE-NOTES.md` for each release's summary.
 
 Throughout this document, you will see references to AI and MCP functionality. Reaper is 
 distributed in two distinct build variants. The MCP-enabled build includes a custom Model 
@@ -48,6 +51,158 @@ node, not only on the primary router.
 > design; compare `--exported` instead.
 
 ---
+
+## v4.5.0 — Gatekeeper limits what an Internet-only device may use of the router, Policy Routing takes IPv6, Warden statistics that last, outside checks behind switches, the ZenWiFi BQ16 test releases folded in
+
+Everything in v4.2.0 is included, and so are the ZenWiFi BQ16 / BQ16 Pro test releases v4.2.0a, v4.2.0b and v4.2.0c.
+
+**New**
+
+- **Gatekeeper, router services** (Gatekeeper): an *Internet only* or *Guest pass* device gets only the basics from
+  the router itself: an address (DHCP), name lookups (DNS, and encrypted DNS while the router serves it), ping, IPTV
+  channel requests, time while the router's time server is on, mDNS while *mDNS across networks* is on, and the
+  sign-in page. USB shares, the media server, SSH, UPnP and everything else are refused. Before, such a device could
+  use all of them. **Allow router services** in the device's list gives one device the rest back; the row then shows
+  *router services*. A TV that plays from the router's USB disk, or a console that opens its own ports, needs it.
+- **Policy Routing, IPv6 of a source rule:** a source rule moved IPv4 only; with IPv6 on, the device's IPv6 traffic
+  used the WAN past the tunnel, also with the Killswitch on. Now the IPv6 traffic of an address with a DHCP
+  reservation follows the rule, whatever the target, and a rule on the whole main network takes all IPv6 from it.
+  Any other address or subnet stays IPv4 only: its row says so, and the log has `reaper_pbr: IPv4 only: ...`. A
+  device whose tunnel carries no IPv6 has no IPv6 internet while that client's Killswitch is on.
+- **Policy Routing, encrypted DNS:** the router's own encrypted DNS server no longer answers a device whose lookups
+  belong to a tunnel's DNS server (a source or MAC rule, or a VPN Director source rule, to an OpenVPN client in
+  *Exclusive* mode or a WireGuard client with a DNS server). The device is refused on ports 853 and 443, goes back
+  to plain DNS, and that is redirected into the tunnel. Encrypted DNS to an outside provider is not touched.
+- **Warden, DNS resolver on the network** (`rwarden_dns_resolver`, empty): the IPv4 address of a resolver on the
+  main network that asks name servers itself, such as Unbound behind Pi-hole. Its DNS queries pass the outbound
+  country rules, so a name served from a blocked country still resolves. The ban list, the allow list and the
+  threat feeds still apply to it.
+- **Warden, statistics:** the counts no longer set the firewall's rule counters back to zero every 15 minutes, last
+  through a firewall rebuild, and the page shows *Counting since*. A copy goes to flash at most once an hour and
+  only when something changed. `iptables -nvL` now shows counts since the last firewall rebuild.
+- **Warden, traffic from before its rules:** once per start, a device that opened a connection to a blocked address
+  before the rules stood is written to the System Log (`before Warden was in place: ...`), and the connection is
+  then closed.
+- **Alerts, devices left out of the Warden alert** (Firewall › Alerts): up to 16 devices, by MAC address, that do not
+  raise *a device tried to reach a blocked address*. Warden blocks, logs and counts them as before.
+- **Alerts, an AiMesh node's address in use while the node is offline:** a High alert; it follows the switch of
+  *New AiMesh node joined the mesh*.
+- **Other names of this router** (Administration › System, `reaper_host_names`): up to 8 host names of your own
+  that the web server does not note as foreign names in the System Log.
+- **Clients that sign in as the app** (the AsusRouter integration for Home Assistant, for one): while *Allow the
+  app* is on, four read-only data addresses answer again for such a request, from the main network only:
+  `ajax_onboarding.asp`, `detect_firmware.asp`, `ajax_openvpn_client_status.xml` and `update.cgi?output=netdev`
+  (byte counters only; the stock handler that ran any page hook is not back). With the switch off nothing changes.
+- **Diagnostics v1.3.66:** findings for a device that keeps asking for an address, fails the group key change or
+  disconnects often; no missing-jump warning for Policy Routing while it is on without any rule; the stuck-process
+  re-check samples all candidates together.
+
+**Security**
+
+- **AiMesh, the exemption follows the node:** a node's addresses are exempt from Gatekeeper, the rules engine,
+  Policy Routing and the DoT / DoH block only while the mesh service reports the node online, and for 15 minutes
+  after its last report. Before, they stayed exempt for as long as the node was in the pairing list, also when it was
+  unplugged. An offline node's addresses may still reach the mesh service on the router (port 7788), so the node
+  can report again.
+- **WireGuard client, DNS address:** a DNS address in the client's settings sent everything the router itself sends
+  to that address through the tunnel, with no VPN Director rule set; with the same address as WAN DNS, the router's
+  own DNS-over-TLS ran through the VPN. The rule by destination address is gone. A network bound to the client asks
+  through the tunnel as before.
+- **IPsec server:** the security fixes of strongSwan 6.2.0, taken into the shipped version.
+- **USB file sharing:** the Windows service control interface (`svcctl`) is off, and its memory leak is fixed
+  (CVE-2026-125632). File sharing does not use it.
+- **SQLite:** built without full-text search (FTS5), which nothing in the firmware uses (CVE-2026-152923,
+  CVE-2026-154739 to CVE-2026-154742). A script that creates an `fts5` table with the firmware's `sqlite3` gets
+  `no such module: fts5`; Entware's own SQLite is not changed.
+- **Media Server (FFmpeg 4.4.2):** a crafted MPEG-TS or AVI file no longer crashes or exhausts it (CVE-2026-154756,
+  CVE-2026-154746).
+- **SSH file copy (scp):** a copied-in file loses its setuid / setgid bits (CVE-2026-151151).
+- **IPv6, Packet Too Big messages to the router itself:** one a second after a first 20, in the chain `REAPER_PTB6`
+  of the IPv6 mangle table; a flood of them could stall the router (kernel CVE-2026-146023). Messages for the
+  devices behind the router are forwarded as before.
+- **Saved tokens:** Alerts, the block-list updater and the Let's Encrypt helper never pass a saved token as a
+  program argument; `echo`, `printf` and `test` are shell built-ins. curl keeps no record of its command lines on
+  flash, and the old record is removed at boot.
+- **Web interface certificate:** it is no longer joined with its private half into a file other local accounts can
+  read.
+- **Web server:** many short stalls from one address before login are counted to the millisecond, and that address
+  is refused. On the GT-BE19000, ZenWiFi BQ16 and BQ16 Pro a second signed-in browser is read with the right
+  session record layout. A request for a firmware rollback this build does not have is refused.
+- **Web pages and updates:** a page's name is taken from the path only; the page shell loads only the frames on
+  its list; the firmware note, update check and upgrade downloads have a size limit.
+- **Factory-values service:** local connections are served for root only.
+- **Full backup:** a restore reads the archive's own headers, refuses a member placed under a link, and replaces
+  the whole settings storage, hidden folders such as `.ssh` included.
+- **Firewall:** Reaper's address-translation rules (guest DNS, Gatekeeper, rules engine) keep one fixed order,
+  whatever event ran last, also when the WAN-down redirect rules load. A firewall or guest rule load that ends
+  incomplete is found, retried and logged. A port forward's source address with a leading zero is refused instead
+  of read as another address.
+- **AiMesh node / access point:** a unit that does not route switches reverse-path filtering on.
+- **Password rule:** 10 to 32 printable ASCII characters with a letter, a digit and a symbol, on every page that
+  sets the login password and on every model. A password already in use keeps working.
+- **Wallguard and Dreadwatch:** an allow entry that names one of about 60 more hosting, storage, tunnel or
+  dynamic-DNS services (`s3.amazonaws.com`, `trycloudflare.com`, `ngrok.app`) allows that name only.
+
+**Outside hosts**
+
+- **DDNS, Outside address lookup** (`reaper_realip`, off): stock asked public STUN servers for the router's outside
+  address at every Internet connect, with no switch. Off, the router contacts no such server and DDNS publishes
+  the WAN interface's address.
+- **Connection checks** (WAN page): *Confirm the PPPoE re-dial with a ping* (`reaper_wanbounce_ping`, off) and
+  *Check IPv6 internet with a ping* (`reaper_v6probe`, off). Off, the re-dial works from the link's own counters and
+  the IPv6 check reads the default IPv6 route; no outside host is contacted.
+- **VPN Status:** a tunnel's public address is looked up only on **Refresh**, over HTTPS, at most once a minute
+  per client.
+
+**Fixes**
+
+- **DHCP:** an address offer goes to the device itself again. From v3.7.6 every offer was sent as a broadcast, and a
+  Wi-Fi device that misses broadcasts could not get an address.
+- **Self-monitor on AiMesh nodes:** it no longer starts the channel-fit watcher every 5 minutes on a node, where
+  the watcher has no work and stops at once; each start wrote a System Log line.
+- **System Log on USB:** no repeated log after a restart, no lines lost when the log rotates.
+- **System Log presets:** a copy keeps what the shipped preset knows, patterns that could take for ever on one line
+  are refused, and a pattern that stalls the page can be reached again.
+- **Mesh channel fit:** a router with two 5 GHz radios (ZenWiFi BQ16, GT-BE98) compares its lower radio with the
+  nodes' lower radio. Compared with the upper one, no channel ever fitted and the lower radio got no plan.
+- **AP Isolation (Wi-Fi and LAN ports):** up to 256 registered AiMesh node addresses are read (was 64).
+- **DHCP Leases:** IPv6 addresses are shown for the network they belong to.
+- **Self-monitor:** notices list every change; failed-login records are cleared after an hour; its folder stays
+  private.
+- **Rule Status:** a port forward that a custom rule limits to an address set is tested from an address in the set.
+- **Pages:** the Gatekeeper and Devices rows and the speed test server menu keep their width; password managers no
+  longer fill in the setup wizard's boxes; WPS lists the 2.4 GHz radio of a four-radio model; the AiMesh page names
+  a link that is down; the QoS *Trust DSCP marking* text names the right class for low-priority (CS1) traffic;
+  *Redirect the login page* (Tweaks) says it needs HTTPS with a certificate the browser trusts.
+- **Logs:** Samba no longer logs a harmless line about a NULL IP address every five minutes; the AI Advisor and the
+  channel monitor name their program once in each line; the SSH host key line says what was done; the web server
+  names the port of a request under a foreign host name.
+- **Alerts:** held important events are sent and logged; nothing is queued in access-point or node mode; device
+  names carry no markup.
+- **Tor:** its saved data is copied as plain files only; no wait when Tor is not running.
+
+**Less work in the background**
+
+- The self-monitor and Alerts start far fewer programs each minute; the first block alert comes within five
+  minutes. Rule Status skips its five-minute walk while nothing it reads has changed, and walks at least once an hour.
+- The Traffic Analyzer runs at a slower pace while no page is open and bounds its work with very many connections;
+  the bandwidth floor, puncturing, firewall log and DNS monitors start fewer programs and wake less often.
+- The firewall build runs the front-chain script once; the idle-backhaul helper starts only when parking is on; the
+  IPv6 name mapper only when IPv6 is on; Warden keeps no IPv6 rules, sets or downloads while IPv6 is off.
+- The web server keeps page tags, leases and port status for a few seconds; the Alerts **Test** button answers at
+  once. Gatekeeper's self-check does less work at the same pace.
+
+**Models**
+
+- **ZenWiFi BQ16 and BQ16 Pro:** the changes of v4.2.0a to v4.2.0c are part of the shared source now. An MLO network
+  for devices keeps a band set without 2.4 GHz, and the Network page offers a 5 + 6 GHz choice; the MLO page has
+  **Backhaul bands** and, on the BQ16, a switch for the helper that changes 5 GHz-2 between 80 and 160 MHz
+  (`reaper_adtbw`); an AiMesh node keeps its uplink band marked connected. Both models keep the channel picker of
+  ASUS GPL 102_39256.
+- **RT-BE88U:** the unused stock firmware-rollback feature is off.
+- **Release pipeline:** the overlay gate pairs each removed line with its added line and pins the banner images; the
+  RT-BE88U and GT-BE98 Pro overlays carry no build output; `overlays/closed-object-drops.tsv` lists the
+  closed-object level per model.
 
 ## v4.2.0 — System Log levels and presets, open ports and programs in the Security Review, guest isolation repaired by the watchdog, block and mesh alerts
 

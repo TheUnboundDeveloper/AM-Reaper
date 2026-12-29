@@ -44,7 +44,7 @@ check("CGI: allow24 / myrules dispatched inside do_reaper_wallguard_cgi, after r
 check("CGI: at most 100 names a request, +24 h, capped at 7 days",
       "#define SH_EDIT_MAX\t100" in web and "#define SH_A24_ADD\t86400" in web and "#define SH_A24_CAP\t(7 * 86400)" in web)
 check("rc: the 15-minute cron fold asks for the expiry check",
-      '"*/15 * * * * sh " SH_SCRIPT " fold expire"' in rcw and '"*/15 * * * * sh " SH_SCRIPT " fold");' not in rcw)
+      '"7-59/15 * * * * sh " SH_SCRIPT " fold expire"' in rcw and ' * * * * sh " SH_SCRIPT " fold");' not in rcw)   # 2026-12-20 (P-25): minutes 7, 22, 37, 52
 
 # ============================================================ httpd: the helpers on the host
 CC = shutil.which("gcc") or shutil.which("cc")

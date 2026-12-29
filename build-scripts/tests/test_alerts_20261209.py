@@ -136,7 +136,7 @@ try:
                 for f in ("seen", "seen.dest"):
                     if os.path.lexists(os.path.join(J, f)): os.unlink(os.path.join(J, f))
         def run(*a, now=T0):
-            env = dict(os.environ, RNOTIFY_DIR=D, RNOTIFY_JFFS=J, RNOTIFY_NVRAM=NVT, RNOTIFY_CURL=CURL, RNOTIFY_CRU=CRU, RNOTIFY_NOW=str(now),
+            env = dict(os.environ, RNOTIFY_DIR=D, RNOTIFY_JFFS=J, RNOTIFY_NVRAM=NVT, RNOTIFY_CURL=CURL, RNOTIFY_CRU=CRU, RNOTIFY_NOW=str(now), RNOTIFY_FULL="1",
                        NVF=NVF, FAKE_CURL_DIR=W, TZ="UTC", LC_ALL="C", PATH=bindir + ":" + os.environ["PATH"])
             return subprocess.run((["sh", SH_FILE] if shell == "sh" else [BB, "ash", SH_FILE]) + list(a), capture_output=True, env=env, timeout=120)
         def calls():
@@ -174,7 +174,7 @@ try:
         def by(cs, needle):
             return [c for c in cs if needle in c["cfg"]]
         open(os.path.join(J, "dest"), "w").write(DEST)
-        nvset(rnotify_enable="0", ntp_ready="1", lan_hostname="Reaper-Lab", rnotify_detail="0", rnotify_ch=ALLCH, rnotify_ev="")
+        nvset(rnotify_enable="0", sw_mode="1", ntp_ready="1", lan_hostname="Reaper-Lab", rnotify_detail="0", rnotify_ch=ALLCH, rnotify_ev="")
 
         # ---- emit
         r = run("emit", "review-change", "2 change(s)")
@@ -344,6 +344,7 @@ try:
         # ---- the hourly cap (2026-12-11: shown with two events that are not critical; a critical one has room of its own)
         wipe(); nvset(rnotify_ch=ALLCH)
         open(os.path.join(D, "sent"), "w").write("".join("%d\n" % (T0 - 100 - i) for i in range(20)))
+        open(os.path.join(D, "held.room"), "w").write("%d\n" % (T0 - 10))	# review 2026-12-20 (D-7): this hour's slot is used
         run("emit", "login-new", "", now=T0); run("emit", "login-lock", "", now=T0 + 1)
         run("run", now=T0 + 60)
         capped = (len(calls()), qn())
@@ -351,6 +352,16 @@ try:
         cs = calls()
         check("[%s] after 20 messages in an hour the events wait, then go out together as one message" % tag,
               capped == (0, 2) and len(cs) == 4 and qn() == 0 and all("new address" in c["pay"] and "caused a lockout" in c["pay"] for c in cs), (capped, len(cs), qn()))
+        # review 2026-12-20 (D-7): the first held important event of an hour leaves from the critical room, once;
+        # the next one waits
+        wipe()
+        open(os.path.join(D, "sent"), "w").write("".join("%d\n" % (T0 - 100 - i) for i in range(20)))
+        run("emit", "login-lock", "", now=T0); run("run", now=T0 + 60)
+        first = (len(calls()), qn())
+        run("emit", "login-lock", "", now=T0 + 120); run("run", now=T0 + 180)
+        sent = open(os.path.join(D, "sent")).read().splitlines()
+        check("[%s] D-7: once an hour the first held important event leaves from the critical room; the next one waits" % tag,
+              first == (4, 0) and (len(calls()), qn()) == (4, 1) and sent[-1] == "%d c" % (T0 + 60), (first, len(calls()), qn(), sent[-1:]))
         wipe()
         open(os.path.join(D, "sent"), "w").write("".join("%d\n" % (T0 - 100 - i) for i in range(20)))
         run("emit", "login-lock", "", now=T0); run("emit", "review-change", "", now=T0 + 1)
@@ -448,7 +459,7 @@ try:
         try: pj = json.loads(cs[0]["pay"])
         except Exception as e: pj = {"bad": str(e)}
         check("[%s] Discord format posts {\"content\": ...}; no Authorization header when none is saved" % tag,
-              list(pj) == ["content"] and "Test message" in pj["content"] and "Authorization" not in cs[0]["cfg"], (pj, cs[0]["cfg"]))
+              list(pj) == ["content", "allowed_mentions"] and pj["allowed_mentions"] == {"parse": []} and "Test message" in pj["content"] and "Authorization" not in cs[0]["cfg"], (pj, cs[0]["cfg"]))
         check("[%s] STARTTLS: smtp:// with TLS required; no login line when no user is saved" % tag,
               len(cs) == 2 and re.search(r'url = "smtp://smtp\.example\.com:587/[a-z0-9.-]+\.[a-z]+"\n', cs[1]["cfg"]) is not None   # 2026-12-14: + the greeting name
               and "\nssl-reqd\n" in cs[1]["cfg"] and "user =" not in cs[1]["cfg"], cs[1]["cfg"] if len(cs) > 1 else "")
@@ -456,7 +467,8 @@ try:
         reset(); run("test", "hook")
         try: pj = json.loads(calls()[0]["pay"])
         except Exception as e: pj = {"bad": str(e)}
-        check("[%s] Slack-compatible format posts {\"text\": ...}" % tag, list(pj) == ["text"] and "Test message" in pj["text"], pj)
+        check("[%s] Slack-compatible format posts {\"text\": ..., \"mrkdwn\": false} (review 2026-12-20, D-4: no markup read)" % tag,
+              list(pj) == ["text", "mrkdwn"] and pj["mrkdwn"] is False and "Test message" in pj["text"], pj)
 
         # ---- tgpair <code> (2026-12-11: the chat that sent the bot exactly the code the page showed, not whoever wrote last)
         open(os.path.join(J, "dest"), "w").write(DEST)
@@ -466,7 +478,7 @@ try:
         r = run("tgpair", "493817")
         cs = calls()
         check("[%s] tgpair <code> asks the bot for its updates and prints the chat that sent exactly the code, with its type - not the newest one" % tag,
-              r.stdout.strip() == b"ok -9001 group" and len(cs) == 1 and 'url = "https://api.telegram.org/bot123456:TGSECRET_abc-DEF/getUpdates"' in cs[0]["cfg"]
+              r.stdout.strip() == b"ok -9001 group" and len(cs) == 1 and 'url = "https://api.telegram.org/bot123456:TGSECRET_abc-DEF/getUpdates?offset=-100"' in cs[0]["cfg"]
               and "TGSECRET" not in cs[0]["argv"], (r.stdout, r.stderr))
         r0 = run("tgpair").stdout.strip(); n0 = len(calls())
         open(os.path.join(W, "body"), "w").write('{"ok":false,"error_code":401,"description":"Unauthorized"}')
@@ -524,7 +536,7 @@ try:
             W2, J2, NVF2 = os.path.join(work, "w2"), os.path.join(work, "j2"), os.path.join(work, "nv2")
             os.makedirs(W2); os.makedirs(J2)
             open(os.path.join(J2, "dest"), "w").write("ntfy server=ntfy.sh topic=CTOPIC\n")
-            open(NVF2, "w").write("rnotify_enable=1\nntp_ready=1\nlan_hostname=Lab\nrnotify_detail=1\nrnotify_ch=ntfy:1:1\nrnotify_ev=\n")
+            open(NVF2, "w").write("rnotify_enable=1\nsw_mode=1\nntp_ready=1\nlan_hostname=Lab\nrnotify_detail=1\nrnotify_ch=ntfy:1:1\nrnotify_ev=\n")
             env = dict(os.environ, RNOTIFY_DIR=hq, RNOTIFY_JFFS=J2, RNOTIFY_NVRAM=NVT, RNOTIFY_CURL=CURL, RNOTIFY_CRU=CRU, NVF=NVF2, FAKE_CURL_DIR=W2,
                        TZ="UTC", LC_ALL="C", PATH=bindir + ":" + os.environ["PATH"])
             subprocess.run(["sh", SH_FILE, "run"], env=env, capture_output=True, timeout=60)
@@ -661,8 +673,8 @@ int main(int c, char **v)
             c_def = [l[4:] for l in tb if l.startswith("def ")][0]
             sh_ev = re.findall(r"^  ([a-z-]+)\)\s+EV_SEV=", rn, re.M)
             sh_def = re.search(r"^EV_DEF=(\S+)$", rn, re.M).group(1)
-            NOSW = ("alerts-changed", "device-burst")           # no switch of their own: always sent / follows new-device
-            check("the event names are the same in httpd and in rnotify.sh (alerts-changed and device-burst, which have no switch of their own, in the script and the header's table only); the starting set too",
+            NOSW = ("alerts-changed", "device-burst", "mesh-alias")   # no switch of their own: always sent / follows new-device / follows mesh-node (2026-12-20)
+            check("the event names are the same in httpd and in rnotify.sh (alerts-changed, device-burst and mesh-alias, which have no switch of their own, in the script and the header's table only); the starting set too",
                   sorted(c_ev) == sorted(e for e in sh_ev if e not in NOSW) and all(e in sh_ev for e in NOSW)
                   and sorted(r[0] for r in c_rows) == sorted(sh_ev) and c_def == sh_def
                   and set(c_def.split(",")) <= set(c_ev), (sorted(c_ev), sorted(sh_ev), c_def, sh_def))
@@ -684,13 +696,13 @@ int main(int c, char **v)
                                  'reaper_audit("alerts", "save", on ? "on" : "off");', 'notify_rc("restart_rnotify");',
                                  'doSystem("%s", cmd);', "if (ralert_job_answer(stream, id))"))
           and "reaper_popen_bounded" not in cgi and "popen(" not in cgi)
-    rows = re.findall(r'\{ "alerts", "(rnotify_[a-z]+)",', web)
+    rows = re.findall(r'\{ "alerts", "(rnotify_[a-z_]+)",', web)
     check("settings backup: the destinations and the four switches travel in the settings file, the destinations first",
-          rows == ["rnotify_dest", "rnotify_enable", "rnotify_ev", "rnotify_detail", "rnotify_ch"]
+          rows == ["rnotify_dest", "rnotify_enable", "rnotify_ev", "rnotify_detail", "rnotify_ch", "rnotify_wo_excl"]
           and 'else if (!strcmp(nv, "rnotify_dest")) f = RALERT_DEST;' in web
           and "r = ralert_dest_clean(v, NULL, clean, RALERT_DEST_MAX + 1, &bad);" in web
           and "int ra = ralert_import(nv, v);\n\n\t\tif (ra)\n\t\t\treturn ra > 0 ? 0 : -1;" in web
-          and 'if (!strcmp(nv, "rnotify_ev"))\n\t\treturn ralert_ev_ok(v) ? 0 : -1;\n\tif (!strcmp(nv, "rnotify_ch"))\n\t\treturn ralert_ch_ok(v) ? 0 : -1;' in web
+          and 'if (!strcmp(nv, "rnotify_ev"))\n\t\treturn ralert_ev_ok(v) ? 0 : -1;\n\tif (!strcmp(nv, "rnotify_ch"))\n\t\treturn ralert_ch_ok(v) ? 0 : -1;\n\tif (!strcmp(nv, "rnotify_wo_excl"))\n\t\treturn ralert_xo_ok(v) ? 0 : -1;' in web
           and web.find("ralert_keep_prev(cur);\n\t\tmkdir(\"/jffs/reaper\", 0700);\n\t\tr = *clean ? rjf_set(RALERT_DEST, clean, \"alerts\")") > 0
           and '{ "alerts", RCFG_T_ALERT }' in web and 'RCFG_SVC(1, "restart_rnotify");' in web, rows)
 
@@ -700,7 +712,7 @@ int main(int c, char **v)
           all('{ "%s", "%s", ' % kv in dfl for kv in (("rnotify_enable", "0"), ("rnotify_ev", ""), ("rnotify_detail", "0"), ("rnotify_ch", ""))))
     check("rwatch: events are queued through the guarded switch read, in the background; the tick never waits for an alert",
           '"_ntf() { [ -x $RV_NTF ] && [ \\"$(_nv rnotify_enable)\\" = 1 ] || return 0; ( $RV_NTF emit \\"$1\\" \\"$2\\" >/dev/null 2>&1 & ); return 0; }\\n"' in rw)
-    for ev, n in (("login-fail", 1), ("review-seal", 2), ("review-change", 1), ("watch-critical", 2), ("watch-fail", 3), ("watch-ok", 1)):   # watch-fail: +2 on 2026-12-11, a Reaper daemon that died and was started again (or keeps dying)
+    for ev, n in (("login-fail", 2), ("review-seal", 2), ("review-change", 1), ("watch-critical", 2), ("watch-fail", 3), ("watch-ok", 1)):   # watch-fail: +2 on 2026-12-11, a Reaper daemon that died and was started again (or keeps dying)
         check("rwatch: queues %s" % ev, rw.count("_ntf %s " % ev) == n, rw.count("_ntf %s " % ev))
     check("rwatch: a critical finding is one alert per change of the finding, not one per tick",
           '[ \\"$CRIT\\" = \\"$(cat /tmp/reaper/ntf.crit 2>/dev/null)\\" ] || { echo \\"$CRIT\\" > /tmp/reaper/ntf.crit; _ntf watch-critical \\"$CRIT\\"; }; else rm -f /tmp/reaper/ntf.crit; fi' in rw)
@@ -710,9 +722,9 @@ int main(int c, char **v)
     check("rc: the job is started with the services, stopped with them, and restarted by its own service name",
           "\tstart_rnotify();" in svc and "\tstop_rnotify();" in svc and 'strcmp(script, "rnotify") == 0' in svc and "is_router_mode()" in rcn)
     check("the Security Review watches the alert switches, and the destinations as one hashed item",
-          " rnotify_enable rnotify_ev rnotify_detail rnotify_ch'" in rw and "printf 'N\\\\talert_dest\\\\t%s\\\\n' \\\"$_ad\\\"" in rw
+          " rnotify_enable rnotify_ev rnotify_detail rnotify_ch rnotify_wo_excl'" in rw and "printf 'N\\\\talert_dest\\\\t%s\\\\n' \\\"$_ad\\\"" in rw
           and "md5sum < $RV_JFFS/reaper/notify/dest" in rw)
-    check("the wording of the Security Review's log lines names the Alerts tab", "Firewall page, Status tab" not in rw and rw.count("Firewall page, Alerts tab") == 5
+    check("the wording of the Security Review's log lines names the Alerts tab", "Firewall page, Status tab" not in rw and rw.count("Firewall page, Alerts tab") == 6
           and "Firewall page, Status tab" not in web and "Firewall page, Status tab" not in rd("others/reaper_diag"))
     # 2026-12-11 (review 2026-12-10, REAPER-FW-DEADLINE): the watcher no longer queues the event itself - queued there
     # it went out even when Keep had won and nothing was reverted. It hands the event's name to the revert script
@@ -807,6 +819,7 @@ function $(id){reg(root);if(!els[id])throw new Error('no element '+id);return el
 var root=mk('div');
 ['al_chs','al_evs','al_state','al_warn','al_msg','al_save'].forEach(function(i){var e=mk('div');e.id=i;root.appendChild(e);});
 ['al_en','al_detail'].forEach(function(i){var w=mk('span'),t=mk('span');t.id=i;t.className='tg';w.appendChild(t);root.appendChild(w);});
+var ReaperNames={refresh:function(){},byMac:function(m,d){return d;},macs:function(){return [];}};   // REAPER-ALERT-WOEXCL: the excluded devices' picker
 var document={createElement:mk},window={crypto:{getRandomValues:function(a){for(var i=0;i<a.length;i++)a[i]=(i*37+11)&255;}}};
 var REAPER_HTTPID='tok',rvTimer=null,posts=[],gets=[],AL_SRC={warden:'1',self:'1',dir:'both',dread:'1'};
 function rvLoad(){}

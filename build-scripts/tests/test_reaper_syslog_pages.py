@@ -101,7 +101,7 @@ check("data_arrays.c: UPnP + pinhole descriptions and IPv6 hostnames go through 
       "the second IPv6 site went with ej_lan_ipv6_clients_array, REAPER-UNUSED-CUT8)",
       da.count("lease_js_escape(desc2, sizeof(desc2), desc);") == 2
       # 2026-12-14 REAPER-V6CL: the IPv6 row writer names its variable `host`, as the lease row writer does
-      and "lease_js_escape(host_esc, sizeof(host_esc), host);" in da[da.index("static int rv6cl_client_rows(webs_t wp)"):da.index("ej_lan_ipv6_network_array(int eid")]
+      and "lease_js_escape(host_esc, sizeof(host_esc), host);" in da[da.index("static int rv6cl_client_rows(webs_t wp, int net)"):da.index("ej_lan_ipv6_network_array(int eid")]
       and "REAPER-UNUSED-CUT8: ej_lan_ipv6_clients_array() removed" in da
       and "str_escape_quotes(desc2" not in da)
 # 40585 base (merge stops 63/64): upstream serves every .css no_cache and do_file strips the query; the cache bust
@@ -123,9 +123,9 @@ check("httpd serves reaper/rp.css fresh: on 3006.102.10 **.css is no_cache and r
 # 2026-12-14 REAPER-V6CL: the list is in memory, so there is no "file missing" return left between the array's
 # opening and its closing bracket - in either form of the hook
 check("data_arrays.c: the IPv6 client array is closed on every path",
-      'ret += websWrite(wp, "var ipv6clientarray = [");\n\tret += rv6cl_client_rows(wp);\n\tret += websWrite(wp, "[]];\\n");\n\treturn ret;' in da
-      and 'ret += websWrite(wp, "var ipv6clientarray = [");\n\t\tif (on)\n\t\t\tret += rv6cl_client_rows(wp);\n\t\tret += websWrite(wp, "[]];\\n");\n\t\treturn ret;' in da
-      and "return" not in da[da.index("static int rv6cl_client_rows(webs_t wp)"):da.index("\treturn ret;\n}", da.index("static int rv6cl_client_rows(webs_t wp)"))])
+      'ret += websWrite(wp, "var ipv6clientarray = [");\n\tret += rv6cl_client_rows(wp, 0);\n\tret += websWrite(wp, "[]];\\n");\n\treturn ret;' in da
+      and 'ret += websWrite(wp, "var ipv6clientarray = [");\n\t\tif (on)\n\t\t\tret += rv6cl_client_rows(wp, 1);\n\t\tret += websWrite(wp, "[]];\\n");\n\t\treturn ret;' in da   # 2026-12-20 (B-B1): the leases page's rows carry their network
+      and "return" not in da[da.index("static int rv6cl_client_rows(webs_t wp, int net)"):da.index("\treturn ret;\n}", da.index("static int rv6cl_client_rows(webs_t wp, int net)"))])
 check("web-broadcom-am.c: no-SCBSTATS stations keep the column count; one failed interface no longer drops the rest",
       'ret += websWrite(wp, "\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"");' in wb and "if (wl_ioctl(name_vif, WLC_GET_VAR, auth, mac_list_size))\n\t\t\t\tcontinue;" in wb)
 

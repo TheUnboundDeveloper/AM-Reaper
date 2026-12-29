@@ -88,7 +88,7 @@ try:
             self.root = tempfile.mkdtemp(prefix="b-", dir=td)
             self.D, self.J, self.F = (os.path.join(self.root, x) for x in ("d", "j", "f"))
             for d in (self.D, self.J, self.F, os.path.join(self.F, "nv")): os.makedirs(d)
-            for k, v in (("rnotify_enable", "1"), ("rnotify_ch", ch), ("rnotify_ev", ""), ("rnotify_detail", "0"),
+            for k, v in (("rnotify_enable", "1"), ("sw_mode", "1"), ("rnotify_ch", ch), ("rnotify_ev", ""), ("rnotify_detail", "0"),
                          ("lan_hostname", "Reaper-Lab"), ("ntp_ready", "1")):
                 self.nv(k, v)
             with open(os.path.join(self.J, "dest"), "w") as f: f.write(dest)
@@ -97,7 +97,7 @@ try:
             with open(os.path.join(self.F, "nv", k), "w") as f: f.write(v + "\n")
         def env(self, **kw):
             e = dict(os.environ, PATH=BIN + os.pathsep + os.environ.get("PATH", ""), FAKE=self.F, RNOTIFY_DIR=self.D,
-                     RNOTIFY_JFFS=self.J, RNOTIFY_NVRAM=NVR, RNOTIFY_CURL=CURL, RNOTIFY_CRU=CRU, RNOTIFY_NOW=str(self.now))
+                     RNOTIFY_JFFS=self.J, RNOTIFY_NVRAM=NVR, RNOTIFY_CURL=CURL, RNOTIFY_CRU=CRU, RNOTIFY_NOW=str(self.now), RNOTIFY_FULL="1")
             for k in [k for k in e if k.startswith("FAKE_")]: del e[k]
             if getattr(self, "up", None) is not None: e["RNOTIFY_UP"] = str(self.up)
             e.update({k: str(v) for k, v in kw.items()})
@@ -178,8 +178,8 @@ try:
         b.run("emit", "fw-apply", "one"); b.reset(); b.run("run")
         ncalls = len((b.rd(b.F, "nv.calls") or "").split())
         seen = (b.rd(b.J, "seen") or "").strip()
-        check(t + "a run reads six settings (the switch, the name, detail, channels, events, the clock mark) - not nine or ten",
-              ncalls == 6, ncalls)
+        check(t + "a run reads seven settings (the switch, the name, detail, channels, events, the excluded devices, the clock mark) - not nine or ten",
+              ncalls == 7, ncalls)
         check(t + "the sender's record of what it saw has the form it had: switch | channels | events | hash of the destinations",
               re.fullmatch(r"1\|ntfy:1:1,tg:0:1,mail:0:1,hook:0:1\|\|[0-9a-f]{32}", seen) is not None, seen)
         b.now += 60; b.nv("rnotify_ev", "fw-apply,login-new"); b.run("run")
@@ -388,18 +388,19 @@ console.log(JSON.stringify(out));
     check("httpd: test and pairing start the sender's job in the background; nothing a browser sent is on the command line but a channel of the fixed table or the digits",
           'RALERT_SH " job %llu test %s >/dev/null 2>&1 &", id, ralert_chans[c]' in cgi and 'RALERT_SH " job %llu tgpair %s >/dev/null 2>&1 &", id, code' in cgi
           and cgi.index('if (c == 4) {') < cgi.index('" job %llu test %s') and "get_cgi(\"ch\")" in cgi and cgi.count('doSystem("%s", cmd);') == 1)
-    check("httpd: it waits two seconds at most, then says 'pending' with the job's id",
-          "for (i = 0; i < 10; i++) {\n\t\t\tif (ralert_job_answer(stream, id))\n\t\t\t\treturn;\n\t\t\tusleep(200 * 1000);\n\t\t}\n\t\twebsWrite(stream, \"{\\\"ok\\\":1,\\\"pending\\\":\\\"%llu\\\"}\", id);" in cgi
+    # 2026-12-21 (review 2026-12-20 P-20, REAPER-ALERT-NOWAIT): one look after 200 ms, no longer ten (2 s)
+    check("httpd: it looks once after 200 ms, then says 'pending' with the job's id",
+          "usleep(200 * 1000);\n\t\tif (ralert_job_answer(stream, id))\n\t\t\treturn;\n\t\twebsWrite(stream, \"{\\\"ok\\\":1,\\\"pending\\\":\\\"%llu\\\"}\", id);" in cgi
           and "sleep(" not in cgi.replace("usleep(200 * 1000)", ""))
     check("httpd: action=job takes digits only, answers once, and says 'pending' only for the job this server started while the sender's mark stands",
           'if (il < 1 || il > 15 || strspn(ids, "0123456789") != il) {' in cgi
-          and 'if (id == ralert_job_id && f_exists(REAPER_ALERT_DIR "/job.run"))' in cgi and '{\\"ok\\":0,\\"why\\":\\"timeout\\"}' in cgi)
+          and 'if (id == ralert_job_id && (f_exists(REAPER_ALERT_DIR "/job.run") ||' in cgi and '{\\"ok\\":0,\\"why\\":\\"timeout\\"}' in cgi)
     check("httpd: the answer is read once and removed; it reaches the page as text through the one escaper; a test is still written to the audit trail",
           bool(ja) and ja.index("fclose(f);") < ja.index("unlink(path);") and ja.count("ralert_jstr(stream, ") == 2
           and 'logmessage("reaper-audit", "alerts test %s: %s"' in ja and 'REAPER_ALERT_DIR "/job.%llu"' in ja)
     jb = rs[rs.find("\njob)\n"):rs.find("\n*)\n  echo \"usage:")]
     check("sender: the job arm takes a numeric id and one of the two actions, is one at a time for a minute at most, and writes its answer aside before renaming it",
-          'case "$_jid" in \'\'|*[!0-9]*) exit 2 ;; esac' in jb and 'case "$3" in test|tgpair) ;; *) exit 2 ;; esac' in jb
+          'case "$_jid" in \'\'|*[!0-9]*|0?*) exit 2 ;; esac' in jb and 'case "$3" in test|tgpair) ;; *) exit 2 ;; esac' in jb
           and '[ $((_ju - _jt)) -le 60 ]' in jb and 'printf \'%s\\n\' "$_jo" > "$D/.job.$_jid" && mv "$D/.job.$_jid" "$D/job.$_jid"' in jb)
     dc = rs[rs.find("\ndo_curl() {"):rs.find("\n}\n", rs.find("\ndo_curl() {"))]
     check("sender: only a 5xx after the message was sent (curl exit 8) marks a message refused for good; the mail channel only",

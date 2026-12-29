@@ -18,7 +18,7 @@ WHAT IT DOES. Cuts the pool helpers, the accept loop and the pre-login deadline 
 wraps them with stubs (the stub request handler reads and writes the socket with the calls and in the order of the
 real one), builds a plain-HTTP server on loopback and attacks it. About one minute.
 Exit 0 pass, 1 fail, 77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC = .../release/src/router - or no cc)."""
-import os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 def skip(msg):
     print("SKIP: " + msg); sys.exit(77)
@@ -228,6 +228,24 @@ class Attack(threading.Thread):
             try: s.close()
             except Exception: pass
 
+class ShortStall(threading.Thread):
+    """review 2026-12-20 A-1: one address, a few connections at a time. Each asks for /big, takes the first bytes (the
+    server has begun to answer it), reads nothing for `stall` seconds, resets and opens the next. No single request
+    holds the server for long; together they held it for good, and nothing was counted (whole seconds, from 4 s on)."""
+    def __init__(self, port, src_ip, stall):
+        super().__init__(daemon=True)
+        self.port, self.src_ip, self.stall, self.stop = port, src_ip, stall, False
+    def run(self):
+        while not self.stop:
+            try:
+                s = socket.socket(); s.settimeout(60); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                s.bind((self.src_ip, 0)); s.connect(("127.0.0.1", self.port)); s.sendall(b"GET /big HTTP/1.0\r\n\r\n")
+                if s.recv(64):
+                    time.sleep(self.stall)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); s.close()
+            except Exception:
+                time.sleep(0.2)
+
 def cpu(pid):
     f = open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()
     return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
@@ -279,6 +297,20 @@ if loop and helpers and deadline:
                 a, dt = ask(port, src_ip="127.0.1.1")
                 check("... a request from the refused address is not served", not a.startswith("served"), a)
                 at.end()
+                # (4) review 2026-12-20 A-1: stalls of 2.8 s each, six at a time, from one OTHER address. Counted in
+                # milliseconds now: the address is refused once its holds add up to the budget, and the server is free.
+                ss = [ShortStall(port, "127.0.2.9", 2.8) for _ in range(6)]
+                for t in ss: t.start()
+                t0 = time.time(); closed = False
+                while time.time() - t0 < 45 and not closed:
+                    time.sleep(1)
+                    closed = "connections from 127.0.2.9 are closed on arrival" in open(logf).read()
+                check("short stalls of 2.8 s, six at a time from one address: the address is refused (one log line of its own)",
+                      closed and open(logf).read().count("connections from 127.0.2.9 are closed on arrival") == 1, (time.time() - t0, open(logf).read()[-300:]))
+                res = [ask(port, timeout=3) for _ in range(4)]
+                check("... and while that attack goes on, four normal requests in a row are answered at once",
+                      all(x[0].startswith("served") and x[1] < 2 for x in res), res)
+                for t in ss: t.stop = True
             finally:
                 srv.kill(); srv.wait()
 

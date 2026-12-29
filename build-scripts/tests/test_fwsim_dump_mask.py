@@ -64,6 +64,7 @@ int _eval(char *const argv[], const char *path, int timeout, int *ppid)
 char *reaper_fw_list_get(char *k) { (void)k; return strdup(""); }
 char *reaper_pbr_rl_get(void) { return strdup(""); }
 char *rw_list_get(const char *k) { (void)k; return strdup(""); }
+char *gk_rl_get(void) { return ""; }
 '''
 
 IP = r'''#!/bin/sh
@@ -127,7 +128,7 @@ with tempfile.TemporaryDirectory() as td:
     for d in (inc, fx, binp): os.makedirs(d)
     open(os.path.join(inc, "bcmnvram.h"), "w").write('char *nvram_get(const char *k);\n#define nvram_safe_get(k) (nvram_get(k) ? nvram_get(k) : "")\n')
     open(os.path.join(inc, "shutils.h"), "w").write("int _eval(char *const argv[], const char *path, int timeout, int *ppid);\n")
-    open(os.path.join(inc, "shared.h"), "w").write("char *reaper_fw_list_get(char *k);\nchar *reaper_pbr_rl_get(void);\nchar *rw_list_get(const char *k);\n")
+    open(os.path.join(inc, "shared.h"), "w").write("char *reaper_fw_list_get(char *k);\nchar *reaper_pbr_rl_get(void);\nchar *rw_list_get(const char *k);\nchar *gk_rl_get(void);\n")
     open(os.path.join(td, "stubs.c"), "w").write(STUBS)
     exe = os.path.join(td, "fwsim_router")
     r = subprocess.run([CC, "-std=gnu99", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-function",

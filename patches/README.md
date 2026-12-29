@@ -1,6 +1,6 @@
 # patches/
 
-The complete **Reaper** series for the RT-BE96U (**1117 <!--@patchcount--> patches, v1.0 → v4.2.0 <!--@treever-->**), as `git format-patch` files generated on top of Asuswrt-Merlin **3006.102.10** (ASUS GPL 102_40585; base commit `ca72a61f8bc`, untagged upstream). Up to v3.5.0 the series was built on `3006.102.8-beta2` (`a7ebfa133a`); that series is in this repository's history at v3.5.0. Apply them to a stock upstream checkout to reproduce the full Reaper source — security hardening, the de-cloud removals, all Hardware QoS engines, the Traffic Analyzer, the Reaper UI, and the optional AI Advisor.
+The complete **Reaper** series for the RT-BE96U (**1136 <!--@patchcount--> patches, v1.0 → v4.5.0 <!--@treever-->**), as `git format-patch` files generated on top of Asuswrt-Merlin **3006.102.10** (ASUS GPL 102_40585; base commit `ca72a61f8bc`, untagged upstream). Up to v3.5.0 the series was built on `3006.102.8-beta2` (`a7ebfa133a`); that series is in this repository's history at v3.5.0. Apply them to a stock upstream checkout to reproduce the full Reaper source — security hardening, the de-cloud removals, all Hardware QoS engines, the Traffic Analyzer, the Reaper UI, and the optional AI Advisor.
 
 ## Apply
 
@@ -13,25 +13,26 @@ git checkout ca72a61f8bc        # Asuswrt-Merlin 3006.102.10 (untagged upstream)
 #  - --keep-cr: several third-party files (e.g. lltdc) have CRLF line endings, so
 #    the patch context carries CR. Without --keep-cr, git strips it and the patch
 #    fails to apply (at lltdc/src/qospktio.c).
-#  - git am (not plain `patch`): 18 patches carry git binary payloads (fonts, logos,
+#  - git am (not plain `patch`): 23 patches carry git binary payloads (fonts, logos,
 #    banners, sprites) that `patch` cannot apply.
 git am --keep-cr /path/to/AM-Reaper/patches/*.patch
-# The OpenSSL 3.5 source (release/src/router/openssl-3.5, 5,767 files) is not in the series - it is
+# The OpenSSL 3.5 source (release/src/router/openssl-3.5, 5,785 files) is not in the series - it is
 # 129 MB as a patch. It ships as a hash-pinned archive. The 3006.102.10 base already carries the identical
 # tree, so unpacking it changes nothing there; it stays as the pinned reference:
 sha256sum -c /path/to/AM-Reaper/overlays/openssl-3.5-source.sha256   # run in that overlays/ dir
 tar -xzf /path/to/AM-Reaper/overlays/openssl-3.5-source.tar.gz         # from the tree root
 # The vendor WLCSM blob pair (libnvram.so + libwlcsm.so, the netlink leak fix): from v3.6.0 the base's
-# own 40585 pair, for the models the base carries (RT-BE96U/86U/88U, GT-BE98 Pro). The platform-archive
-# models (GT-BE98, GT-BE19000, BQ16, BQ16 Pro) take the stock 42015 pair from the hash-pinned
-# overlays/wlcsm-42015-blobs.tar.gz, as build-scripts/ci/container_build.sh decides per model.
+# own 40585 pair; on this branch the platform-archive models (GT-BE98, GT-BE19000, BQ16, BQ16 Pro)
+# carry that pair too. build-scripts/ci/container_build.sh still decides per model: a platform tree
+# that predates the pair (none on this branch) would take the stock 42015 pair from the hash-pinned
+# overlays/wlcsm-42015-blobs.tar.gz.
 ```
 
 Verified: applying the full series with `git am --keep-cr` onto a clean `ca72a61f8bc` checkout (v3.6.0: 857 patches, replayed by the cut) reproduces the Reaper source tree exactly (0 differences under `release/src/router`). Build per [`../docs/DEV-SETUP.md`](../docs/DEV-SETUP.md). Per-version history is in [`../docs/CHANGELOG.md`](../docs/CHANGELOG.md).
 
 ## What the series contains
 
-> The series holds 1117 <!--@patchcount--> patches. The per-rung descriptions in this file run
+> The series holds 1136 <!--@patchcount--> patches. The per-rung descriptions in this file run
 > through v2.4.3; for every rung after that (v2.4.4 onward), the authoritative per-version
 > narrative is [`../docs/CHANGELOG.md`](../docs/CHANGELOG.md).
 
@@ -482,9 +483,8 @@ et al.) rather than the Reaper identity — they are upstream work, carried forw
 > (v2.1.2); see [`../docs/BUILD-PROVENANCE.md`](../docs/BUILD-PROVENANCE.md).
 
 > **Model scope:** this published series is the **RT-BE96U** line throughout. The siblings
-> (RT-BE86U / RT-BE88U / GT-BE98 / GT-BE98 Pro / GT-BE19000 / BQ16 / BQ16 Pro) build from the
-> same shared source via `port_sibling_v2` (full-diff shared sync + per-model identity overlay + a
-> dict lockstep sync). The newest **published** release is **v3.1.0** <!--@pubver-->; many rungs (for
+> (RT-BE86U / RT-BE88U / GT-BE98 / GT-BE98 Pro / GT-BE19000 / BQ16 / BQ16 Pro) build from this
+> same series plus `overlays/<MODEL>.patch` (four of them also a platform archive). The newest **published** release is **v4.0.0** <!--@pubver-->; many rungs (for
 > example v2.6.1–v2.6.9, v2.7.0, v2.7.2 and v2.7.4–v2.7.5) exist in the series without a full
 > published fan-out. For **v2.4.1** specifically, two files in
 > the rung — `www/Main_ReaperDash.asp` and `www/reaper_shell.asp` — are also carried by the per-model

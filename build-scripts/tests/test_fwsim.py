@@ -326,7 +326,7 @@ try:
     addr_tun = ADDR + "4: v6tun0    inet6 2001:db8:4::2/64 scope global \\       valid_lft forever preferred_lft forever\n"
     j6, _, _ = run(witness=None, save6=save6_tun, addr=addr_tun, nv=NV + "ipv6_service=6in4\nipv6_tun_v4end=203.0.113.1\n", tag="g6in4")
     x = wit(j6, "A1v6"); check("v1.9 6in4: A1v6 leaves over v6tun0 and is judged by the tunnel accept", x and x["state"] == "green" and "-o v6tun0" in x["rule"], x)
-    check("v1.9 6in4: the walker reports itself as 1.18 (v1.18 = a forward whose source cannot be read)", j6.get("ver") == "1.18", j6.get("ver"))
+    check("v1.9 6in4: the walker reports itself as 1.21 (v1.21 = an internet-only device and the router's own services)", j6.get("ver") == "1.21", j6.get("ver"))
     j6b, _, _ = run(witness=None, save6=save6_tun, addr=addr_tun, tag="g6in4neg")
     x = wit(j6b, "A1v6"); check("v1.9 no tunnel service: the same table is red at the tail DROP (the pre-fix picture, still honest)", x and x["state"] == "red" and x["rule"].endswith("-j DROP"), x)
     j6c, _, _ = run(witness=None, nv=NV + "ipv6_service=6in4\n", tag="g6in4v4")
@@ -355,6 +355,22 @@ try:
     x = wit(j, "D3a.3"); check("gk: internet-only device reaches the WAN", x and x["state"] == "green", x)
     x = wit(j, "D3b.3"); check("gk: internet-only device cannot reach the LAN", x and x["state"] == "green" and "REAPER_GKF#3" in x["rule"], x)
     x = wit(j, "D6"); check("gk: D6 enforcement chain present", x and x["state"] == "green", x)
+    # 2026-12-22 (v1.21, REAPER-GKIO): this table has no REAPER_GKI, so the router's shares are open to the device
+    x = wit(j, "D3c.3"); check("gk neg: an internet-only device that reaches the router's shares is RED", x and x["state"] == "red" and x["expect"] == "DROP", x)
+    gio = gk.replace(":REAPER_GKF - [0:0]\n", ":REAPER_GKF - [0:0]\n:REAPER_GKI - [0:0]\n:REAPER_GKIO - [0:0]\n") \
+            .replace("-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\n", "-A INPUT -i br0 -j REAPER_GKI\n-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\n") \
+            .replace("-A REAPER_GKF -j DROP\n", "-A REAPER_GKF -j DROP\n-A REAPER_GKI -m mac --mac-source AA:BB:CC:DD:EE:03 -j REAPER_GKIO\n"
+                     "-A REAPER_GKI -m mac --mac-source AA:BB:CC:DD:EE:03 -j RETURN\n"
+                     "-A REAPER_GKIO -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j RETURN\n"
+                     "-A REAPER_GKIO -p udp -m udp --dport 53 -j RETURN\n-A REAPER_GKIO -j DROP\n")
+    gnv = NV.replace("gk_enable=0", "gk_enable=1")
+    j2, out, rc = run(save4=gio, nv=gnv + "gk_rl=<AA:BB:CC:DD:EE:01>1>0<AA:BB:CC:DD:EE:03>2>0\n", witness=None, tag="g3")
+    x = wit(j2, "D3c.3"); check("gk: an internet-only device is refused the router's shares, at REAPER_GKIO's last rule", x and x["state"] == "green" and "REAPER_GKIO#3" in x["rule"], x)
+    x = wit(j2, "D3d.3"); check("gk: ... and still gets DNS from the router", x and x["state"] == "green" and "REAPER_GKIO#2" in x["path"], x)
+    j2, out, rc = run(save4=gk, nv=gnv + "gk_rl=<aa:bb:cc:dd:ee:03>2>0>1<AA:BB:CC:DD:EE:01>1>0\n", witness=None, tag="g4")
+    x = wit(j2, "D3c.3"); check("gk: a device the admin allowed is a note, not a red", x and x["state"] == "na" and "allows this device" in x["note"], x)
+    j2, out, rc = run(save4=gk, nv=gnv + "gk_rl=<AA:BB:CC:DD:EE:03>2>0<AA:BB:CC:DD:EE:01>2>0>1\n", witness=None, tag="g5")
+    x = wit(j2, "D3c.3"); check("gk neg: the next device's mark is not taken for this one", x and x["state"] == "red", x)
     check("gk: no rows for the allowed device", "D1.1" not in ids and "D3a.1" not in ids, ids)
     x = wit(j, "F8f"); check("gk: F8f green once FORWARD jumps to REAPER_HOOK_F", x and x["state"] == "green", x)
 
@@ -570,7 +586,7 @@ try:
                      .replace(fwd, fwd + "-A VSERVER -p udp -m udp --dport 51820 -j DNAT --to-destination 192.168.50.1:51820\n"),
                      nv=wgnv, witness=None, tag="c3d")
     x = wit(j, "C3"); check("C3: forwarded to the router's own address but nothing accepts it: red", x and x["state"] == "red", x)
-    check("the simulator reports version 1.18", '"1.18"' in json.dumps(j), str(j)[:200])
+    check("the simulator reports version 1.21", '"1.21"' in json.dumps(j), str(j)[:200])
 
     # D5 - the escape hatch. Gatekeeper enforcement is FORWARD-side; a rule
     # that reached INPUT would lock the admin out of their own router.
@@ -603,6 +619,25 @@ try:
     x = wit(j, "E1"); check("E3 neg: inbound is still green - the asymmetry is visible", x and x["state"] == "green", x)
     j, out, rc = run(save4=wout, nv=NV + "reaper_fwsim_banned=198.51.100.66\n", witness=None, tag="e3c")
     check("E3: no row while the outbound direction is off", wit(j, "E3") is None, None)
+
+    # E10 (2026-12-20, field report R2): the DNS resolver named on the Warden page passes the outbound COUNTRY rules for
+    # port 53 - its rule stands ahead of them in RW_OUT and is the one that tests the threat set there
+    res = "-A RW_OUT -s 192.168.50.53/32 -p udp -m udp --dport 53 -m set ! --match-set rw_threat dst -j RETURN\n"
+    geo = "-A RW_OUT -m set --match-set rw_g_cn dst -j RW_ODROP\n-A RW_OUT -m set --match-set rw_threat dst -j RW_ODROP\n"
+    w10 = wout.replace("-A RW_ODROP -j DROP\n", res + geo + "-A RW_ODROP -j DROP\n")
+    nv10 = ewnv + "rwarden_geo=cn ru\nrwarden_dns_resolver=192.168.50.53\n"
+    j, out, rc = run(save4=w10, nv=nv10, witness=None, tag="e10a")
+    x = wit(j, "E10")
+    check("E10: the resolver's rule stands ahead of the outbound country rules", x and x["state"] == "green" and x["verdict"] == "checked first", x)
+    check("E10: the negated set match is read, not 'depends' (the E3 row through the same chain stays green)",
+          wit(j, "E3") and wit(j, "E3")["state"] == "green" and not [w for w in j["witnesses"] if w["state"] == "depends"], [w["id"] for w in j["witnesses"] if w["state"] == "depends"])
+    j, out, rc = run(save4=wout.replace("-A RW_ODROP -j DROP\n", geo + "-A RW_ODROP -j DROP\n"), nv=nv10, witness=None, tag="e10b")
+    x = wit(j, "E10")
+    check("E10 neg: a resolver is named but its rule is not there (an address Warden did not take), RED", x and x["state"] == "red" and x["verdict"] == "checked after", x)
+    j, out, rc = run(save4=w10, nv=ewnv + "rwarden_geo=cn ru\n", witness=None, tag="e10c")
+    check("E10: no row while no resolver is named", wit(j, "E10") is None, None)
+    j, out, rc = run(save4=w10, nv=NV + "rwarden_geo=cn ru\nrwarden_dns_resolver=192.168.50.53\n", witness=None, tag="e10d")
+    check("E10: no row while the outbound direction is off", wit(j, "E10") is None, None)
 
     # E8b - RW_ODROP exists only for dir=out|both (rc/rwarden.c do_out); with
     # dir=in the promise is the inverse: RW_OUT, the chain that would filter
@@ -767,7 +802,7 @@ try:
 
     # ---- pass 2 (owner, 2026-09-16): no mislabelled working firewalls ----
     j, out, rc = run(save4=SAVE4, nv=NV, witness=None, tag="p2v")
-    check("pass2: walker is v1.18", j.get("ver") == "1.18", j.get("ver"))
+    check("pass2: walker is v1.21", j.get("ver") == "1.21", j.get("ver"))
 
     # ---- v1.10 (owner, 2026-10-09): a stand-in is never an address a device holds ----
     # The Devices page listed a phone on 192.168.50.123 - the walker's LAN stand-in,
@@ -933,11 +968,129 @@ try:
     check("B: a forward whose source cannot be read is one NOTE that names it", len(x) == 1 and x[0]["state"] == "na" and "cam" in x[0]["feature"] and "leaves the forward out" in x[0]["note"], x)
     x = wit(j, "B1.3"); check("B: the forward after it keeps its own rows", x and x["state"] == "green", x)
 
+    # ---- v1.19 (field report 2026-12-20, a ZenWiFi BQ16, REAPER-FWSIM-ALLOWSET): a forward limited to a set ----
+    # The tester's own nat-start put `! --match-set cf_origin4 src -j RETURN` in front of their 443 forward. The
+    # walker's source is in no such set, left by that RETURN, and B1.1 / B2.1 read "to review" at the INPUT drop for a
+    # firewall that did what its owner asked. Now: witness from a member, say so, and prove an outsider stays out.
+    fwd = "-A VSERVER -p tcp -m tcp --dport 443 -j DNAT --to-destination 192.168.50.10:8443\n"
+    gate = "-A VSERVER -p tcp -m tcp --dport 443 -m set ! --match-set cf_origin4 src -j RETURN\n"
+    check("allow-set fixture: the forward line is in the table once", SAVE4.count(fwd) == 1)
+    gs = SAVE4.replace(fwd, gate + fwd)
+    cf = MEMBERS + "cf_origin4 192.0.2.44\n"
+    j, out, rc = run(save4=gs, members=cf, witness=None, tag="as1")
+    x = wit(j, "B1.1")
+    check("allow-set: B1 is witnessed from a member of the set and is green",
+          x and x["state"] == "green" and x["witness"].startswith("eth0 192.0.2.44 ") and x["verdict"].startswith("DNAT 192.168.50.10:8443"), x)
+    check("allow-set: the row says the forward is limited to the set", x and "limited to set cf_origin4" in x["feature"] and "web" in x["feature"], x and x["feature"])
+    x = wit(j, "B2.1")
+    check("allow-set: B2 passes FORWARD from the same member", x and x["state"] == "green" and x["witness"].startswith("eth0 192.0.2.44 "), x)
+    x = wit(j, "B3.1")
+    check("allow-set: B3 proves a source outside the set is not translated (the limit holds)",
+          x and x["state"] == "green" and x["expect"] == "NODNAT" and x["witness"].startswith("eth0 198.51.100.7 ")
+          and "outside cf_origin4" in x["feature"] and "VSERVER#1" in x["path"], x)
+    jb, outb, rcb = run(witness=None, tag="as0")
+    base_red = sorted(i["id"] for i in jb["witnesses"] if i["state"] == "red")
+    check("allow-set: the limit adds no red row (same red rows as the table without it)",
+          sorted(i["id"] for i in j["witnesses"] if i["state"] == "red") == base_red, (base_red, j["summary"]))
+    check("allow-set control: without the limit the rows are the old ones (usual source, no B3.1)",
+          wit(jb, "B1.1")["witness"].startswith("eth0 198.51.100.7 ") and "limited" not in wit(jb, "B1.1")["feature"] and wit(jb, "B3.1") is None, wit(jb, "B1.1"))
+    x = wit(j, "B1.2"); check("allow-set: the next forward keeps its own rows and its own source", x and x["state"] == "green" and x["witness"].startswith("eth0 198.51.100.0/24"), x)
+
+    # the field picture, as a control: with no member known the old walker had nothing but its own source. An EMPTY
+    # set is one note - there is nothing to witness from, and nothing is red.
+    j, out, rc = run(save4=gs, witness=None, tag="as2")
+    x = [i for i in j["witnesses"] if i["id"] in ("B1.1", "B2.1", "B3.1")]
+    check("allow-set empty: one NOTE row that names the set, no B2 / B3, nothing red",
+          len(x) == 1 and x[0]["id"] == "B1.1" and x[0]["state"] == "na" and "the set is empty" in x[0]["note"]
+          and "cf_origin4" in x[0]["feature"] and sorted(i["id"] for i in j["witnesses"] if i["state"] == "red") == base_red, (x, j["summary"]))
+
+    # NEGATIVE: the limit written AFTER the forward limits nothing. B1 / B2 from a member are green, and B3 is the red
+    # that tells the owner an outsider IS translated.
+    j, out, rc = run(save4=SAVE4.replace(fwd, fwd + gate), members=cf, witness=None, tag="as3")
+    x = wit(j, "B3.1")
+    check("allow-set neg: a limit that sits after the forward = B3 red, the outsider is translated",
+          x and x["state"] == "red" and x["verdict"].startswith("DNAT 192.168.50.10:8443"), x)
+    x = wit(j, "B1.1"); check("allow-set neg: B1 from the member is still green", x and x["state"] == "green", x)
+
+    # the other shape: the set on the translating rule itself
+    pos = "-A VSERVER -p tcp -m tcp --dport 443 -m set --match-set cf_origin4 src -j DNAT --to-destination 192.168.50.10:8443\n"
+    j, out, rc = run(save4=SAVE4.replace(fwd, pos), members=cf, witness=None, tag="as4")
+    x = wit(j, "B1.1"); y = wit(j, "B3.1")
+    check("allow-set on the DNAT rule: B1 green from the member, B3 green for the outsider",
+          x and y and x["state"] == "green" and x["witness"].startswith("eth0 192.0.2.44 ") and y["state"] == "green", (x, y))
+
+    # a member that a ban set also claims is passed over for the next member
+    check("allow-set fixture: rw_ban is a source set of the table", "--match-set rw_ban src" in SAVE4)
+    j, out, rc = run(save4=gs, members=MEMBERS + "cf_origin4 198.51.100.66\ncf_origin4 192.0.2.44\n", witness=None, tag="as5")
+    x = wit(j, "B1.1")
+    check("allow-set: a member that a ban set claims is passed over", x and x["state"] == "green" and x["witness"].startswith("eth0 192.0.2.44 "), x)
+    j, out, rc = run(save4=gs, members=MEMBERS + "cf_origin4 198.51.100.66\n", witness=None, tag="as6")
+    x = wit(j, "B1.1")
+    check("allow-set: when every member is banned the first is used (its red would be the truth)", x and x["witness"].startswith("eth0 198.51.100.66 "), x)
+
+    # a rule with no port at the head of VSERVER limits EVERY forward: same rows
+    allf = "-A VSERVER -m set ! --match-set cf_origin4 src -j RETURN\n"
+    j, out, rc = run(save4=SAVE4.replace(fwd, allf + fwd), members=cf, witness=None, tag="as7")
+    x = wit(j, "B1.1"); y = wit(j, "B3.1")
+    check("allow-set: a limit on every forward (no port named) is witnessed from a member too",
+          x and y and x["state"] == "green" and x["witness"].startswith("eth0 192.0.2.44 ") and y["state"] == "green", (x, y))
+
+    # NOT a limit on this forward: another port, another protocol, a destination set, a rule with a further
+    # condition (the walker cannot tell from its shape that it applies), a port-less rule in PREROUTING, a jump
+    pre = "-A PREROUTING -d 203.0.113.5/32 -j VSERVER\n"
+    check("allow-set fixture: the VSERVER jump is in the table once", SAVE4.count(pre) == 1)
+    for tag, sv in (("as8a", SAVE4.replace(fwd, "-A VSERVER -p tcp -m tcp --dport 8443 -m set ! --match-set cf_origin4 src -j RETURN\n" + fwd)),
+                    ("as8b", SAVE4.replace(fwd, "-A VSERVER -p udp -m udp --dport 443 -m set ! --match-set cf_origin4 src -j RETURN\n" + fwd)),
+                    ("as8c", SAVE4.replace(fwd, "-A VSERVER -p tcp -m tcp --dport 443 -m set ! --match-set cf_origin4 dst -j RETURN\n" + fwd)),
+                    ("as8d", SAVE4.replace(fwd, "-A VSERVER -d 203.0.113.77/32 -p tcp -m tcp --dport 443 -m set ! --match-set cf_origin4 src -j RETURN\n" + fwd)),
+                    ("as8e", SAVE4.replace(fwd, "-A VSERVER -i br0 -p tcp -m tcp --dport 443 -m set ! --match-set cf_origin4 src -j RETURN\n" + fwd)),
+                    ("as8f", SAVE4.replace(pre, pre + "-A PREROUTING -m set ! --match-set cf_origin4 src -j RETURN\n")),
+                    ("as8g", SAVE4.replace(fwd, "-A VSERVER -p tcp -m tcp --dport 443 -m set ! --match-set cf_origin4 src -j VUPNPX\n" + fwd)
+                                  .replace(":VSERVER - [0:0]\n", ":VSERVER - [0:0]\n:VUPNPX - [0:0]\n"))):
+        j, out, rc = run(save4=sv, members=cf, witness=None, tag=tag)
+        x = wit(j, "B1.1")
+        check("allow-set %s: a set rule that is not a plain limit on this forward leaves the rows as they were" % tag,
+              x and x["state"] == ("red" if tag == "as8c" else "green") and x["witness"].startswith("eth0 198.51.100.7 ")
+              and "limited" not in x["feature"] and wit(j, "B3.1") is None, x)	# as8c: that rule turns EVERY source away, an honest red
+    # ...and a limit that names the WAN interface is still read as one
+    j, out, rc = run(save4=SAVE4.replace(fwd, "-A VSERVER -i eth0 -p tcp -m multiport --dports 80,443 -m set ! --match-set cf_origin4 src -j RETURN\n" + fwd),
+                     members=cf, witness=None, tag="as9")
+    x = wit(j, "B1.1"); y = wit(j, "B3.1")
+    check("allow-set: a limit that names the WAN interface and a port list is read as one",
+          x and y and x["state"] == "green" and x["witness"].startswith("eth0 192.0.2.44 ") and y["state"] == "green", (x, y))
+
     # the IPv6 WAN witness source is picked against the v6 sets too
     check("v6 picker: default source when nothing claims it", j.get("wan6src") == "2001:db8:ffff::7" and j.get("wan6src_note") == "", (j.get("wan6src"), j.get("wan6src_note")))
     s6 = SAVE6[:SAVE6.rfind("COMMIT")] + "-A FORWARD -m set --match-set rw_threat6 src -j DROP\nCOMMIT\n"
     j, out, rc = run(save6=s6, members=MEMBERS + "rw_threat6 2001:db8:ffff::7\n", witness=None, tag="v6p")
     check("v6 picker: the documentation address is claimed, the next candidate is used", j.get("wan6src") == "2606:4700:4700::1111" and "2001:db8:ffff::7" in j.get("wan6src_note", ""), (j.get("wan6src"), j.get("wan6src_note")))
+
+    # ---- 2026-12-27 REAPER-PTB6-LIMIT (kernel CVE-2026-146023): the Packet Too Big limit, IPv6 mangle INPUT ----
+    # rc limits ICMPv6 type 2 to the router in a chain of the mangle table. The walker has to read it (the limit, the
+    # ICMPv6 type and the negated loopback are options it knows), pass the packet it walks ("a limit always passes the
+    # first packet") and let the filter table decide as before. The dump text is what ip6tables-save prints for it.
+    ptb_filter = SAVE6[:SAVE6.rfind("COMMIT")] + "-A INPUT -p ipv6-icmp -m icmp6 --icmpv6-type 2 -j ACCEPT\nCOMMIT\n"
+    ptb_mangle = ("*mangle\n:PREROUTING ACCEPT [0:0]\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n"
+                  ":POSTROUTING ACCEPT [0:0]\n:REAPER_PTB6 - [0:0]\n"
+                  "-A INPUT ! -i lo -p ipv6-icmp -m icmp6 --icmpv6-type 2 -j REAPER_PTB6\n"
+                  "-A REAPER_PTB6 -m limit --limit 1/sec --limit-burst 20 -j RETURN\n-A REAPER_PTB6 -j DROP\nCOMMIT\n")
+    wptb = WIT + ("P1|Packet Too Big from the WAN reaches the router|6|eth0|2001:db8:ffff::7|2001:db8:1::5|icmpv6|2|NEW|ACCEPT\n"
+                  "P2|another ICMPv6 error is not that chain's business|6|eth0|2001:db8:ffff::7|2001:db8:1::5|icmpv6|1|NEW|DROP\n")
+    jb, _, _ = run(save6=ptb_filter, witness=wptb, tag="ptb0")
+    jp, _, _ = run(save6=ptb_mangle + ptb_filter, witness=wptb, tag="ptb1")
+    x = wit(jp, "P1"); y = wit(jp, "P2")
+    check("PTB limit: a Packet Too Big passes the limit chain and the filter rule accepts it (green, not depends)",
+          x and x["state"] == "green" and x["verdict"] == "ACCEPT" and x["rule"].startswith("filter/INPUT#"), x)
+    check("PTB limit: another ICMPv6 error does not enter the chain", y and y["state"] == "green" and "REAPER_PTB6" not in y["rule"], y)
+    rows = lambda j: [(r["id"], r["state"], r["verdict"], r["rule"]) for r in j["witnesses"]]
+    check("PTB limit: no row changes its state, verdict or deciding rule when the chain is loaded", rows(jb) == rows(jp),
+          [a for a, b in zip(rows(jb), rows(jp)) if a != b][:3])
+    jn, _, _ = run(save6=ptb_mangle.replace("-A REAPER_PTB6 -m limit --limit 1/sec --limit-burst 20 -j RETURN\n", "") + ptb_filter,
+                   witness=wptb, tag="ptb2")
+    x = wit(jn, "P1"); y = wit(jn, "P2")
+    check("PTB limit neg: without the limit rule the walker names the chain's DROP (it really walks mangle INPUT)",
+          x and x["state"] == "red" and x["rule"].startswith("mangle/REAPER_PTB6#1"), x)
+    check("PTB limit neg: the other ICMPv6 error is still decided by the filter table", y and y["state"] == "green", y)
 
     # ---- v1.17 (field report 2026-12-13, REAPER-FWSIM-V6DST): the IPv6 WAN-bound DESTINATION is picked too ----
     # A1v6 aimed at one fixed resolver address on tcp/443. With the Encrypted DNS block on, that address is in the
@@ -960,7 +1113,7 @@ try:
     x = wit(j, "X1")
     check("v6 dst neg: a row that MEANS the blocked address is still refused at the DoH block (the field picture)",
           x and x["state"] == "red" and "REAPER_EDNS" in x["rule"], x)
-    check("v1.17: the walker reports itself as 1.18", j.get("ver") == "1.18", j.get("ver"))
+    check("v1.17: the walker reports itself as 1.21", j.get("ver") == "1.21", j.get("ver"))
 
     # ---- v1.17 (REAPER-FWSIM-V6UNIT): IPv6 is WAN unit 0 whichever unit is primary ----
     # This firmware has no per-WAN IPv6: shared/rtstate.c wan_primary_ifunit_ipv6() answers 0, and stock writes its v6
@@ -1700,6 +1853,32 @@ try:
     check("the walker source: the set match asks mac_in_set() only for a source match and a well-formed MAC",
           "if (!m && r->set_dir != 2 && p->mac[0] && mac_shape(p->mac, strlen(p->mac)))\n\t\t\tm = mac_in_set(r->set, p->mac);" in open(walker, encoding="utf-8", errors="replace").read())
 
+    # ---- REAPER-AIMESH-DOOR (review 2026-12-20 G-1): an OFFLINE node keeps one door in Gatekeeper ----
+    # Its addresses are no longer exempt; the mesh daemon's port on the router (7788) is all they get, so the node
+    # can report again. The rules as rc/gatekeeper.c writes them, in front of the quarantine tail.
+    dk = SAVE4.replace(":INPUT_ICMP - [0:0]\n", ":INPUT_ICMP - [0:0]\n:REAPER_GKI - [0:0]\n") \
+              .replace("-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\n", "-A INPUT -i br0 -j REAPER_GKI\n-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\n")
+    dk = dk[:dk.rfind("COMMIT")] + ("-A REAPER_GKI -i br0 -p tcp -m mac --mac-source %s -m tcp --dport 7788 -j RETURN\n"
+                                    "-A REAPER_GKI -i br0 -p udp -m mac --mac-source %s -m udp --dport 7788 -j RETURN\n"
+                                    "-A REAPER_GKI -p udp -m udp --dport 67:68 -j RETURN\n-A REAPER_GKI -p udp -m udp --dport 53 -j RETURN\n"
+                                    "-A REAPER_GKI -p tcp -m tcp --dport 53 -j RETURN\n-A REAPER_GKI -p tcp -m tcp --dport 80 -j RETURN\n"
+                                    "-A REAPER_GKI -j DROP\nCOMMIT\n") % (NODE, NODE)
+    check("door fixture: the gate is hooked on the main bridge and ends in a DROP", "-A INPUT -i br0 -j REAPER_GKI\n" in dk and dk.rstrip().endswith("-A REAPER_GKI -j DROP\nCOMMIT"))
+    DWIT = ("K1|an offline node reaches the mesh daemon on the router (TCP)|4|br0|192.168.50.60|192.168.50.1|tcp|7788|NEW|ACCEPT||%s\n"
+            "K2|an offline node reaches the mesh daemon on the router (UDP)|4|br0|192.168.50.60|192.168.50.1|udp|7788|NEW|ACCEPT||%s\n"
+            "K3|an offline node's address is held from the router's pages|4|br0|192.168.50.60|192.168.50.1|tcp|8443|NEW|DROP||%s\n"
+            "K4|an offline node's address is held from SSH|4|br0|192.168.50.60|192.168.50.1|tcp|22|NEW|DROP||%s\n"
+            "K5|another held device does not get the door|4|br0|192.168.50.61|192.168.50.1|tcp|7788|NEW|DROP||AA:BB:CC:00:00:77\n"
+            "K6|a held device with no MAC in the witness does not get it either|4|br0|192.168.50.61|192.168.50.1|tcp|7788|NEW|DROP\n"
+            % (NODE, NODE, NODE, NODE))
+    j, out, rc = run(save4=dk, witness=DWIT, tag="door")
+    x = wit(j, "K1"); check("door: an offline node's address passes the gate to the mesh daemon's port (TCP) at the door rule", x and x["state"] == "green" and "REAPER_GKI#1 RETURN" in x["path"], x)
+    x = wit(j, "K2"); check("door: ...and over UDP at the second door rule", x and x["state"] == "green" and "REAPER_GKI#2 RETURN" in x["path"], x)
+    for k in ("K3", "K4"):
+        x = wit(j, k); check("door %s: every other router service is refused at the gate's last rule" % k, x and x["state"] == "green" and x["rule"] == "filter/REAPER_GKI#7 -j DROP", x)
+    for k in ("K5", "K6"):
+        x = wit(j, k); check("door %s: the door is that address's alone" % k, x and x["state"] == "green" and x["rule"] == "filter/REAPER_GKI#7 -j DROP", x)
+
     # ---------------- tier 2: the private fixtures ----------------
     fx = os.environ.get("REAPER_FW_FIXTURES", "")
     if not fx:
@@ -1720,7 +1899,24 @@ try:
         # nvram/table disagreement as red
         nv = NV.replace("gk_enable=0", "gk_enable=1").replace("reaper_fw_enable=0", "reaper_fw_enable=1").replace("vts_enable_x=1", "vts_enable_x=0") + "rwarden_dir=both\n"
         j, out, rc = run(save4=s4, save6=s6, addr=addr, members="rw_ban 198.51.100.66\n", nv=nv, witness=None, tag="f1")
-        check("fixture: zero red on the owner's 2026-09-13 table", j["summary"]["red"] == 0 and j["summary"]["depends"] == 0, j["summary"])
+        # v1.21 (REAPER-GKIO): that table is older than REAPER_GKIO, so each of its internet-only devices is red on D3c,
+        # and nothing else is; with the chain put in as rc/gatekeeper.c writes it now, nothing is red
+        red = [w_["id"] for w_ in j["witnesses"] if w_["state"] == "red"]
+        ino = [w_["id"] for w_ in j["witnesses"] if w_["id"].startswith("D3a.")]
+        check("fixture: the only reds on the owner's 2026-09-13 table are its internet-only devices at the router's shares (before C-5)",
+              ino and red == [i_.replace("D3a", "D3c") for i_ in ino] and j["summary"]["depends"] == 0, (j["summary"], red))
+        imac = {l.split("--mac-source ")[1].split()[0] for l in s4.split("\n") if l.startswith("-A REAPER_GKF -d ") and "--mac-source" in l and l.endswith("-j DROP")}
+        new4 = []
+        for l in s4.split("\n"):
+            if l.startswith(":REAPER_GKI "): new4 += [l, ":REAPER_GKIO - [0:0]"]; continue
+            if l.startswith("-A REAPER_GKI ") and l.endswith("-j RETURN") and any(m_ in l for m_ in imac): new4.append(l[:-6] + "REAPER_GKIO")
+            if l.startswith("-A REAPER_GKF ") and "-A REAPER_GKIO -j DROP" not in new4:
+                new4 += ["-A REAPER_GKIO -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j RETURN", "-A REAPER_GKIO -p udp -m udp --dport 67 -j RETURN",
+                         "-A REAPER_GKIO -p udp -m udp --dport 53 -j RETURN", "-A REAPER_GKIO -j DROP"]
+            new4.append(l)
+        j9, out, rc = run(save4="\n".join(new4), save6=s6, addr=addr, members="rw_ban 198.51.100.66\n", nv=nv, witness=None, tag="f1g")
+        check("fixture: zero red on that table with REAPER_GKIO in it", len(imac) == len(ino) and j9["summary"]["red"] == 0 and j9["summary"]["depends"] == 0,
+              (j9["summary"], len(imac), [w_["id"] for w_ in j9["witnesses"] if w_["state"] == "red"][:5]))
         # na is 8 rows that need IPv6 the box does not have, plus H6, which is
         # n/a by construction (it states what a table walk cannot answer)
         check("fixture: at least 70 green, IPv6 rows n/a (no IPv6 on that box)", j["summary"]["green"] >= 70 and j["summary"]["na"] == 9, j["summary"])

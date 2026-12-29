@@ -1,0 +1,1139 @@
+From 7302aca9db7e4049567b1ffd119ce4e6b43407a8 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:15 -0500
+Subject: [PATCH] warden: statistics that last, early connections closed, a LAN
+ resolver left out, IPv6 only when on
+
+- The statistics no longer reset the rule counters, last through a firewall rebuild and name their
+  period.
+- A device that reached a blocked address before the rules stood at a start is logged, then
+  closed.
+- A DNS server on the LAN can be left out of the country rules for its lookups.
+- No IPv6 rules, sets or downloads while IPv6 is off; fewer writes to flash.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/rwarden.c          | 712 +++++++++++++++--------
+ release/src/router/www/Reaper_Warden.asp |  22 +-
+ 2 files changed, 473 insertions(+), 261 deletions(-)
+
+diff --git a/release/src/router/rc/rwarden.c b/release/src/router/rc/rwarden.c
+index caabc9af2d2..04913c07b27 100644
+--- a/release/src/router/rc/rwarden.c
++++ b/release/src/router/rc/rwarden.c
+@@ -77,6 +77,7 @@
+ #include <errno.h>
+ #include <pwd.h>	/* 2026-10-20: rw_hits_dir - dnsmasq's run user */
+ #include <signal.h>	/* 2026-10-25: rw_nx_rebuild_bg - is the detached rebuild still running */
++#include <arpa/inet.h>	/* review 2026-12-20 (R2): rw_dns_resolver - the address is checked against the main network */
+ 
+ #define WALLGUARD_PSL_NO_FUNCS
+ #include "../wallguard/wallguard_psl.h"	/* REAPER-SRC-SUFFIX: the suffixes Wallguard narrows, for Dreadwatch */
+@@ -93,15 +94,29 @@
+ #define RW_HEAL   "/tmp/rwarden/heal.sh"	/* 2026-09-17: rwatch 3c's re-check-then-apply, run under the firewall lock */
+ #define RW_UPDATE "/tmp/rwarden/update.sh"
+ #define RW_STATS  "/tmp/rwarden/stats.sh"
+-#define RW_FOLD   "/tmp/rwarden/fold.sh"	/* v2.3.5: banks the live packet counters into RW_CTRS, then zeroes them */
++#define RW_FOLD   "/tmp/rwarden/fold.sh"	/* banks what the live packet counters gained since its last run (REAPER-WARDEN-NOZERO) */
++#define RW_PREARM "/tmp/rwarden/prearm.sh"	/* REAPER-WARDEN-PREARM: names the devices that reached blocked addresses before the rules stood */
+ #define RW_BLOCKS "/tmp/rwarden/blocks.sh"	/* REAPER-ALERT-BLOCKS: prints "<router's own> <outbound>" packets blocked since boot */
+-#define RW_CARRY  "/tmp/rwarden/alert.carry"	/* ... the share of them fold.sh has already zeroed out of the live counters */
++#define RW_RAMB   "/tmp/rwarden/counters"	/* REAPER-WARDEN-NOZERO: the block statistics while the router runs; to RW_CTRS hourly and at a stop */
++#define RW_LAST   "/tmp/rwarden/ctr.last"	/* ... the live counters as fold.sh last read them, and the two sums the alerts follow */
+ #define RW_CACHE  "/jffs/rwarden"
+ #define RW_BASE   RW_CACHE "/blocked_base"	/* v2.2.1 single-value baseline; superseded by RW_CTRS, migrated on first fold */
+ #define RW_CTRS   RW_CACHE "/counters"		/* v2.3.5 durable block-statistics store: SINCE / TOTAL / per-country */
+-#define RW_CCTMP  "/tmp/rwarden/cc.live"	/* scratch: live per-country deltas being folded */
+-#define RW_CHTMP  "/tmp/rwarden/ch.live"	/* scratch: one chain listing, read by every bucket */
+ #define RW_SAVE   "/jffs/rwarden/sets.ipset"
++/* REAPER-WARDEN-V6OFF (review 2026-12-20: C-B4 / P-07; plan X9). Warden kept its whole IPv6 half on a router with IPv6
++ * switched off: on the owner's router 456 ip6tables rules, an IPv6 address set per country (3.3 MB of kernel memory),
++ * an IPv6 download per country every night - half of the update's time budget - and 49,000 lines of the copy on
++ * /jffs. No packet could ever meet those rules. Now apply.sh and update.sh read the IPv6 switch when they RUN
++ * (apply.sh is written once and run again by every firewall restart): with ipv6_service = disabled there are no
++ * IPv6 chains, no rw_g6_* sets, no IPv6 fetch and no IPv6 rows in the saved copy; chains and sets left from when it
++ * was on are removed. Only the literal "disabled" counts as off: a setting that could not be read keeps the IPv6
++ * half. The three small base sets (rw_allow6, rw_ban6, rw_threat6) stay, empty, so nothing that names them fails.
++ * Switching IPv6 on: the next firewall build has the chains in place at once, RW_V6OFF says the lists were never
++ * fetched, and apply.sh starts the updater in the background (one log line; until it is done the IPv6 country and
++ * feed sets are empty - the manual IPv6 entries block from the first moment). */
++#define RW_V6OFF  RW_CACHE "/v6off"
++#define RW_SH_V6ON "V6ON=1; [ \"$(_nv ipv6_service)\" = disabled ] && V6ON=0\n"
++#define RW_LASTUPD "/jffs/rwarden/lastupd"	/* H-P15 (2026-12-20): epoch of the last update that got data; rwarden_lastupd is set from it at a start */
+ /* 2026-10-19 threat domains: the dnsmasq include (address=/host/ lines) every
+  * instance reads through conf-file=, its /jffs copy for a boot before the first
+  * update, and the stamp of the last successful list build */
+@@ -128,8 +143,9 @@
+ /* 2026-10-24: the list is ONE compiled table (wallguardc, Wallguard's format) that every dnsmasq instance maps
+  * read-only (dnsmasq reaper_nx.c): one copy in RAM for all of them, ~12 B a name, no text copy. The include
+  * file (RW_DNS_CONF) now carries two lines: the hit log and the table. /jffs keeps the "<feeds> <name>" list
+- * gzipped (RW_DNS_KGZ, rebuilt into the table at boot) and its checksum; dns.nx.gz is still written in the old
+- * reaper-nx= form so a downgrade keeps blocking. The directory is root 0755 (REAPER_TMP_DIRS). */
++ * gzipped (RW_DNS_KGZ, rebuilt into the table at boot) and its checksum; dns.nx.gz, the copy in the old reaper-nx=
++ * form, is read once after an upgrade and no longer written (2026-12-20). The directory is root 0755
++ * (REAPER_TMP_DIRS). */
+ #define RW_NX_DIR    "/tmp/reaper_nx"
+ #define RW_NX_DB     RW_NX_DIR "/threat.db"
+ /* REAPER-DREAD-EXEMPT (2026-11-22): the devices that skip Dreadwatch, as dnsmasq reads them (beside the table: a
+@@ -565,7 +581,7 @@ static void rw_emit_country_creates(FILE *f)
+ 		/* maxelem: the v2.5.7 rw_threat fix never reached the country sets, and a
+ 		 * large aggregated zone (default 65536) degrades to a truncated set. */
+ 		fprintf(f, "ipset create rw_g_%s hash:net maxelem %d -exist\n", cc, RW_GEO_MAXELEM);
+-		fprintf(f, "ipset create rw_g6_%s hash:net family inet6 maxelem %d -exist\n", cc, RW_GEO_MAXELEM);
++		fprintf(f, "[ \"$V6ON\" = 1 ] && ipset create rw_g6_%s hash:net family inet6 maxelem %d -exist\n", cc, RW_GEO_MAXELEM);	/* REAPER-WARDEN-V6OFF */
+ 	}
+ 	free(list);
+ }
+@@ -587,6 +603,8 @@ static void rw_emit_geo_clean(FILE *f)
+ 	free(list);
+ 	fputs("'; RWGN=0\n"
+ 	      "for s in $(ipset list -n 2>/dev/null | grep -E '^rw_g6?_[a-z][a-z]$'); do\n"
++	      /* REAPER-WARDEN-V6OFF: every IPv6 country set goes while IPv6 is off (not counted: its own log line says it) */
++	      "  case \"$s\" in rw_g6_*) [ \"${V6ON:-1}\" = 0 ] && { ipset destroy \"$s\" 2>/dev/null; continue; } ;; esac\n"
+ 	      "  case \"$RWGS\" in *\" ${s##*_} \"*) continue ;; esac\n"
+ 	      "  ipset destroy \"$s\" 2>/dev/null && RWGN=$((RWGN+1))\n"
+ 	      "done\n"
+@@ -640,6 +658,33 @@ static void rw_emit_local_dst(FILE *f, const char *ipt, const char *chain, int v
+ 		  ipt, chain, ipt, chain, ipt, chain, ipt, chain, ipt, chain, ipt, chain);
+ }
+ 
++/* REAPER-WARDEN-RESOLVER (review 2026-12-20, field report R2; owner D10): a recursive resolver on the LAN (Unbound behind
++ * Pi-hole) asks the authoritative name servers of the world itself, and Warden's outbound country rules dropped its
++ * port-53 queries to servers in blocked countries - those names then failed with SERVFAIL for every device. One named
++ * main-network IPv4 address (rwarden_dns_resolver, Warden page, empty by default) is let past the COUNTRY rules for
++ * DNS only (UDP and TCP 53). The threat feeds still apply: the exemption does not hold for a destination in
++ * rw_threat, and the ban list and allow list come before it. Forwarded traffic only (RW_OUT); never the router's own
++ * (RW_SELF), never IPv6 (a second address is a later step), never a guest network (the address must be on the main
++ * network). 1 = out holds the address; 0 = empty or not usable (said once per apply). */
++static int rw_dns_resolver(char *out, size_t n)
++{
++	const char *v = nvram_safe_get("rwarden_dns_resolver");
++	struct in_addr a, ip, nm;
++
++	out[0] = '\0';
++	if (!v[0])
++		return 0;
++	if (strlen(v) >= 16 || !inet_aton(v, &a) || !inet_aton(nvram_safe_get("lan_ipaddr"), &ip) ||
++	    !inet_aton(nvram_safe_get("lan_netmask"), &nm) || !nm.s_addr ||
++	    (a.s_addr & nm.s_addr) != (ip.s_addr & nm.s_addr) || a.s_addr == ip.s_addr ||
++	    (a.s_addr & ~nm.s_addr) == 0 || (a.s_addr | nm.s_addr) == 0xffffffffu) {
++		logmessage("rwarden", "the DNS resolver address \"%.15s\" is not a device address on the main network - not exempted from the country rules", v);
++		return 0;
++	}
++	snprintf(out, n, "%s", inet_ntoa(a));
++	return 1;
++}
++
+ /* The destination-side rule group. Emitted once into RW_OUT (forwarded traffic,
+  * shared RW_DROP target) and, when the router's own traffic is filtered too,
+  * again into RW_SELF with the RW_SDROP target. Duplicated rather than shared by
+@@ -654,6 +699,17 @@ static void rw_emit_dst_group(FILE *f, const char *ipt, const char *chain,
+ 	  "%s -A %s -m set --match-set %s dst -j %s\n",
+ 	  ipt, chain, v6 ? "rw_allow6" : "rw_allow",
+ 	  ipt, chain, v6 ? "rw_ban6"    : "rw_ban",    drop);
++	/* REAPER-WARDEN-RESOLVER (R2): the named LAN resolver's DNS queries pass the country rules below - not a threat-feed
++	 * destination, which falls through to them and to rw_threat as before */
++	if (!v6 && !strcmp(chain, "RW_OUT")) {
++		char res[16];
++
++		if (rw_dns_resolver(res, sizeof(res)))
++			fprintf(f,
++			  "%s -A %s -s %s -p udp --dport 53 -m set ! --match-set rw_threat dst -j RETURN\n"
++			  "%s -A %s -s %s -p tcp --dport 53 -m set ! --match-set rw_threat dst -j RETURN\n",
++			  ipt, chain, res, ipt, chain, res);
++	}
+ 	/* Geo BEFORE the feed - attribution only; see the ATTRIBUTION ORDER note in
+ 	 * rw_gen_apply(). Kept identical on the dst side so inbound and outbound
+ 	 * counters mean the same thing. */
+@@ -800,6 +856,26 @@ static void rw_emit_self_chain(FILE *f, const char *ipt, int v6)
+   "_rw_commit 6 ip6tables\n" \
+   "rm -f \"$RWB\".*\n"
+ 
++/* REAPER-ALERT-WOEXCL (review 2026-12-20 O4, owner D11). One device that trips over blocked countries all day (a torrent
++ * client) sent the "device tried to reach a blocked address" alert every hour, so nobody read it any more. The devices
++ * listed on the Alerts tab are in the set rw_noalert: in RW_ODROP they are logged and dropped like any other, by a DROP
++ * of their own whose count the alert's sum leaves out (RW_SH_CTR, OUTX). A set, so a change of the list touches no
++ * rule and no counter. */
++#define RW_SH_NOALERT \
++  "ipset flush rw_noalert 2>/dev/null\n" \
++  "for _m in $(_nv rnotify_wo_excl | tr ',' ' ' | tr -cd '0-9A-Fa-f: '); do ipset add rw_noalert \"$_m\" -exist 2>/dev/null; done\n"
++
++/* the Alerts tab was saved: the set follows. Nothing while Warden is off - apply.sh fills the set it creates */
++void rw_noalert_sync(void)
++{
++	(void)(system(REAPER_NV_HELPER "ipset list -n rw_noalert >/dev/null 2>&1 || exit 0\n" RW_SH_NOALERT) == 0);
++}
++
++static void rw_noalert_rule(FILE *f, const char *ipt)
++{
++	fprintf(f, "ipset list -n rw_noalert >/dev/null 2>&1 && %s -A RW_ODROP -m set --match-set rw_noalert src -j DROP\n", ipt);
++}
++
+ static void rw_gen_apply(void)
+ {
+ 	FILE *f = fopen(RW_APPLY ".tmp", "w");
+@@ -898,9 +974,13 @@ static void rw_gen_apply(void)
+ 	 * already gone. fold.sh is now invoked from stop_rwarden() ahead of the
+ 	 * teardown, from a 15-minute cron checkpoint, and from here (the
+ 	 * restart_firewall path, which does not go through the C teardown). It is
+-	 * idempotent - it zeroes the counters it banks - so all three are safe.
++	 * idempotent - it banks only what the counters gained since its last run - so all three are safe.
+ 	 * NOTE: this still does NOT recover drops the HW flow-accelerator may offload
+ 	 * without incrementing iptables - a separate, metal-only question. */
++	/* REAPER-WARDEN-NOZERO (review 2026-12-20): fold.sh no longer zeroes anything - it banks what the counters gained
++	 * since it last read them. Here it banks up to this moment; after the commit below the chains start at zero, and
++	 * "fold.sh rebuilt" takes that as the new last read (without it a rebuild is still noticed, by a counter that
++	 * went down - but not one that has already climbed past its old value). */
+ 	fprintf(f,
+ 	  "[ -x " RW_FOLD " ] && sh " RW_FOLD " 2>/dev/null\n");
+ 	/* base sets (idempotent create) - v4 hash:net, v6 hash:net family inet6.
+@@ -909,11 +989,13 @@ static void rw_gen_apply(void)
+ 	 * big enough to exceed the default made `ipset restore` fail and silently truncate
+ 	 * the block set. The same maxelem is set on the swap-tmp sets below so the atomic
+ 	 * swap stays header-compatible. rw_allow/rw_ban are user-entered and stay default. */
++	fputs(RW_SH_V6ON, f);	/* REAPER-WARDEN-V6OFF */
+ 	fprintf(f,
+ 	  "for s in rw_allow rw_ban; do ipset create $s hash:net -exist; done\n"
+ 	  "for s in rw_allow6 rw_ban6; do ipset create $s hash:net family inet6 -exist; done\n"
+ 	  "ipset create rw_threat hash:net maxelem " RW_THREAT_MAXELEM_S " -exist\n"
+ 	  "ipset create rw_threat6 hash:net family inet6 maxelem " RW_THREAT_MAXELEM_S " -exist\n");
++	fputs("ipset create rw_noalert hash:mac -exist 2>/dev/null\n" RW_SH_NOALERT, f);	/* REAPER-ALERT-WOEXCL */
+ 	rw_emit_country_creates(f);
+ 	/* restore cached feed sets from jffs (boot without internet still protected).
+ 	 *
+@@ -957,6 +1039,7 @@ static void rw_gen_apply(void)
+ 	  "  for p in \"$RWRP\"/rw_*; do\n"
+ 	  "    [ -f \"$p\" ] || continue\n"
+ 	  "    s=${p##*/}\n"
++	  "    [ \"$V6ON\" = 1 ] || case \"$s\" in rw_threat6|rw_g6_*) continue;; esac\n"	/* REAPER-WARDEN-V6OFF: no IPv6 rows while IPv6 is off */
+ 	  "    case \"$RWFULL\" in *\" $s \"*) RWSK=$((RWSK+1)); continue;; esac\n"
+ 	  "    case \"$RWEMPTY\" in *\" $s \"*) ;; *) continue;; esac\n"
+ 	  "    RN=$(ipset restore -exist < \"$p\" 2>&1 | head -1)\n"
+@@ -1076,6 +1159,7 @@ static void rw_gen_apply(void)
+ 		fprintf(f, "iptables -N RW_ODROP; iptables -F RW_ODROP\n");
+ 		if (nvram_match("rwarden_log", "1"))
+ 			rfl_sh_rule(f, "iptables -A RW_ODROP", RFL_G_WARDEN, "REAPER-WARDEN-OUT ", NULL);
++		rw_noalert_rule(f, "iptables");
+ 		fprintf(f, "iptables -A RW_ODROP -j DROP\n");
+ 		fprintf(f, "iptables -N RW_OUT; iptables -F RW_OUT\n");
+ 		rw_emit_local_dst(f, "iptables", "RW_OUT", 0);
+@@ -1101,7 +1185,8 @@ static void rw_gen_apply(void)
+ 	fprintf(f,
+ 	  "iptables -A REAPER_WARDEN -m set --match-set rw_threat src -j RW_DROP\n");
+ 	/* v2.6.2: hooked by hook.sh (front chains, Warden first) - see tail */
+-	/* ===== IPv6 chain ===== */
++	/* ===== IPv6 chain ===== (REAPER-WARDEN-V6OFF: built only while IPv6 is on - the test is in the script) */
++	fputs("if [ \"$V6ON\" = 1 ]; then\n", f);
+ 	fprintf(f,
+ 	  "ip6tables -N RW_DROP; ip6tables -F RW_DROP\n");
+ 	if (nvram_match("rwarden_log", "1"))
+@@ -1117,6 +1202,7 @@ static void rw_gen_apply(void)
+ 		fprintf(f, "ip6tables -N RW_ODROP; ip6tables -F RW_ODROP\n");
+ 		if (nvram_match("rwarden_log", "1"))
+ 			rfl_sh_rule(f, "ip6tables -A RW_ODROP", RFL_G_WARDEN, "REAPER-WARDEN-OUT ", NULL);
++		rw_noalert_rule(f, "ip6tables");
+ 		fprintf(f, "ip6tables -A RW_ODROP -j DROP\n");
+ 		fprintf(f, "ip6tables -N RW_OUT; ip6tables -F RW_OUT\n");
+ 		rw_emit_local_dst(f, "ip6tables", "RW_OUT", 1);
+@@ -1147,9 +1233,28 @@ static void rw_gen_apply(void)
+ 	rw_emit_country_rules(f, "ip6tables", "REAPER_WARDEN", "src", "RW_DROP", 1);
+ 	fprintf(f,
+ 	  "ip6tables -A REAPER_WARDEN -m set --match-set rw_threat6 src -j RW_DROP\n");
++	fputs("fi\n", f);	/* REAPER-WARDEN-V6OFF: end of the IPv6 half */
+ 	/* 2026-09-28: commit both payloads, then put the per-rule wrappers back
+ 	 * before anything that must act immediately (hook.sh's inserts). */
+ 	fputs(RW_SH_BATCH_COMMIT, f);
++	fputs("[ -x " RW_FOLD " ] && sh " RW_FOLD " rebuilt 2>/dev/null\n", f);	/* REAPER-WARDEN-NOZERO: the new last read */
++	/* REAPER-WARDEN-V6OFF: IPv6 off - the IPv6 chains an earlier build left (IPv6 was on then) go, in the order of
++	 * RW_SH_TEARDOWN (unhooked first, the drop targets last), and the feed set is emptied; the country sets go with
++	 * rw_emit_geo_clean() below. The tool by its path: nothing here is an append. IPv6 on again: see RW_V6OFF. */
++	fputs("if [ \"$V6ON\" = 0 ]; then\n"
++	      "  if /usr/sbin/ip6tables -nL REAPER_WARDEN >/dev/null 2>&1; then\n"
++	      "    for _c in " REAPER_HOOK_IN " " REAPER_HOOK_FWD " INPUT FORWARD; do while /usr/sbin/ip6tables -D $_c -j REAPER_WARDEN 2>/dev/null; do :; done; done\n"
++	      "    for _c in " REAPER_HOOK_OUT " OUTPUT; do while /usr/sbin/ip6tables -D $_c -j RW_SELF 2>/dev/null; do :; done; done\n"
++	      "    for _c in REAPER_WARDEN RW_SELF RW_OUT RW_SDROP RW_ODROP RW_DROP; do /usr/sbin/ip6tables -F $_c 2>/dev/null; /usr/sbin/ip6tables -X $_c 2>/dev/null; done\n"
++	      "    logger -p user.notice -t rwarden \"IPv6 is switched off: Warden's IPv6 rules and address sets are removed - they are built again when IPv6 is switched on\"\n"
++	      "  fi\n"
++	      "  ipset flush rw_threat6 2>/dev/null\n"
++	      "  [ -f " RW_V6OFF " ] || { mkdir -p " RW_CACHE " 2>/dev/null; : > " RW_V6OFF "; } 2>/dev/null\n"
++	      "elif [ -f " RW_V6OFF " ]; then\n"
++	      "  rm -f " RW_V6OFF "\n"
++	      "  logger -p user.notice -t rwarden \"IPv6 is switched on: Warden's IPv6 rules are in place and its IPv6 lists are being fetched - until they arrive only the manual IPv6 entries block\"\n"
++	      "  [ -x " RW_UPDATE " ] && { ( sleep 30; sh " RW_UPDATE " ) >/dev/null 2>&1 & }\n"
++	      "fi\n", f);
+ 	/* REAPER-WARDEN-NOTEAR: the chains this build did not declare - RW_SELF / RW_SDROP with "the router's own
+ 	 * traffic" off, RW_OUT / RW_ODROP with direction "in" - are left over from an earlier build. The commit above
+ 	 * already rebuilt everything that referenced them (REAPER_WARDEN no longer jumps to RW_OUT), so they go now:
+@@ -1182,6 +1287,9 @@ static void rw_gen_apply(void)
+ 	 * never gets a WAN reaches here; the next page Apply must then arm at once,
+ 	 * not wait for another heal. */
+ 	fprintf(f, ": > " REAPER_FW_BUILT_MARK "\n");
++	/* REAPER-WARDEN-PREARM: once per start, in the background (it waits for hook.sh, which can run after this script) */
++	if (do_out)
++		fputs("[ -f /tmp/reaper/.warden_prearm ] || { [ -x " RW_PREARM " ] && ( sh " RW_PREARM " ) >/dev/null 2>&1 & }\n", f);
+ 	/* Terminate with an explicit status. The last statement emitted above is
+ 	 * `conntrack -D`, which returns 1 when no live flow matches - the NORMAL
+ 	 * case for a freshly-banned address - and a script's exit code is its last
+@@ -1232,6 +1340,7 @@ static void rw_gen_update(int warden)
+ 	  "#!/bin/sh\n"
+ 	  REAPER_NV_HELPER
+ 	  "# generated by start_rwarden - fetch feeds -> ipset, cache to jffs\n"
++	  RW_SH_V6ON	/* REAPER-WARDEN-V6OFF: no IPv6 fetch, set or saved row while IPv6 is off */
+ 	  /* SERIALIZE runs. The cron refresh and an on-demand "update now" can fire
+ 	   * together; without a lock they share $NEW/$NEW6 and the fixed
+ 	   * rw_threat_tmp/rw_threat6_tmp swap sets, so one truncates the other and a
+@@ -1393,7 +1502,7 @@ static void rw_gen_update(int warden)
+ 			  "fi\n", fd->url, tok, fd->url);
+ 			if (fd->url6)
+ 				fprintf(f,
+-				  "if $CURL '%s' -o $TMP 2>/dev/null; then\n"
++				  "if [ \"$V6ON\" = 1 ] && $CURL '%s' -o $TMP 2>/dev/null; then\n"
+ 				  "  grep -oiE '([0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(/[0-9]{1,3})?' $TMP | rw_f6 29 > $TMP.f; rw_take $NEW6 \"%s (IPv6)\"\n"
+ 				  "  OK=1\n"
+ 				  "fi\n", fd->url6, tok);
+@@ -1482,6 +1591,7 @@ static void rw_gen_update(int warden)
+ 	  "# REAPER-WARDEN-WIDE: a wrong or hostile feed must not be able to cut the network off from the Internet. Entries\n"
+ 	  "# that add up to too much are not loaded and the last good set stays; a set that is ALREADY that wide (loaded by an\n"
+ 	  "# earlier version, kept in the saved copy) is emptied.\n"
++	  "[ \"$V6ON\" = 1 ] || : > $NEW6\n"	/* REAPER-WARDEN-V6OFF: nothing goes into rw_threat6 while IPv6 is off */
+ 	  "if rw_wide $NEW $NEW6; then\n"
+ 	  "  logger -p user.warning -t rwarden \"threat feeds: the entries add up to more than a threat list can hold - NOT loaded, the last good set stays\"\n"
+ 	  "  : > $NEW; : > $NEW6\n"
+@@ -1559,11 +1669,12 @@ static void rw_gen_update(int warden)
+ 			 * reference something, but skip the fetch + the misleading line. */
+ 			if (rw_geo_no_v6(cc)) {
+ 				fprintf(f,
+-				  "ipset create rw_g6_%s hash:net family inet6 maxelem " RW_GEO_MAXELEM_S " -exist\n"
++				  "[ \"$V6ON\" = 1 ] && ipset create rw_g6_%s hash:net family inet6 maxelem " RW_GEO_MAXELEM_S " -exist\n"
+ 				  "# %s: no IPv6 zone published upstream - fetch skipped\n", cc, cc);
+ 				continue;
+ 			}
+ 			fprintf(f,
++			  "if [ \"$V6ON\" = 1 ]; then\n"	/* REAPER-WARDEN-V6OFF */
+ 			  "ipset create rw_g6_%s hash:net family inet6 maxelem " RW_GEO_MAXELEM_S " -exist\n"
+ 			  "if geo_get \"https://www.ipdeny.com/ipv6/ipaddresses/aggregated/%s-aggregated.zone\" "
+ 			  "\"https://www.ipdeny.com/ipv6/ipaddresses/blocks/%s.zone\" \"%s(v6)\" && rw_geo_ok 6 %s; then\n"
+@@ -1576,7 +1687,8 @@ static void rw_gen_update(int warden)
+ 			  "  fi\n"
+ 			  "  ipset swap rw_g6_%s_t rw_g6_%s; ipset destroy rw_g6_%s_t\n"
+ 			  "  OK=1\n"
+-				  "else geo_fail v6 %s rw_g6_%s; fi\n",
++				  "else geo_fail v6 %s rw_g6_%s; fi\n"
++			  "fi\n",
+ 			  cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc, cc);
+ 		}
+ 		free(list);
+@@ -1587,6 +1699,7 @@ static void rw_gen_update(int warden)
+ 		  "[ \"$GEO_SKIP\" -gt 0 ] && logger -p user.warning -t rwarden \"geo: update time budget (" RW_GEO_BUDGET_S " s) ran out - $GEO_SKIP list fetch(es) not attempted\"\n"
+ 		  "GEO_EMPTY=''\n"
+ 		  "for s in%s; do\n"
++		  "  [ \"$V6ON\" = 1 ] || case $s in rw_g6_*) continue;; esac\n"	/* REAPER-WARDEN-V6OFF: not a country that is "not blocked" */
+ 		  "  NE=$(ipset -t list $s 2>/dev/null | sed -n 's/.*Number of entries: //p')\n"
+ 		  "  [ \"${NE:-0}\" -gt 0 ] && continue\n"
+ 		  "  case $s in rw_g6_*) GEO_EMPTY=\"$GEO_EMPTY ${s#rw_g6_}(v6)\";; *) GEO_EMPTY=\"$GEO_EMPTY ${s#rw_g_}\";; esac\n"
+@@ -1843,8 +1956,11 @@ domains:
+ 	  "        mkdir -p $RW_NXDIR; chmod 755 $RW_NXDIR\n"
+ 	  "        if ${RW_WALLGUARDC:-/usr/sbin/wallguardc} build --subtree --out $RW_NXDB.new --kfile $DN.k --kids \"$RW_DIDS other $RW_DCUST\" >/dev/null 2>&1 && ${RW_WALLGUARDC:-/usr/sbin/wallguardc} check --db $RW_NXDB.new >/dev/null 2>&1 && mv -f $RW_NXDB.new $RW_NXDB; then\n"
+ 	  "          mkdir -p \"${RW_DNSKG%/*}\"; gzip -c $DN.k > $RW_DNSKG.tmp && mv -f $RW_DNSKG.tmp $RW_DNSKG && echo \"$_sum\" > $RW_DNSKS\n"
+-	  "          # the older reaper-nx= form, gzipped, so a downgrade to a firmware before the table keeps blocking\n"
+-	  "          { echo \"reaper-hitlog=$RW_DNSH\"; sort $DN.k | awk '{ if ($1 != c) { c = $1; print \"# feed \" c } print \"reaper-nx=/\" $2 \"/\" }'; } | gzip -c > $RW_DNSK.gz.tmp && mv -f $RW_DNSK.gz.tmp $RW_DNSK.gz && rm -f $RW_DNSK $RW_DNSL\n"
++	  /* REAPER-WARDEN-CACHEWRITE (review 2026-12-20: E-P5): a second copy in the reaper-nx= form of v3.x (5 MB on the
++	   * owner's router, compressed again every night) was written beside it "so a downgrade keeps blocking". It is
++	   * no longer written and goes once the list above is on /jffs; a firmware from before the table downloads its
++	   * list at its first update. */
++	  "          rm -f $RW_DNSK.gz $RW_DNSK.gz.tmp $RW_DNSK $RW_DNSL\n"
+ 	  "          DNS_CHANGED=1\n"
+ 	  "        else\n"
+ 	  "          rm -f $RW_NXDB.new; logger -p user.warning -t rwarden \"threat domains: the new list failed wallguardc's own check - the list in use stays\"\n"
+@@ -1890,8 +2006,14 @@ domains:
+ 	fprintf(f,
+ 	  "rm -f $TMP $TMP.rst $NEW $NEW6\n"
+ 	  "mkdir -p " RW_CACHE "\n"
+-	  ": > " RW_SAVE ".tmp\n"
+-	  "for s in $(ipset list -n 2>/dev/null | grep -E '^rw_' | grep -vE '_(t|tmp)$'); do\n"
++	  /* REAPER-WARDEN-CACHEWRITE (review 2026-12-20: C-P5 / H-P10): the copy was put together ON /jffs every night
++	   * (4.8 MB written there on the owner's router) and renamed over the old one whether or not a set had
++	   * changed. It is put together in RAM now and reaches /jffs only when it differs from what is there. */
++	  "SVT=$TMP.sets; : > $SVT\n"
++	  /* REAPER-ALERT-WOEXCL: rw_noalert is the Alerts tab's list and is filled from the setting; a copy would bring back a
++	   * device taken off the list */
++	  "for s in $(ipset list -n 2>/dev/null | grep -E '^rw_' | grep -vE '_(t|tmp)$|^rw_noalert$'); do\n"
++	  "  [ \"$V6ON\" = 1 ] || case \"$s\" in rw_threat6|rw_g6_*) continue;; esac\n"	/* REAPER-WARDEN-V6OFF: no IPv6 rows in the copy (the keep-what-was-there rule below would hold them for ever) */
+ 	  /* 2026-08-21: an EMPTY live set must not overwrite a populated cache entry.
+ 	   * A failed fetch keeps the last-good LIVE set (swap-if-nonempty above), but
+ 	   * at boot the live set is whatever the cache restored - so once the cache
+@@ -1900,16 +2022,22 @@ domains:
+ 	   * cache block for a set that is empty now. */
+ 	  "  NE=$(ipset -t list $s 2>/dev/null | sed -n 's/.*Number of entries: //p'); [ -n \"$NE\" ] || NE=0\n"
+ 	  "  if [ \"$NE\" -gt 0 ]; then\n"
+-	  "    ipset save $s >> " RW_SAVE ".tmp 2>/dev/null || logger -p user.warning -t rwarden \"cache save FAILED for set $s\"\n"
++	  "    ipset save $s >> $SVT 2>/dev/null || logger -p user.warning -t rwarden \"cache save FAILED for set $s\"\n"
+ 	  "  elif [ -f " RW_SAVE " ] && awk -v s=\"$s\" '$1==\"add\" && $2==s{f=1; exit} END{exit !f}' " RW_SAVE " 2>/dev/null; then\n"
+-	  "    ipset save $s 2>/dev/null | head -1 >> " RW_SAVE ".tmp\n"
+-	  "    awk -v s=\"$s\" '$1==\"add\" && $2==s' " RW_SAVE " >> " RW_SAVE ".tmp\n"
++	  "    ipset save $s 2>/dev/null | head -1 >> $SVT\n"
++	  "    awk -v s=\"$s\" '$1==\"add\" && $2==s' " RW_SAVE " >> $SVT\n"
+ 	  "    logger -p user.info -t rwarden \"set $s is empty - kept its previous cache entry\"\n"
+ 	  "  fi\n"
+ 	  "done\n"
+-	  "if [ -s " RW_SAVE ".tmp ]; then mv " RW_SAVE ".tmp " RW_SAVE "\n"
+-	  "else rm -f " RW_SAVE ".tmp; logger -p user.warning -t rwarden \"cache save produced no data - /jffs cache left unchanged\"; fi\n"
+-	  "if [ \"$OK\" = 1 ]; then nvram set rwarden_lastupd=$(date +%%s); nvram commit\n"
++	  "if [ ! -s $SVT ]; then logger -p user.warning -t rwarden \"cache save produced no data - /jffs cache left unchanged\"\n"
++	  "elif cmp -s $SVT " RW_SAVE " 2>/dev/null; then :\n"
++	  "elif cat $SVT > " RW_SAVE ".tmp 2>/dev/null && mv " RW_SAVE ".tmp " RW_SAVE " 2>/dev/null; then :\n"
++	  "else rm -f " RW_SAVE ".tmp; logger -p user.warning -t rwarden \"cache save FAILED: /jffs did not take the new copy - the previous one stays\"; fi\n"
++	  "rm -f $SVT\n"
++	  /* review 2026-12-20 (H-P15): the stamp was `nvram set` + `nvram commit` - the whole settings store written to
++	   * flash once a day for one number. It is set in RAM for its readers and kept in RW_LASTUPD; start_rwarden()
++	   * puts it back after a restart. */
++	  "if [ \"$OK\" = 1 ]; then _lu=$(date +%%s); nvram set rwarden_lastupd=$_lu; echo $_lu > " RW_LASTUPD ".tmp 2>/dev/null && mv -f " RW_LASTUPD ".tmp " RW_LASTUPD " 2>/dev/null\n"
+ 	  "else logger -p user.warning -t rwarden \"feed update: no feed produced data (all fetches failed) - rwarden_lastupd left unchanged\"; fi\n"
+ 	  "logger -t rwarden \"feeds updated: threat=$(ipset -t list rw_threat 2>/dev/null | sed -n 's/.*Number of entries: //p')\"\n");
+ 	/* Newly-added threat/geo members do not affect already-offloaded flows;
+@@ -1928,55 +2056,77 @@ tail:
+ 	 * every 15 min, update.sh nightly, and httpd popen()s stats.sh on every
+ 	 * 30 s Warden-page poll. A bare fopen(w) truncates the file under the
+ 	 * running shell - stats.sh then emits partial JSON and the page freezes,
+-	 * and a half-read fold.sh can run its `iptables -Z` zero loop without the
+-	 * preceding bank, losing block counters. */
++	 * and a half-read fold.sh banks from a part of itself. */
+ 	chmod(RW_UPDATE ".tmp", 0700);
+ 	if (rename(RW_UPDATE ".tmp", RW_UPDATE) != 0)
+ 		unlink(RW_UPDATE ".tmp");
+ }
+ 
+-/* fold.sh: bank the live iptables/ip6tables packet counters into the durable
+- * Warden statistics store, then zero them - which makes this script IDEMPOTENT,
+- * so it can run from any path, any number of times, without double-counting.
++/* fold.sh: bank the packets Warden's chains counted since its last run into the block statistics.
+  *
+- * 2026-08-11 field fix ("Warden hit counts are still not persistent across
+- * reboots or firmware upgrades; it retains the downloaded IP packages but NOT
+- * the hit count blocked per country"). Three defects made the old scheme fail:
+- *   1. the only fold site was the top of apply.sh, but start_rwarden() and
+- *      stop_services() call rw_teardown_rules() from C FIRST - so on every
+- *      reboot, every Save & Apply and every shutdown the counters were flushed
+- *      before anything read them. Only a bare restart_firewall (which runs
+- *      apply.sh without the C teardown) ever banked anything;
+- *   2. there was no per-country baseline AT ALL - the Top Blocked Countries
+- *      table read the live REAPER_WARDEN rule counters directly, and that chain
+- *      is flushed and deleted on every single rebuild;
+- *   3. nothing checkpointed on a timer, so an unclean reset (power cut, HW
+- *      watchdog) lost everything accumulated since the last arm.
++ * 2026-08-11 field fix ("Warden hit counts are still not persistent across reboots or firmware upgrades"): the counts
++ * live in the iptables rule counters, which every rebuild of the chains starts at zero, so they are banked - at the
++ * top of apply.sh, from stop_rwarden() ahead of the teardown, and from a cron checkpoint.
+  *
+- * Store format (RW_CTRS, plain text, one record per line):
++ * Store format (plain text, one record per line):
+  *   SINCE <epoch>        start of the current retention window
+- *   TOTAL <n>            cumulative packets dropped by RW_DROP (v4 + v6)
+- *   CC <XX> <n>          cumulative packets dropped by that country's rules
+- *   THREAT <n>           cumulative packets dropped by the feed rules
+- *   BAN <n>              cumulative packets dropped by the manual ban rules
+- *
+- * 2026-08-14 field report ("shows a block count total but no country count
+- * matching the total"): TOTAL is every RW_DROP hit, while the CC records only
+- * ever covered the per-country rules, so the two could not be reconciled and
+- * nothing on the page said why. Two things drive the gap:
+- *   - manual-ban and threat-feed drops have no country attribution AT ALL, and
+- *   - the feed rule is evaluated BEFORE the country rules (both jump to the
+- *     same RW_DROP, so this is purely an attribution order, not an enforcement
+- *     one). The large feeds overlap heavily with the countries people block, so
+- *     the feed absorbs the hit and the country counter never moves. That is the
+- *     "sometimes" in the report: it depends entirely on feed/geo overlap.
+- * THREAT and BAN are banked here so the page can show total = geo + feeds +
+- * manual and have the arithmetic come out. Older stores simply lack the two
+- * records; they read as 0 and the remainder surfaces as "unclassified" rather
+- * than being silently absorbed.
++ *   TOTAL <n>            packets dropped by RW_DROP / RW_SDROP / RW_ODROP (v4 + v6)
++ *   THREAT <n>, BAN <n>  of them by the feed rules and by the manual ban rules
++ *   OUT <n>, SELF <n>    of them outbound (RW_ODROP) and of the router's own traffic (RW_SDROP)
++ *   CC <XX> <n>          packets dropped by that country's rules
++ * (2026-08-14: THREAT and BAN so that total = geo + feeds + manual adds up on the page; 2026-09-13: OUT, because a
++ * live outbound count alone read 0 for most of every checkpoint window.)
+  *
+- * Writes are gated on rwarden_stats_save (user opt-in, default on) and skipped
+- * outright when there is nothing new to bank, to bound NAND wear on /jffs. */
++ * REAPER-WARDEN-NOZERO (review 2026-12-20: C-B2, P-08 / H-P9; plan X8). Until v4.2.1 this script banked the live
++ * counters and then ZEROED them: twelve `iptables -Z` / `ip6tables -Z` calls every 15 minutes, each a read and a
++ * rewrite of the whole filter table, outside the firewall lock - a layer's commit that landed in between was undone
++ * without an error, or the zeroing was lost and the same packets were banked twice. And it wrote /jffs each time.
++ * Now:
++ *   - Nothing is written to a table. RW_LAST (RAM) holds the counters as they were last read, one row per stack and
++ *     key ("4 TOTAL n", "6 CC:CN n", "4 OK 1"); a run banks cur - last. A counter that went down means that stack's
++ *     chains were built anew, and its counters then count from zero; apply.sh also runs "fold.sh rebuilt" right
++ *     after its commit, which takes the counters as they stand then as the new last read (banking nothing). The
++ *     two stacks are judged apart, and a stack whose listing could not be read keeps its last rows: a failed read
++ *     can never look like a rebuild and bank everything a second time.
++ *   - The statistics are kept in RW_RAMB (RAM) while the router runs. /jffs gets a copy at most once an hour, at a
++ *     stop ("fold.sh stop", from stop_rwarden: every clean restart and shutdown), at a retention reset and the
++ *     first time - and only when something changed (96 flash writes a day became 24 at most). A power cut can lose
++ *     up to an hour of counts.
++ *   - The retention reset (rwarden_reset) starts a new window in the store; the counters themselves are left alone.
++ *   - Statistics saving off (rwarden_stats_save=0): the same in RAM, never a copy on /jffs.
++ *   - The three readers - stats.sh (the page), blocks.sh (Alerts, rwatch) and this script - share RW_SH_CTR, so they
++ *     read the same snapshot the same way: shown = store + (cur - last). The alerts' carry file is gone; the two
++ *     sums they follow ("A SELF n", "A OUT n" in RW_LAST) grow by the same differences and never go back while the
++ *     router runs, whatever the retention window does.
++ * Each stack's rows come from ONE whole-table listing (2026-09-20: a total and its buckets read a moment apart did
++ * not add up). BusyBox awk: no interval expressions, no "name (" before a bracket. */
++#define RW_SH_CTR \
++  "RAMB=" RW_RAMB "; LAST=" RW_LAST "\n" \
++  "# <file>: both filter tables with their counters, each stack behind its marker line\n" \
++  "_rw_snap() { { echo '#FAM 4'; iptables -nvxL 2>/dev/null; echo '#FAM 6'; ip6tables -nvxL 2>/dev/null; } > \"$1\" 2>/dev/null; }\n" \
++  "# <snapshot> -> \"<stack> <key> <n>\" rows; a stack is listed (OK) only when its RW_DROP chain was read\n" \
++  "_rw_cur() { awk '/^#FAM /{f=$2; ch=\"\"; next} /^Chain /{ch=$2; if (ch==\"RW_DROP\") ok[f]=1; next}\n" \
++  "  (ch==\"RW_DROP\"||ch==\"RW_SDROP\"||ch==\"RW_ODROP\") && / DROP /{v[f \" TOTAL\"]+=$1; if (ch==\"RW_ODROP\") { v[f \" OUT\"]+=$1; if (index($0,\"rw_noalert\")) v[f \" OUTX\"]+=$1 } if (ch==\"RW_SDROP\") v[f \" SELF\"]+=$1; next}\n" \
++  "  ch==\"REAPER_WARDEN\"||ch==\"RW_OUT\"||ch==\"RW_SELF\"{th=0; bn=0\n" \
++  "    for(i=1;i<=NF;i++){ if($i==\"rw_threat\"||$i==\"rw_threat6\") th=1; else if($i==\"rw_ban\"||$i==\"rw_ban6\") bn=1\n" \
++  "      else if($i ~ /^rw_g6?_[a-z][a-z]$/){ n=$i; sub(/^rw_g6?_/,\"\",n); v[f \" CC:\" toupper(n)]+=$1 } }\n" \
++  "    if(th) v[f \" THREAT\"]+=$1; if(bn) v[f \" BAN\"]+=$1}\n" \
++  "  END{ for(f in ok){ print f, \"OK\", 1; print f, \"TOTAL\", v[f \" TOTAL\"]+0; print f, \"OUT\", v[f \" OUT\"]+0; print f, \"OUTX\", v[f \" OUTX\"]+0; print f, \"SELF\", v[f \" SELF\"]+0\n" \
++  "      print f, \"THREAT\", v[f \" THREAT\"]+0; print f, \"BAN\", v[f \" BAN\"]+0 }\n" \
++  "    for(k in v){ split(k,a,\" \"); if(substr(a[2],1,3)==\"CC:\" && v[k]>0 && (a[1] in ok)) print k, v[k] } }' \"$1\" 2>/dev/null; }\n" \
++  "# <cur rows> -> \"<key> <n>\": what was counted since the last bank, both stacks added up\n" \
++  "_rw_delta() { _dl=$LAST; [ -f \"$_dl\" ] || _dl=/dev/null\n" \
++  "  awk 'FILENAME==ARGV[1]{ if($1!=\"A\") l[$1 \" \" $2]=$3+0; next } { c[$1 \" \" $2]=$3+0; if($2==\"OK\") ok[$1]=1 }\n" \
++  "  END{ for(k in l){ split(k,a,\" \"); if((a[1] in ok) && a[2]!=\"OK\" && (!(k in c) || c[k]<l[k])) reb[a[1]]=1 }\n" \
++  "    for(k in c){ split(k,a,\" \"); if(a[2]==\"OK\") continue; d=c[k]; if(!(a[1] in reb)) d=c[k]-l[k]; if(d<0) d=0; D[a[2]]+=d }\n" \
++  "    for(k in D) print k, D[k] }' \"$_dl\" \"$1\" 2>/dev/null; }\n" \
++  "# <store or /dev/null> <delta rows> -> the store's records with the delta added, in a fixed order\n" \
++  "_rw_view() { awk 'FILENAME==ARGV[1]{ if($1==\"SINCE\") s=$2+0; else if($1==\"CC\"){ if($2 ~ /^[A-Z][A-Z]$/) b[\"CC:\" $2]+=$3 }\n" \
++  "      else if($1==\"TOTAL\"||$1==\"THREAT\"||$1==\"BAN\"||$1==\"OUT\"||$1==\"SELF\") b[$1]+=$2; next } { b[$1]+=$2 }\n" \
++  "  END{ print \"0 SINCE\", s+0; print \"1 TOTAL\", b[\"TOTAL\"]+0; print \"2 THREAT\", b[\"THREAT\"]+0; print \"3 BAN\", b[\"BAN\"]+0\n" \
++  "    print \"4 OUT\", b[\"OUT\"]+0; print \"5 SELF\", b[\"SELF\"]+0\n" \
++  "    for(k in b) if(substr(k,1,3)==\"CC:\" && b[k]>0) print \"6 CC\", substr(k,4), b[k] }' \"$1\" \"$2\" 2>/dev/null | sort | cut -d' ' -f2-; }\n"
++
+ static void rw_gen_fold(void)
+ {
+ 	FILE *f = fopen(RW_FOLD ".tmp", "w");
+@@ -1984,147 +2134,80 @@ static void rw_gen_fold(void)
+ 	fputs(
+ 	  "#!/bin/sh\n"
+ 	  REAPER_NV_HELPER
+-	  "# generated by start_rwarden - do not edit; idempotent (banks, then zeroes)\n"
++	  "# generated by start_rwarden - do not edit. fold.sh [rebuilt|stop]: banks what Warden's counters gained; writes no rule\n"
+ 	  "CTR=" RW_CTRS "\n"
+ 	  "DIR=" RW_CACHE "\n"
+-	  /* Per-PROCESS scratch. fold.sh runs from apply.sh, from stop_rwarden and
+-	   * from the 15-minute cron checkpoint, so two copies can overlap (a
+-	   * restart_firewall landing on a cron tick); a shared path lets one
+-	   * truncate the other's listing mid-read and bank a zero. */
+-	  "TMPCC=" RW_CCTMP ".$$\n"
+-	  "TMPCH=" RW_CHTMP ".$$\n"
+-	  "# not armed -> nothing to bank or reset. This is the normal case at boot and\n"
+-	  "# right after the C teardown, so it must be a silent no-op.\n"
+-	  /* 2026-10-20 Dreadwatch: the domain hits are banked first and independently -
+-	   * every early exit below is about the IP counters, not about them */
+-	  "[ -f " RW_DNSSH " ] && sh " RW_DNSSH " fold\n"
+-	  "iptables -nL RW_DROP >/dev/null 2>&1 || exit 0\n"
+-	  /* Serialize the read -> bank -> zero critical section against stats.sh's
+-	   * banked+live read: without it a 30 s poll landing mid-checkpoint can read
+-	   * the banked $CTR before the mv and the live counters after the -Z, showing
+-	   * the total dip backward for one tick. Same lock file as stats.sh (which
+-	   * takes it shared); best-effort 5 s wait, proceed either way. */
+-	  /* 2026-10-26 (metal): this busybox's flock has no wait option (only -s -x -u -n) - the 5 s wait asked of it
+-	   * failed at once and no lock was ever held. Poll -n in 0.2 s steps for the same 5 s, then proceed either
+-	   * way, as before. */
++	  RW_SH_CTR
++	  /* Per-PROCESS scratch: apply.sh, stop_rwarden and the cron checkpoint can overlap */
++	  "T=" RW_DIR "/fold.$$\n"
++	  "MODE=$1\n"
++	  /* 2026-10-20 Dreadwatch: the domain hits are banked first and independently */
++	  "[ \"$MODE\" = rebuilt ] || { [ -f " RW_DNSSH " ] && sh " RW_DNSSH " fold; }\n"
++	  /* One lock for this script (exclusive) and its readers (shared). 2026-10-26 (metal): this busybox's flock has
++	   * no wait option - poll -n in 0.2 s steps for 5 s, then go on either way, as before. */
+ 	  "exec 9>/tmp/rwarden/ctr.lock; _w=25; while ! flock -n 9 2>/dev/null && [ $_w -gt 0 ]; do _w=$((_w-1)); usleep 200000; done\n"
+-	  /* REAPER-ALERT-BLOCKS (2026-12-16): the alerts need a count that never goes back. What the listing in $TMPCH holds
+-	   * for the two drop targets is added to the carry file right before the -Z that takes it away - in both places,
+-	   * and inside the lock, so blocks.sh never sees a packet twice. */
+-	  "_carry() {\n"
+-	  "  _cn=$(awk '/^Chain /{ch=$2; next} / DROP /{ if (ch==\"RW_SDROP\") s+=$1; else if (ch==\"RW_ODROP\") o+=$1 } END{print s+0, o+0}' \"$TMPCH\" 2>/dev/null)\n"
+-	  "  { cat " RW_CARRY " 2>/dev/null; echo \"$_cn\"; } | awk '{s+=$1; o+=$2} END{print s+0, o+0}' > " RW_CARRY ".tmp && mv -f " RW_CARRY ".tmp " RW_CARRY "\n"
+-	  "}\n"
++	  /* the new last read: this run's rows, the rows of a stack that was not read kept, the alert sums grown by $1 $2 */
++	  "_rw_last() { _l=$LAST; [ -f \"$_l\" ] || _l=/dev/null\n"
++	  "  awk -v s=\"${1:-0}\" -v o=\"${2:-0}\" 'FILENAME==ARGV[1]{ if($1==\"A\") acc[$2]=$3+0; else old[++n]=$0; next } { if($2==\"OK\") ok[$1]=1; cur[++m]=$0 }\n"
++	  "    END{ for(i=1;i<=m;i++) print cur[i]; for(i=1;i<=n;i++){ split(old[i],a,\" \"); if(!(a[1] in ok)) print old[i] }\n"
++	  "      print \"A SELF\", acc[\"SELF\"]+s; print \"A OUT\", acc[\"OUT\"]+o }' \"$_l\" \"$T.cur\" > \"$LAST.tmp\" 2>/dev/null && mv -f \"$LAST.tmp\" \"$LAST\"; }\n"
++	  "# rebuilt (apply.sh, right after its commit): the counters as they stand now are the new last read - nothing is\n"
++	  "# banked. Whatever the commit did to a stack, what it counts from here on is counted once.\n"
++	  "if [ \"$MODE\" = rebuilt ]; then _rw_snap \"$T.ch\"; _rw_cur \"$T.ch\" > \"$T.cur\"; _rw_last 0 0; rm -f \"$T\".* \"$LAST.tmp\"; exit 0; fi\n"
+ 	  "NOW=$(date +%s)\n"
+-	  "mkdir -p \"$DIR\" 2>/dev/null\n"
+-	  "# one-time migration from the v2.2.1 single-value baseline (no per-country\n"
+-	  "# history existed then, and no window start - stamp the window as now)\n"
+-	  "if [ ! -f \"$CTR\" ] && [ -f " RW_BASE " ]; then\n"
+-	  "  _m=$(cat " RW_BASE " 2>/dev/null); case \"$_m\" in ''|*[!0-9]*) _m=0;; esac\n"
+-	  "  { echo \"SINCE $NOW\"; echo \"TOTAL $_m\"; } > \"$CTR\" 2>/dev/null\n"
++	  "SV=1; [ \"$(_nv rwarden_stats_save)\" = 0 ] && SV=0\n"
++	  "# the statistics of this run of the router: from flash at the first run after a start, else begun now\n"
++	  "if [ ! -s \"$RAMB\" ]; then\n"
++	  "  if [ \"$SV\" = 1 ] && [ -s \"$CTR\" ]; then cat \"$CTR\" > \"$RAMB.tmp\" 2>/dev/null\n"
++	  "  elif [ \"$SV\" = 1 ] && [ -f " RW_BASE " ]; then\n"	/* the v2.2.1 single value, once */
++	  "    _m=$(cat " RW_BASE " 2>/dev/null); case \"$_m\" in ''|*[!0-9]*) _m=0;; esac\n"
++	  "    { echo \"SINCE $NOW\"; echo \"TOTAL $_m\"; } > \"$RAMB.tmp\"\n"
++	  "  else { echo \"SINCE $NOW\"; echo \"TOTAL 0\"; } > \"$RAMB.tmp\"; fi\n"
++	  "  mv -f \"$RAMB.tmp\" \"$RAMB\" 2>/dev/null\n"
++	  "fi\n"
++	  "SINCE=$(awk '$1==\"SINCE\"{print $2+0; exit}' \"$RAMB\" 2>/dev/null)\n"
++	  "case \"$SINCE\" in ''|0|*[!0-9]*) SINCE=$NOW; { echo \"SINCE $NOW\"; grep -v '^SINCE ' \"$RAMB\" 2>/dev/null; } > \"$RAMB.tmp\" && mv -f \"$RAMB.tmp\" \"$RAMB\";; esac\n"
++	  "# what was counted since the last run (nothing while Warden's chains are not there: boot, or after the teardown)\n"
++	  "HAVE=0\n"
++	  "if iptables -nL RW_DROP >/dev/null 2>&1; then\n"
++	  "  _rw_snap \"$T.ch\"; _rw_cur \"$T.ch\" > \"$T.cur\"\n"
++	  "  if grep -q ' OK 1$' \"$T.cur\" 2>/dev/null; then\n"
++	  "    _rw_delta \"$T.cur\" > \"$T.d\"; HAVE=1\n"
++	  "    set -- $(awk '$1==\"SELF\"{s=$2} $1==\"OUT\"{o+=$2} $1==\"OUTX\"{o-=$2} END{print s+0, (o>0)?o:0}' \"$T.d\" 2>/dev/null)\n"
++	  "    _rw_last \"$1\" \"$2\"\n"
++	  "  fi\n"
+ 	  "fi\n"
+-	  "SINCE=$(awk '$1==\"SINCE\"{print $2+0; exit}' \"$CTR\" 2>/dev/null)\n"
+-	  "case \"$SINCE\" in ''|0|*[!0-9]*) SINCE=$NOW;; esac\n"
+-	  "# RETENTION WINDOW (rwarden_reset): zeroing the LIVE iptables counters on the\n"
+-	  "# interval IS the reset, and is INDEPENDENT of whether stats are persisted -\n"
+-	  "# so it runs BEFORE the rwarden_stats_save opt-out below. The -Z loop is\n"
+-	  "# unconditional; only the window-anchor write to $CTR is best-effort.\n"
++	  "# RETENTION WINDOW (rwarden_reset): a new window begins in the store - with statistics saving off too\n"
+ 	  "case \"$(_nv rwarden_reset)\" in\n"
+ 	  "  24h) IV=86400;; 7d) IV=604800;; 30d) IV=2592000;; 90d) IV=7776000;; *) IV=0;;\n"
+ 	  "esac\n"
++	  "FLUSH=0; [ \"$MODE\" = stop ] && FLUSH=1\n"
+ 	  "if [ \"$IV\" -gt 0 ] && [ $((NOW-SINCE)) -ge \"$IV\" ]; then\n"
+-	  "  { iptables -nvxL 2>/dev/null; ip6tables -nvxL 2>/dev/null; } > \"$TMPCH\" 2>/dev/null; _carry; rm -f \"$TMPCH\"\n"
+-	  "  for C in RW_DROP RW_SDROP RW_ODROP REAPER_WARDEN RW_OUT RW_SELF; do\n"
+-	  "    iptables -Z \"$C\" 2>/dev/null; ip6tables -Z \"$C\" 2>/dev/null\n"
+-	  "  done\n"
+-	  "  { echo \"SINCE $NOW\"; echo \"TOTAL 0\"; echo \"OUT 0\"; } > \"$CTR.tmp\" 2>/dev/null && mv \"$CTR.tmp\" \"$CTR\" 2>/dev/null\n"
++	  "  { echo \"SINCE $NOW\"; echo \"TOTAL 0\"; echo \"OUT 0\"; } > \"$RAMB.tmp\" 2>/dev/null && mv -f \"$RAMB.tmp\" \"$RAMB\"\n"
+ 	  "  logger -p user.info -t rwarden \"block statistics reset - retention interval reached\"\n"
+-	  "  exit 0\n"
++	  "  FLUSH=1\n"
++	  "elif [ \"$HAVE\" = 1 ]; then\n"
++	  "  _rw_view \"$RAMB\" \"$T.d\" > \"$RAMB.tmp\" 2>/dev/null && [ -s \"$RAMB.tmp\" ] && mv -f \"$RAMB.tmp\" \"$RAMB\"\n"
+ 	  "fi\n"
+-	  "# STATISTICS PERSISTENCE (rwarden_stats_save opt-out): everything below banks\n"
+-	  "# the accumulating counters to /jffs. Skipped when save is off; live counting\n"
+-	  "# in iptables and the retention reset above are unaffected.\n"
+-	  "[ \"$(_nv rwarden_stats_save)\" = 0 ] && exit 0\n"
++	  "rm -f \"$T\".* \"$RAMB.tmp\"\n"
++	  "# STATISTICS PERSISTENCE (rwarden_stats_save opt-out): the copy on /jffs. At most once an hour, at a stop, at a\n"
++	  "# reset and the first time - and only when something changed.\n"
++	  "[ \"$SV\" = 1 ] || exit 0\n"
++	  "mkdir -p \"$DIR\" 2>/dev/null\n"
+ 	  "{ [ -d \"$DIR\" ] && [ -w \"$DIR\" ]; } || exit 0\n"
+-	  "# Read the counters, WRITE the store, and only then zero what was banked.\n"
+-	  "# Ordering matters both ways round:\n"
+-	  "#  - zero-before-write would lose the delta if the /jffs write failed, and\n"
+-	  "#    would briefly show a dipped total to the 30 s UI poll;\n"
+-	  "#  - write-before-zero can only double-count if this script dies between\n"
+-	  "#    the rename and the -Z while the box stays up, and a reboot zeroes the\n"
+-	  "#    counters anyway - so that is the strictly safer order.\n"
+-	  "# The read and the -Z are separate calls, so a packet arriving in the gap is\n"
+-	  "# lost. That is deliberate: the atomic form (-L together with -Z) would close\n"
+-	  "# the gap, but if it were ever rejected the counters would never clear and\n"
+-	  "# every checkpoint would re-bank the same packets - a runaway OVER-count.\n"
+-	  "# RW_SDROP is the router's-own-traffic drop target (rwarden_self) and\n"
+-	  "# RW_ODROP the outbound one (direction=out/both); hits in both are real\n"
+-	  "# blocks and belong in the same total. MISSING EITHER HERE SILENTLY LOSES\n"
+-	  "# THOSE BLOCKS FROM THE COUNT - and, because the -Z loop below would then\n"
+-	  "# not zero them either, re-banks the same packets on every checkpoint.\n"
+-	  /* 2026-09-20 field report ("the count does not match what the table shows"):
+-	   * TOTAL used to come from one listing and the buckets from a SECOND one
+-	   * taken a moment later, so packets landing between the two reads were
+-	   * banked in the buckets but not in TOTAL, then zeroed - a permanent,
+-	   * monotonic skew in the durable store (Unclassified clamps at 0 and the
+-	   * three buckets add up to MORE than the total). One whole-table listing
+-	   * per stack is a single kernel copy of the entries WITH their counters,
+-	   * i.e. a consistent snapshot; every number below is parsed from that one
+-	   * file by chain section, so they cannot disagree with each other. */
+-	  "{ iptables -nvxL 2>/dev/null; ip6tables -nvxL 2>/dev/null; } > \"$TMPCH\" 2>/dev/null\n"
+-	  "LIVE=$(awk '/^Chain /{ch=$2; next} (ch==\"RW_DROP\"||ch==\"RW_SDROP\"||ch==\"RW_ODROP\") && / DROP /{s+=$1} END{print s+0}' \"$TMPCH\" 2>/dev/null)\n"
+-	  /* 2026-09-13 (backlog "Warden outbound blocks appear to have stopped", defect (a)):
+-	   * the outbound drops were only ever readable LIVE, and this script zeroes
+-	   * them every 15 minutes - so every reader that quoted RW_ODROP as a total
+-	   * (rwatch 3e, the page's out_n) read 0 most of the time on a healthy box.
+-	   * Bank them under their own key, exactly as TOTAL is banked. Same packets
+-	   * as the RW_ODROP share of LIVE, counted a second time under their own name. */
+-	  "OUTL=$(awk '/^Chain /{ch=$2; next} ch==\"RW_ODROP\" && / DROP /{s+=$1} END{print s+0}' \"$TMPCH\" 2>/dev/null)\n"
+-	  "# RW_OUT and RW_SELF carry the per-country DESTINATION rules (direction\n"
+-	  "# out/both, and router-originated respectively) - read them too or those\n"
+-	  "# country hits are never banked. Same snapshot as TOTAL above.\n"
+-	  "awk '/^Chain /{ch=$2; next} ch==\"REAPER_WARDEN\"||ch==\"RW_OUT\"||ch==\"RW_SELF\" {\n"
+-	  "    for(i=1;i<=NF;i++) if($i ~ /^rw_g6?_[a-z][a-z]$/){ n=$i; sub(/^rw_g6?_/,\"\",n); c[toupper(n)]+=$1 } }\n"
+-	  "  END{ for(k in c) if(c[k]>0) print k, c[k] }' \"$TMPCH\" > \"$TMPCC\" 2>/dev/null\n"
+-	  "CCN=$(awk '{s+=$2} END{print s+0}' \"$TMPCC\" 2>/dev/null)\n"
+-	  "# per-family deltas from the SAME listing, so the three buckets and the\n"
+-	  "# per-country table can never be read a moment apart from each other.\n"
+-	  "# One rule may name two sets (a dst rule in RW_OUT names only one), so\n"
+-	  "# count a line once per family, not once per matching field.\n"
+-	  "THL=$(awk '/^Chain /{ch=$2; next} ch!=\"REAPER_WARDEN\"&&ch!=\"RW_OUT\"&&ch!=\"RW_SELF\"{next}"
+-	  " {f=0; for(i=1;i<=NF;i++) if($i==\"rw_threat\"||$i==\"rw_threat6\") f=1; if(f) s+=$1}"
+-	  " END{print s+0}' \"$TMPCH\" 2>/dev/null)\n"
+-	  "BNL=$(awk '/^Chain /{ch=$2; next} ch!=\"REAPER_WARDEN\"&&ch!=\"RW_OUT\"&&ch!=\"RW_SELF\"{next}"
+-	  " {f=0; for(i=1;i<=NF;i++) if($i==\"rw_ban\"||$i==\"rw_ban6\") f=1; if(f) s+=$1}"
+-	  " END{print s+0}' \"$TMPCH\" 2>/dev/null)\n"
+-	  "# nothing new and the store already exists -> leave /jffs completely alone\n"
+-	  "if [ \"$LIVE\" = 0 ] && [ \"$CCN\" = 0 ] && [ -f \"$CTR\" ]; then rm -f \"$TMPCC\" \"$TMPCH\"; exit 0; fi\n"
+-	  "if {\n"
+-	  "  echo \"SINCE $SINCE\"\n"
+-	  "  echo \"TOTAL $( { awk '$1==\"TOTAL\"{print $2+0; exit}' \"$CTR\" 2>/dev/null; echo \"$LIVE\"; } | awk '{s+=$1} END{print s+0}')\"\n"
+-	  "  echo \"THREAT $( { awk '$1==\"THREAT\"{print $2+0; exit}' \"$CTR\" 2>/dev/null; echo \"$THL\"; } | awk '{s+=$1} END{print s+0}')\"\n"
+-	  "  echo \"BAN $( { awk '$1==\"BAN\"{print $2+0; exit}' \"$CTR\" 2>/dev/null; echo \"$BNL\"; } | awk '{s+=$1} END{print s+0}')\"\n"
+-	  "  echo \"OUT $( { awk '$1==\"OUT\"{print $2+0; exit}' \"$CTR\" 2>/dev/null; echo \"$OUTL\"; } | awk '{s+=$1} END{print s+0}')\"\n"
+-	  "  { awk '$1==\"CC\" && $2 ~ /^[A-Z][A-Z]$/ {print $2, $3+0}' \"$CTR\" 2>/dev/null; cat \"$TMPCC\" 2>/dev/null; } |\n"
+-	  "    awk '{c[$1]+=$2} END{for(k in c) if(c[k]>0) print \"CC\", k, c[k]}' | sort\n"
+-	  "} > \"$CTR.tmp\" 2>/dev/null && mv \"$CTR.tmp\" \"$CTR\" 2>/dev/null; then\n"
+-	  "  _carry\n"
+-	  "  for C in RW_DROP RW_SDROP RW_ODROP REAPER_WARDEN RW_OUT RW_SELF; do\n"
+-	  "    iptables -Z \"$C\" 2>/dev/null; ip6tables -Z \"$C\" 2>/dev/null\n"
+-	  "  done\n"
+-	  "else\n"
++	  "if [ \"$FLUSH\" != 1 ] && [ -f \"$CTR\" ]; then\n"
++	  "  _a=$(date -r \"$CTR\" +%s 2>/dev/null); case \"$_a\" in ''|*[!0-9]*) _a=0;; esac\n"
++	  "  [ \"$NOW\" -lt \"$_a\" ] || [ $((NOW-_a)) -ge 3540 ] || exit 0\n"
++	  "fi\n"
++	  "cmp -s \"$RAMB\" \"$CTR\" 2>/dev/null && exit 0\n"
++	  "if cat \"$RAMB\" > \"$CTR.tmp\" 2>/dev/null && [ -s \"$CTR.tmp\" ] && mv \"$CTR.tmp\" \"$CTR\" 2>/dev/null; then :; else\n"
+ 	  "  rm -f \"$CTR.tmp\"\n"
+ 	  "  logger -p user.warning -t rwarden \"block-statistics checkpoint could not write $CTR - live counters kept, will retry\"\n"
+ 	  "fi\n"
+-	  "rm -f \"$TMPCC\" \"$TMPCH\"\n", f);
++	  "exit 0\n", f);
+ 	fclose(f);
+-	/* Atomic publish, same as rw_gen_apply. These are rewritten on every
+-	 * Save & Apply while cron and httpd may be EXECUTING them: fold.sh runs
+-	 * every 15 min, update.sh nightly, and httpd popen()s stats.sh on every
+-	 * 30 s Warden-page poll. A bare fopen(w) truncates the file under the
+-	 * running shell - stats.sh then emits partial JSON and the page freezes,
+-	 * and a half-read fold.sh can run its `iptables -Z` zero loop without the
+-	 * preceding bank, losing block counters. */
++	/* Atomic publish, same as rw_gen_apply: rewritten on every Save & Apply while cron and httpd may be EXECUTING
++	 * them (a bare fopen(w) truncates the file under the running shell). */
+ 	chmod(RW_FOLD ".tmp", 0700);
+ 	if (rename(RW_FOLD ".tmp", RW_FOLD) != 0)
+ 		unlink(RW_FOLD ".tmp");
+@@ -2140,28 +2223,164 @@ static void rw_gen_fold(void)
+  * 30 s; if it zeroed, it would eat the deltas fold.sh exists to bank. */
+ /* REAPER-ALERT-BLOCKS (2026-12-16): the one reader of the two counts the Alerts events and rwatch 3b follow. Takes
+  * fold.sh's lock shared (polled: this busybox's flock cannot wait) and prints nothing when it cannot have it - the
+- * caller asks again a minute later. The sum only drops when the chains are built anew without a bank (statistics
+- * saving off); the callers then start from the new value. */
++ * caller asks again a minute later. The sums begin again at a restart of the router (RW_LAST is in RAM); the callers
++ * then start from the new value. */
+ static void rw_gen_blocks(void)
+ {
+ 	FILE *f = fopen(RW_BLOCKS ".tmp", "w");
+ 	if (!f)
+ 		return;
++	/* REAPER-WARDEN-NOZERO: the sums fold.sh keeps ("A SELF", "A OUT") plus what the counters gained since its last
++	 * run. With "win" (rwatch 3e): the outbound count of the statistics window and the window's start. Reads only. */
+ 	fputs(
+ 	  "#!/bin/sh\n"
+ 	  "# generated by start_rwarden - do not edit; prints \"<router's own> <outbound>\" packets Warden blocked\n"
++	  "# since the router started (the devices the Alerts tab excludes are left out of the second count); with win: \"<outbound, in the statistics window> <start of the window>\"\n"
++	  RW_SH_CTR
+ 	  "exec 9>/tmp/rwarden/ctr.lock || exit 1\n"
+ 	  "_w=25; until flock -s -n 9 2>/dev/null; do [ $_w -gt 0 ] || exit 1; _w=$((_w-1)); usleep 200000; done\n"
+-	  "{ cat " RW_CARRY " 2>/dev/null\n"
+-	  "  for T in iptables ip6tables; do for C in RW_SDROP RW_ODROP; do $T -nvxL $C 2>/dev/null; done; done\n"
+-	  "} | awk 'NR==1 && NF==2 && /^[0-9]+ [0-9]+$/ {s=$1; o=$2; next} /^Chain /{ch=$2; next}\n"
+-	  "  / DROP /{ if (ch==\"RW_SDROP\") s+=$1; else if (ch==\"RW_ODROP\") o+=$1 } END{print s+0, o+0}'\n", f);
++	  "T=" RW_DIR "/blk.$$\n"
++	  "_rw_snap \"$T.ch\"; _rw_cur \"$T.ch\" > \"$T.cur\"; _rw_delta \"$T.cur\" > \"$T.d\"\n"
++	  "if [ \"$1\" = win ]; then\n"
++	  "  _b=$RAMB; [ -f \"$_b\" ] || _b=/dev/null\n"
++	  "  awk 'FILENAME==ARGV[1]{ if($1==\"SINCE\") s=$2+0; else if($1==\"OUT\") o+=$2; next } $1==\"OUT\"{o+=$2} END{print o+0, s+0}' \"$_b\" \"$T.d\"\n"
++	  "else\n"
++	  "  _l=$LAST; [ -f \"$_l\" ] || _l=/dev/null\n"
++	  "  awk 'FILENAME==ARGV[1]{ if($1==\"A\") a[$2]+=$3; next } $1==\"SELF\"||$1==\"OUT\"{a[$1]+=$2} $1==\"OUTX\"{a[\"OUT\"]-=$2} END{print a[\"SELF\"]+0, a[\"OUT\"]+0}' \"$_l\" \"$T.d\"\n"
++	  "fi\n"
++	  "rm -f \"$T\".*\n", f);
+ 	fclose(f);
+ 	chmod(RW_BLOCKS ".tmp", 0700);
+ 	if (rename(RW_BLOCKS ".tmp", RW_BLOCKS) != 0)
+ 		unlink(RW_BLOCKS ".tmp");
+ }
+ 
++/* REAPER-WARDEN-PREARM (owner 2026-12-22): at a start of the router Warden's rules come with the first firewall build,
++ * and REAPER_WARDEN passes established connections, so a device that was quicker than that could reach a blocked country
++ * and keep the connection - and nothing said so. Once per start, right after the rules are hooked, this reads the
++ * connection table: whatever leads to a blocked address in it was there before the rules (a new one is dropped before it
++ * is entered). Logged first, then they are closed (owner 2026-12-22): a device that wants the address tries again, and
++ * Warden drops and counts that. One line per device: its address, the packets it sent (nf_conntrack_acct, on since init), the countries,
++ * how many connections are still open. Detection only. One pass over the sets, not one `ipset test` per set and
++ * address. Started in the background by apply.sh (direction "both" only); the mark is in RAM, so the next start asks again. */
++static void rw_gen_prearm(void)
++{
++	FILE *f = fopen(RW_PREARM ".tmp", "w");
++
++	if (!f)
++		return;
++	fputs(
++	  "#!/bin/sh\n"
++	  "# generated by start_rwarden - do not edit. Once per router start, right after Warden's rules are first in place:\n"
++	  "# which devices already had connections to addresses Warden blocks. Logs them, then ends them. Changes no rule and no set.\n"
++	  "MARK=${RW_PA_MARK:-/tmp/reaper/.warden_prearm}\n"
++	  "CT=${RW_PA_CT:-/proc/net/nf_conntrack}\n"
++	  "T=${RW_PA_DIR:-/tmp/rwarden}/prearm.$$\n"
++	  "[ -f \"$MARK\" ] && exit 0\n"
++	  "_w=30; until iptables -C REAPER_HOOK_F -j REAPER_WARDEN 2>/dev/null; do [ $_w -gt 0 ] || exit 0; _w=$((_w-1)); sleep 1; done\n"
++	  "mkdir \"$MARK.lock\" 2>/dev/null || exit 0\n"
++	  "trap 'rm -f \"$T\".*; rmdir \"$MARK.lock\" 2>/dev/null' EXIT\n"
++	  "umask 077\n"
++	  "RES=$(iptables -S RW_OUT 2>/dev/null | sed -n 's/^-A RW_OUT -s \\([0-9.]*\\)\\/32 -p udp .*--dport 53 .*/\\1/p' | head -n 1)\n"
++	  "cat \"$CT\" > \"$T.ct\" 2>/dev/null || exit 0\n"
++	  "ip -o addr show 2>/dev/null | awk '{ sub(/\\/.*/, \"\", $4); print $4 }' > \"$T.own\"\n"
++	  "H='function hx(a, n,i,p,q,l,r,m,s,z) {\n"
++	  "  if (index(a, \":\") == 0) { split(a, p, \".\"); return sprintf(\"%02x%02x%02x%02x\", p[1], p[2], p[3], p[4]) }\n"
++	  "  s = \"\"; i = index(a, \"::\")\n"
++	  "  if (i) { l = substr(a, 1, i - 1); r = substr(a, i + 2) } else { l = a; r = \"\" }\n"
++	  "  n = l == \"\" ? 0 : split(l, p, \":\"); m = r == \"\" ? 0 : split(r, q, \":\")\n"
++	  "  for (i = 1; i <= n; i++) s = s substr(\"0000\" p[i], length(p[i]) + 1)\n"
++	  "  for (i = n + m; i < 8; i++) s = s \"0000\"\n"
++	  "  for (i = 1; i <= m; i++) s = s substr(\"0000\" q[i], length(q[i]) + 1)\n"
++	  "  return tolower(s) }'\n"
++	  "# the flows: \"<src> <dst> <dst in hex> <dport> <packets sent> <1 = answered> <protocol>\", the router's own and local ones left out\n"
++	  "awk \"$H\"'\n"
++	  "  FILENAME == ARGV[1] { own[hx($1)] = 1; next }\n"
++	  "  { s = \"\"; d = \"\"; o = \"-\"; n = 0; g = 0; a = 1\n"
++	  "    for (i = 1; i <= NF; i++) {\n"
++	  "      if ($i == \"[UNREPLIED]\" || $i == \"TIME_WAIT\" || $i == \"CLOSE\" || $i == \"LAST_ACK\") a = 0\n"
++	  "      else if (s == \"\" && index($i, \"src=\") == 1) s = substr($i, 5)\n"
++	  "      else if (d == \"\" && index($i, \"dst=\") == 1) d = substr($i, 5)\n"
++	  "      else if (o == \"-\" && index($i, \"dport=\") == 1) o = substr($i, 7)\n"
++	  "      else if (!g && index($i, \"packets=\") == 1) { n = substr($i, 9) + 0; g = 1 }\n"
++	  "    }\n"
++	  "    if (s == \"\" || d == \"\") next\n"
++	  "    h = hx(d)\n"
++	  "    if ((hx(s) in own) || (h in own)) next\n"
++	  "    if (length(h) == 8) { if (h ~ /^(00|0a|7f|a9fe|ac1|c0a8|[ef])/) next }	# 172.16/12 is ac1\n"
++	  "    else if (h ~ /^(f[cdef]|0000)/) next\n"
++	  "    print s, d, h, o, n, a, $3 }' \"$T.own\" \"$T.ct\" > \"$T.fl\"\n"
++	  "if [ -s \"$T.fl\" ]; then\n"
++	  "  # one pass over the live sets; every wanted address is looked up under each prefix length it could match\n"
++	  "  ipset save 2>/dev/null | nice -n 10 awk -v res=\"$RES\" -v cut=\"$T.cut\" \"$H\"'\n"
++	  "  function put(d, h,  L, n, r, c, k) {\n"
++	  "    for (L = 1; L <= length(h) * 4; L++) {\n"
++	  "      n = int(L / 4); r = L % 4; k = substr(h, 1, n)\n"
++	  "      if (r) { c = index(\"0123456789abcdef\", substr(h, n + 1, 1)) - 1; c = c - c % W[r]; k = k substr(\"0123456789abcdef\", c + 1, 1) }\n"
++	  "      k = length(h) \"/\" L \"/\" k; M[k] = M[k] \" \" d } }\n"
++	  "  BEGIN { W[1] = 8; W[2] = 4; W[3] = 2 }\n"
++	  "  FILENAME == ARGV[1] { f[++nf] = $0; if (!($2 in H4)) { H4[$2] = 1; put($2, $3); if (length($3) == 32) six = 1 } next }\n"
++	  "  $1 != \"add\" || $2 !~ /^rw_/ { next }\n"
++	  "  { e = $2; v6 = index($3, \":\"); if (v6 && !six) next\n"
++	  "    if (e == \"rw_allow\" || e == \"rw_allow6\") t = \"A\"; else if (e == \"rw_ban\" || e == \"rw_ban6\") t = \"B\"\n"
++	  "    else if (e == \"rw_threat\" || e == \"rw_threat6\") t = \"T\"; else if (e ~ /^rw_g6?_[a-z][a-z]$/) t = toupper(substr(e, length(e) - 1))\n"
++	  "    else next\n"
++	  "    i = index($3, \"/\"); if (i) { a = substr($3, 1, i - 1); L = substr($3, i + 1) + 0 } else { a = $3; L = v6 ? 128 : 32 }\n"
++	  "    k = (v6 ? 32 : 8) \"/\" L \"/\" substr(hx(a), 1, int((L + 3) / 4))\n"
++	  "    if (k in M) { n = split(M[k], z, \" \"); for (i = 1; i <= n; i++) { if (t == \"A\" || t == \"B\" || t == \"T\") F[t \" \" z[i]] = 1; else if (!(z[i] in C)) C[z[i]] = t } } }\n"
++	  "  END { for (j = 1; j <= nf; j++) { split(f[j], q, \" \"); d = q[2]\n"
++	  "      if ((\"A \" d) in F) continue\n"
++	  "      if ((\"B \" d) in F) w = \"ban-list\"\n"
++	  "      else if ((d in C) && !(q[1] == res && q[4] == \"53\" && !((\"T \" d) in F))) w = C[d]\n"
++	  "      else if ((\"T \" d) in F) w = \"threat-list\"\n"
++	  "      else continue\n"
++	  "      u = q[7] \" \" q[1] \" \" d \" \" q[4]; if (!(u in K)) { K[u] = 1; print u > cut }\n"
++	  "      s = q[1]; P[s] += q[5]; N[s]++; if (q[6]) O[s]++\n"
++	  "      if (!((s \" \" w) in R)) { Z[s] = Z[s] \" \" w } R[s \" \" w] += q[5]\n"
++	  "      if (!(s in B) || q[5] > B[s]) { B[s] = q[5]; X[s] = d \" port \" q[4] } }\n"
++	  "    for (s in N) { y = \"\"; n = split(Z[s], z, \" \"); for (i = 1; i <= n; i++) { if (i > 1) y = y \", \"; y = y z[i] \" \" R[s \" \" z[i]] }\n"
++	  "      printf \"%d\\t%s\\t%d\\t%d\\t%s\\t%s\\n\", P[s], s, N[s], O[s], y, X[s] } }' \"$T.fl\" - | sort -rn > \"$T.out\"\n"
++	  "fi\n"
++	  "UPT=$(cut -d. -f1 /proc/uptime)\n"
++	  "if [ -s \"$T.out\" ]; then\n"
++	  "  _tab=$(printf '\\t'); _n=0; _all=$(wc -l < \"$T.out\")\n"
++	  "  while IFS=\"$_tab\" read -r p s n o y x; do\n"
++	  "    _n=$((_n+1)); [ $_n -le 20 ] || { logger -p user.warning -t rwarden \"before Warden was in place: $((_all-20)) more device(s) had connections to blocked addresses\"; break; }\n"
++	  "    logger -p user.warning -t rwarden \"before Warden was in place: $s sent $p packet(s) to blocked addresses ($y) on $n connection(s), $o of them answered and still open; most to $x (router up ${UPT} s)\"\n"
++	  "  done < \"$T.out\"\n"
++	  "  # the evidence is in the log: now end exactly those connections (protocol, both addresses, port), and look again\n"
++	  "  while read -r pr s d o; do\n"
++	  "    case \"$s\" in *:*) set -- -f ipv6 -s \"$s\" -d \"$d\";; *) set -- -f ipv4 -s \"$s\" -d \"$d\";; esac\n"
++	  "    case \"$pr\" in tcp|udp) set -- \"$@\" -p \"$pr\" --dport \"$o\";; esac\n"
++	  "    conntrack -D \"$@\" >/dev/null 2>&1\n"
++	  "  done < \"$T.cut\"\n"
++	  "  fc flush >/dev/null 2>&1\n"
++	  "  _m=$(awk '{ n += $3 } END { print n + 0 }' \"$T.out\")\n"
++	  "  _l=; cat \"$CT\" > \"$T.ct2\" 2>/dev/null && _l=$(awk '\n"
++	  "    FILENAME == ARGV[1] { K[$0] = 1; next }\n"
++	  "    { s = \"\"; d = \"\"; o = \"-\"\n"
++	  "      for (i = 1; i <= NF; i++) {\n"
++	  "        if (s == \"\" && index($i, \"src=\") == 1) s = substr($i, 5)\n"
++	  "        else if (d == \"\" && index($i, \"dst=\") == 1) d = substr($i, 5)\n"
++	  "        else if (o == \"-\" && index($i, \"dport=\") == 1) o = substr($i, 7) }\n"
++	  "      if (($3 \" \" s \" \" d \" \" o) in K) n++ }\n"
++	  "    END { print n + 0 }' \"$T.cut\" \"$T.ct2\")\n"
++	  "  if [ \"$_l\" = 0 ]; then\n"
++	  "    logger -p user.warning -t rwarden \"before Warden was in place: those $_m connection(s) are closed - Warden blocks them if they are opened again\"\n"
++	  "  else\n"
++	  "    logger -p user.err -t rwarden \"before Warden was in place: ${_l:-an unknown number} of those $_m connection(s) could not be closed\"\n"
++	  "  fi\n"
++	  "else\n"
++	  "  logger -p user.info -t rwarden \"before Warden was in place: no device had a connection to a blocked address (router up ${UPT} s)\"\n"
++	  "fi\n"
++	  ": > \"$MARK\"\n"
++	  "exit 0\n", f);
++	fclose(f);
++	chmod(RW_PREARM ".tmp", 0700);
++	if (rename(RW_PREARM ".tmp", RW_PREARM) != 0)
++		unlink(RW_PREARM ".tmp");
++}
++
+ static void rw_gen_stats(void)
+ {
+ 	FILE *f = fopen(RW_STATS ".tmp", "w");
+@@ -2170,7 +2389,7 @@ static void rw_gen_stats(void)
+ 	  "#!/bin/sh\n"
+ 	  REAPER_NV_HELPER
+ 	  "# generated by start_rwarden - emit warden block stats as JSON (read-only)\n"
+-	  "CTR=" RW_CTRS "\n"
++	  RW_SH_CTR
+ 	  "EN=$(_nv rwarden_enable); [ \"$EN\" = 1 ] || EN=0\n"
+ 	  "LU=$(_nv rwarden_lastupd); [ -n \"$LU\" ] || LU=0\n"
+ 	  "ARMED=0; iptables -nL REAPER_WARDEN >/dev/null 2>&1 && ARMED=1\n"
+@@ -2209,70 +2428,27 @@ static void rw_gen_stats(void)
+ 	   * that long is the rare case, and a one-tick dip beats a dead page. */
+ 	  /* 2026-10-26: shared, at most 2 s, polled (busybox flock has no -w) */
+ 	  "exec 9>/tmp/rwarden/ctr.lock; _w=10; while ! flock -s -n 9 2>/dev/null && [ $_w -gt 0 ]; do _w=$((_w-1)); usleep 200000; done\n"
+-	  "BASE=0; SINCE=0\n"
+-	  "if [ \"$SV\" = 1 ] && [ -f \"$CTR\" ]; then\n"
+-	  "  BASE=$(awk '$1==\"TOTAL\"{print $2+0; exit}' \"$CTR\" 2>/dev/null); [ -n \"$BASE\" ] || BASE=0\n"
+-	  "  SINCE=$(awk '$1==\"SINCE\"{print $2+0; exit}' \"$CTR\" 2>/dev/null); [ -n \"$SINCE\" ] || SINCE=0\n"
+-	  "fi\n"
+-	  /* 2026-09-20: ONE whole-table snapshot per stack (see rw_gen_fold): total,
+-	   * self, out and every bucket below are parsed from this one file, taken
+-	   * under the shared lock, so a poll can never show buckets that disagree
+-	   * with the total they are meant to explain. Per-PROCESS path: httpd
+-	   * popen()s stats.sh on every 30 s poll with no lock between two tabs. */
++	  /* REAPER-WARDEN-NOZERO (review 2026-12-20): shown = the store (RW_RAMB) + what the counters gained since
++	   * fold.sh last read them - the same snapshot and the same reader as fold.sh (RW_SH_CTR), taken under the
++	   * shared lock, so the total and its buckets cannot disagree (2026-09-20) and a checkpoint cannot land in
++	   * between. Per-PROCESS scratch: httpd popen()s stats.sh on every 30 s poll with no lock between two tabs.
++	   * self_n and out_n are window totals now, like the total (they were the last quarter hour's live counts). */
+ 	  "CH=/tmp/rwarden/ch.stats.$$\n"
+-	  "{ iptables -nvxL 2>/dev/null; ip6tables -nvxL 2>/dev/null; } > \"$CH\" 2>/dev/null\n"
+-	  "LIVE=$(awk '/^Chain /{ch=$2; next} (ch==\"RW_DROP\"||ch==\"RW_SDROP\"||ch==\"RW_ODROP\") && / DROP /{s+=$1} END{print s+0}' \"$CH\" 2>/dev/null)\n"
+-	  "TOTAL=$((BASE+LIVE))\n"
+-	  "# router's-own-traffic filter: armed, and how many of its drops are live\n"
++	  "_rw_snap \"$CH\"; _rw_cur \"$CH\" > \"$CH.c\"; _rw_delta \"$CH.c\" > \"$CH.d\"\n"
++	  "_b=$RAMB; [ -f \"$_b\" ] || _b=/dev/null\n"
++	  "_rw_view \"$_b\" \"$CH.d\" > \"$CH.v\"\n"
++	  "set -- $(awk '$1==\"SINCE\"{s=$2} $1==\"TOTAL\"{t=$2} $1==\"THREAT\"{th=$2} $1==\"BAN\"{b=$2} $1==\"OUT\"{o=$2} $1==\"SELF\"{sf=$2} $1==\"CC\"{g+=$3}"
++	  " END{print s+0, t+0, th+0, b+0, o+0, sf+0, g+0}' \"$CH.v\" 2>/dev/null)\n"
++	  "SINCE=${1:-0}; TOTAL=${2:-0}; THREAT=${3:-0}; BAN=${4:-0}; OUTN=${5:-0}; SELFN=${6:-0}; GEO=${7:-0}\n"
++	  "# the router's-own-traffic filter and the outbound one: armed?\n"
+ 	  "SELF=0; grep -q '^Chain RW_SELF ' \"$CH\" 2>/dev/null && SELF=1\n"
+-	  "SELFN=$(awk '/^Chain /{ch=$2; next} ch==\"RW_SDROP\" && / DROP /{s+=$1} END{print s+0}' \"$CH\" 2>/dev/null)\n"
+-	  /* Outbound drops, reported separately for the same reason SELFN is: the
+-	   * field question "is direction=out actually doing anything?" cannot be
+-	   * answered from a single blended total. */
+ 	  "OUTA=0; grep -q '^Chain RW_OUT ' \"$CH\" 2>/dev/null && OUTA=1\n"
+-	  /* 2026-09-13: banked OUT + live, the way total is TOTAL + live; a bare
+-	   * live count read 0 for most of every 15-minute fold window (defect (a)). */
+-	  "OUTB=0; [ \"$SV\" = 1 ] && [ -f \"$CTR\" ] && OUTB=$(awk '$1==\"OUT\"{print $2+0; exit}' \"$CTR\" 2>/dev/null); [ -n \"$OUTB\" ] || OUTB=0\n"
+-	  "OUTN=$(awk '/^Chain /{ch=$2; next} ch==\"RW_ODROP\" && / DROP /{s+=$1} END{print s+0}' \"$CH\" 2>/dev/null); OUTN=$((OUTB+OUTN))\n"
+-	  /* One listing, read by every bucket below - a second `iptables -nvxL` a
+-	   * moment later would let the buckets disagree with each other and with
+-	   * TOTAL, which is precisely the confusion being fixed here. */
+-	  /* Per-PROCESS: httpd popen()s stats.sh on every 30 s Warden poll with no
+-	   * lock, so two open tabs (or two admin sessions) ran concurrently and
+-	   * truncated each other's chain listing - which read back as zero geo /
+-	   * threat / ban. That is precisely the reconciliation confusion the
+-	   * breakdown was added to fix, so a shared path here defeats the feature. */
+-	  /* (the snapshot in $CH was taken above, before TOTAL) */
+-	  /* Where the total actually came from. GEO/THREAT/BAN are banked + live,
+-	   * mirroring TOTAL, so the four reconcile across a reboot too. */
+-	  "BTH=0; BBN=0\n"
+-	  "if [ \"$SV\" = 1 ] && [ -f \"$CTR\" ]; then\n"
+-	  "  BTH=$(awk '$1==\"THREAT\"{print $2+0; exit}' \"$CTR\" 2>/dev/null); [ -n \"$BTH\" ] || BTH=0\n"
+-	  "  BBN=$(awk '$1==\"BAN\"{print $2+0; exit}' \"$CTR\" 2>/dev/null); [ -n \"$BBN\" ] || BBN=0\n"
+-	  "fi\n"
+-	  "THREAT=$((BTH+$(awk '/^Chain /{ch=$2; next} ch!=\"REAPER_WARDEN\"&&ch!=\"RW_OUT\"&&ch!=\"RW_SELF\"{next}"
+-	  " {f=0; for(i=1;i<=NF;i++) if($i==\"rw_threat\"||$i==\"rw_threat6\") f=1;"
+-	  " if(f) s+=$1} END{print s+0}' \"$CH\" 2>/dev/null)))\n"
+-	  "BAN=$((BBN+$(awk '/^Chain /{ch=$2; next} ch!=\"REAPER_WARDEN\"&&ch!=\"RW_OUT\"&&ch!=\"RW_SELF\"{next}"
+-	  " {f=0; for(i=1;i<=NF;i++) if($i==\"rw_ban\"||$i==\"rw_ban6\") f=1;"
+-	  " if(f) s+=$1} END{print s+0}' \"$CH\" 2>/dev/null)))\n"
+-	  "TOP=$( {\n"
+-	  "  [ \"$SV\" = 1 ] && awk '$1==\"CC\" && $2 ~ /^[A-Z][A-Z]$/ {print $2, $3+0}' \"$CTR\" 2>/dev/null\n"
+-	  "  awk '/^Chain /{ch=$2; next} ch==\"REAPER_WARDEN\"||ch==\"RW_OUT\"||ch==\"RW_SELF\" {\n"
+-	  "    for(i=1;i<=NF;i++) if($i ~ /^rw_g6?_[a-z][a-z]$/){ n=$i; sub(/^rw_g6?_/,\"\",n); c[toupper(n)]+=$1 } }\n"
+-	  "    END{ for(k in c) print k, c[k] }' \"$CH\"\n"
+-	  "  } | awk '{c[$1]+=$2} END{for(k in c) if(c[k]>0) print c[k], k}' | sort -rn | head -5 | awk '\n"
++	  "TOP=$(awk '$1==\"CC\"{print $3, $2}' \"$CH.v\" 2>/dev/null | sort -rn | head -5 | awk '\n"
+ 	  "  { if(NR>1) printf \",\"; printf \"{\\\"cc\\\":\\\"%s\\\",\\\"n\\\":%d}\", $2, $1 }')\n"
+-	  /* GEO is the sum of every country counter, banked + live - the same
+-	   * numbers the top-5 table is drawn from, before truncation. UNCL is
+-	   * whatever TOTAL cannot be accounted for: normally 0, but non-zero on a
+-	   * store written before THREAT/BAN existed. Showing it beats folding an
+-	   * unexplained remainder into one of the named buckets. */
+-	  "GEO=$( { [ \"$SV\" = 1 ] && awk '$1==\"CC\" && $2 ~ /^[A-Z][A-Z]$/ {print $3+0}' \"$CTR\" 2>/dev/null\n"
+-	  "  awk '/^Chain /{ch=$2; next} ch!=\"REAPER_WARDEN\"&&ch!=\"RW_OUT\"&&ch!=\"RW_SELF\"{next} { for(i=1;i<=NF;i++) if($i ~ /^rw_g6?_[a-z][a-z]$/){ s+=$1; break } } END{print s+0}' \"$CH\"\n"
+-	  "  } | awk '{s+=$1} END{print s+0}')\n"
++	  /* UNCL is whatever TOTAL cannot be accounted for: normally 0, non-zero on a store written before THREAT / BAN
++	   * existed. Showing it beats folding an unexplained remainder into one of the named buckets. */
+ 	  "UNCL=$((TOTAL-GEO-THREAT-BAN)); [ \"$UNCL\" -lt 0 ] && UNCL=0\n"
+-	  "rm -f \"$CH\"\n"
++	  "rm -f \"$CH\" \"$CH\".*\n"
+ 	  "JP=0; [ -w /jffs ] && JP=1\n"
+ 	  "printf '{\"enable\":%d,\"armed\":%d,\"v6\":%d,\"lastupd\":%d,\"threat_n\":%d,\"threat_max\":" RW_THREAT_MAXELEM_S ",\"geo_n\":%d,\"geo_e\":%d,\"geo_empty\":%d,"
+ 	  "\"blocked\":{\"total\":%d,\"since\":%d,\"top\":[%s],"
+@@ -2296,8 +2472,7 @@ static void rw_gen_stats(void)
+ 	 * every 15 min, update.sh nightly, and httpd popen()s stats.sh on every
+ 	 * 30 s Warden-page poll. A bare fopen(w) truncates the file under the
+ 	 * running shell - stats.sh then emits partial JSON and the page freezes,
+-	 * and a half-read fold.sh can run its `iptables -Z` zero loop without the
+-	 * preceding bank, losing block counters. */
++	 * and a half-read fold.sh banks from a part of itself. */
+ 	chmod(RW_STATS ".tmp", 0700);
+ 	if (rename(RW_STATS ".tmp", RW_STATS) != 0)
+ 		unlink(RW_STATS ".tmp");
+@@ -2503,7 +2678,7 @@ static void rw_stop(int teardown)
+ 		struct stat fst;
+ 		if (sh && lstat(sh, &fst) == 0 && S_ISREG(fst.st_mode) &&
+ 		    fst.st_uid == 0 && (fst.st_mode & 077) == 0)
+-			system(warden ? "sh " RW_FOLD " 2>/dev/null" : "sh " RW_DNSSH " fold 2>/dev/null");
++			system(warden ? "sh " RW_FOLD " stop 2>/dev/null" : "sh " RW_DNSSH " fold 2>/dev/null");	/* stop: also the copy on /jffs (REAPER-WARDEN-NOZERO) */
+ 		else if (sh && lstat(sh, &fst) == 0)
+ 			reaper_log(LOG_ERR, "rwarden", "refusing to run %s: not a root-owned 0700 file", sh);
+ 	}
+@@ -2528,6 +2703,8 @@ static void rw_stop(int teardown)
+ 	if (!nvram_match("rwarden_enable", "1")) {
+ 		unlink(RW_BASE);
+ 		unlink(RW_CTRS);
++		unlink(RW_RAMB);	/* REAPER-WARDEN-NOZERO: and the copies in RAM */
++		unlink(RW_LAST);
+ 	}
+ 	/* 2026-10-20 Dreadwatch: its counters follow its own switch the same way
+ 	 * (2026-10-26: its switch alone - turning Warden off no longer resets them) */
+@@ -2766,7 +2943,7 @@ static void rw_hits_dir(void)
+ static const char rw_nx_rebuild_sh[] =
+ 	"D=" RW_NX_DIR "; K=" RW_DNS_KGZ "; O=" RW_DNS_CACHE_GZ "; T=/tmp/rwarden/nx.rebuild.$$\n"
+ 	"mkdir -p $D; chmod 755 $D; rm -f $T.*\n"
+-	"if [ -s $K ]; then gzip -dc $K > $T.k 2>/dev/null\n"
++	"if [ -s $K ]; then gzip -dc $K > $T.k 2>/dev/null; rm -f $O\n"	/* E-P5: the v3.x copy is not needed beside it */
+ 	"elif [ -s $O ] || [ -s " RW_DNS_CACHE " ] || [ -s " RW_DNS_LEGACY " ]; then\n"
+ 	"  { [ -s $O ] && gzip -dc $O 2>/dev/null; cat " RW_DNS_CACHE " " RW_DNS_LEGACY " 2>/dev/null; } | sed -n -e 's|^reaper-nx=/\\(.*\\)/$|legacy \\1|p' -e 's|^address=/\\(.*\\)/$|legacy \\1|p' > $T.k\n"
+ 	"else exit 2; fi\n"
+@@ -2939,12 +3116,29 @@ void start_rwarden(void)
+ 	if (!warden && !nvram_match("rwarden_dns", "1"))
+ 		return;
+ 	reaper_secure_dir(RW_DIR, 0700);
++	/* H-P15 (2026-12-20): the time of the last update is kept in a file (update.sh no longer commits the settings
++	 * store for it); the setting its readers use is put back from it here. A value an older firmware committed
++	 * stays until the first update writes the file. */
++	{
++		char lu[16] = "";
++		FILE *lf = fopen(RW_LASTUPD, "r");
++
++		if (lf) {
++			if (fgets(lu, sizeof(lu), lf)) {
++				lu[strspn(lu, "0123456789")] = '\0';
++				if (lu[0] && strlen(lu) <= 12 && !nvram_match("rwarden_lastupd", lu))
++					nvram_set("rwarden_lastupd", lu);
++			}
++			fclose(lf);
++		}
++	}
+ 	if (warden) {
+ 		reaper_hook_gen();	/* v2.6.2 front chains */
+ 		rw_gen_apply();
+ 		rw_gen_stats();
+ 		rw_gen_fold();
+ 		rw_gen_blocks();
++		rw_gen_prearm();	/* REAPER-WARDEN-PREARM */
+ 		chmod(RW_APPLY, 0700);
+ 		chmod(RW_STATS, 0700);
+ 		chmod(RW_FOLD, 0700);
+@@ -3008,5 +3202,7 @@ void start_rwarden(void)
+ 	 * and fold.sh writes nothing to /jffs when nothing new was dropped, so an
+ 	 * idle router costs no NAND wear. Also the carrier for the retention-window
+ 	 * (rwarden_reset) check. Dreadwatch alone: the same checkpoint for its hits. */
+-	eval("cru", "a", "rwarden_ck", warden ? "*/15 * * * * sh " RW_FOLD : "*/15 * * * * sh " RW_DNSSH " fold");
++	/* review 2026-12-20 (P-25): minutes 2, 17, 32, 47 - it fired on the watcher's minute (0, 15, ...) and both
++	 * listed the same tables at the same moment. The copy to /jffs is hourly (fold.sh). */
++	eval("cru", "a", "rwarden_ck", warden ? "2-59/15 * * * * sh " RW_FOLD : "2-59/15 * * * * sh " RW_DNSSH " fold");
+ }
+diff --git a/release/src/router/www/Reaper_Warden.asp b/release/src/router/www/Reaper_Warden.asp
+index 96c907c8ef6..f178b65c85b 100644
+--- a/release/src/router/www/Reaper_Warden.asp
++++ b/release/src/router/www/Reaper_Warden.asp
+@@ -213,6 +213,9 @@ input.cc{width:100%;font-family:ui-monospace,Consolas,monospace}
+     </select></div>
+   <div class="setrow"><span class="sl"><#RWDN_69#><span class="sd"><#RWDN_70#></span></span>
+     <span class="tg" id="tgself" onclick="rwTg(this);rwSelfWarn()"></span></div>
++  <!-- review 2026-12-20 (field report R2): a LAN resolver (Unbound) past the outbound COUNTRY rules for DNS only -->
++  <div class="setrow"><span class="sl"><#RWDN_125#><span class="sd"><#RWDN_126#></span></span>
++    <input type="text" class="setsel" id="dnsres" maxlength="15" spellcheck="false" autocomplete="off" placeholder="192.168.50.53"></div>
+   <div class="warnbanner" id="selfwarn" style="display:none">
+     <svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+     <span><b><#RWDN_71#></b> &mdash; <#RWDN_72#></span>
+@@ -295,6 +298,7 @@ input.cc{width:100%;font-family:ui-monospace,Consolas,monospace}
+   <input type="hidden" name="rwarden_log" value="">
+   <input type="hidden" name="rwarden_stats_save" value="">
+   <input type="hidden" name="rwarden_reset" value="">
++  <input type="hidden" name="rwarden_dns_resolver" value="">
+ </form>
+ 
+ <script src="/reaper_util.js"></script>
+@@ -321,7 +325,8 @@ var NV = {
+   log:    <% nvram_get_js("rwarden_log"); %>,
+   lastupd:<% nvram_get_js("rwarden_lastupd"); %>,
+   save:   <% nvram_get_js("rwarden_stats_save"); %>,
+-  reset:  <% nvram_get_js("rwarden_reset"); %>
++  reset:  <% nvram_get_js("rwarden_reset"); %>,
++  dnsres: <% nvram_get_js("rwarden_dns_resolver"); %>
+   /* 2026-10-20: the threat-domain settings left this page (Reaper_Dreadwatch.asp);
+      this form no longer posts rwarden_dns / rwarden_dns_feeds and save_lists no
+      longer sends dnsallow (an omitted list is left alone), so a Warden save can
+@@ -471,6 +476,7 @@ function rwPaint(){
+      the same ruleset as 'both'. The option is gone; a value stored by an
+      older build shows as 'both', which is what it has always done. */
+   document.getElementById('dir').value = (NV.dir === 'out' || NV.dir === 'both') ? 'both' : 'in';
++  document.getElementById('dnsres').value = NV.dnsres || '';   /* R2 */
+   /* router's-own-traffic filter defaults OFF (nvram default "0"): only an
+      explicit "1" arms it, so an unset value must not read as on */
+   document.getElementById('tgself').className = 'tg' + (NV.self === '1' ? ' on' : '');
+@@ -603,6 +609,13 @@ function rwSave(updateNow){
+     return;
+   }
+ 
++  /* review 2026-12-20 (R2): one IPv4 address or empty; the router checks it is a device on the main network */
++  var dnsres = document.getElementById('dnsres').value.trim();
++  if(dnsres && !/^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(dnsres)){
++    alert(`<#RWDN_127#>`);
++    return;
++  }
++
+   var cfeeds = rwCfeedCollect();
+   if(cfeeds.bad.length){
+     alert(`<#RWDN_85#>` + '\n\n' + cfeeds.bad.join('\n'));
+@@ -614,6 +627,7 @@ function rwSave(updateNow){
+ 
+   f.rwarden_geo.value    = rwCleanCC(geo);
+   f.rwarden_dir.value    = document.getElementById('dir').value;
++  f.rwarden_dns_resolver.value = dnsres;
+   f.rwarden_self.value   = (document.getElementById('tgself').className.indexOf('on') >= 0) ? '1' : '0';
+   f.rwarden_log.value    = (document.getElementById('tglog').className.indexOf('on') >= 0) ? '1' : '0';
+   f.rwarden_stats_save.value = (document.getElementById('tgsave').className.indexOf('on') >= 0) ? '1' : '0';
+@@ -761,9 +775,11 @@ function rwStats(){
+             Number(j.threat_n).toLocaleString() + ' / ' + Number(j.threat_max).toLocaleString(),
+             0]);
+       }
+-      if(j.save === 0) pairs.push([`<#RWDN_68#>`, '', 1]);
+-      else if(b.since > 0) pairs.push([`<#RWDN_67#>`,
++      /* 2026-12-20 (REAPER-WARDEN-NOZERO): the counts are kept in RAM through firewall rebuilds also with saving off,
++         so the start of the window is known then too; the old words only when the router gave no start */
++      if(b.since > 0) pairs.push([`<#RWDN_67#>`,
+         new Date(b.since*1000).toLocaleDateString(), 1]);
++      else if(j.save === 0) pairs.push([`<#RWDN_68#>`, '', 1]);
+       while(bd.firstChild) bd.removeChild(bd.firstChild);
+       for(var q = 0; q < pairs.length; q++)
+         bd.appendChild(rwBdItem(pairs[q][0], pairs[q][1], pairs[q][2]));
+-- 
+2.25.1
+

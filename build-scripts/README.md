@@ -1,11 +1,10 @@
 # Reaper firmware build scripts
 
-> **Doc status:** current as of **v3.6.5** · 2026-11-02 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
 
 The reusable toolkit that builds the Reaper images correctly across all eight
 models (all BCM4916). Canonical build clone lives at `/home/reaper/asuswrt-be96u`
-(WSL Ubuntu-20.04, user `reaper`; branch `be96u-only`, the 3006.102.10 line); the 3006.102.8
-line's canon is the worktree `/home/reaper/wt-102.8` (branch `be96u-102.8`). These scripts live at
+(WSL Ubuntu-20.04, user `reaper`; branch `be96u-only`). These scripts live at
 `/home/reaper/reaper_build/` on the build box — this folder is the tracked copy.
 
 ## Models / branches
@@ -21,13 +20,12 @@ line's canon is the worktree `/home/reaper/wt-102.8` (branch `be96u-102.8`). The
 | ZenWiFi BQ16  | `bq16`         | `bq16`       | BQ16         | quad (2.4/5/5/6) |
 | ZenWiFi BQ16 Pro | `bq16-pro`  | `bq16_pro`   | BQ16_PRO     | quad (2.4/5/6/6) |   <!--@models-->
 
-RT-BE86U, RT-BE88U and GT-BE98 Pro are on the 3006.102.10 line with the RT-BE96U; GT-BE98,
-GT-BE19000, BQ16 and BQ16 Pro are on the 3006.102.8 line. BE96U is canonical on each line.
-Siblings = their line's BE96U shared tree (full diff, **not** a
+All eight models are on the one 3006.102.10 tree (from v4.0.0); BE96U is canonical.
+Siblings = the BE96U shared tree (full diff, **not** a
 whitelist) + a small per-model identity overlay (banner, `target.mak` block,
 `version.conf`, model-only www/blobs). All eight models share PROFILE
-`96813GW`. The **GT-BE19000**, the **BQ16** and the **BQ16 Pro** build in git worktrees (`REAPER_TREE`/`REAPER_TDIR`)
-and publish as prereleases. Every image is built in both **MCP** and **noMCP** variants; NAND-only.
+`96813GW`. The **GT-BE19000**, the **BQ16** and the **BQ16 Pro** build in git worktrees (`REAPER_TREE`/`REAPER_TDIR`).
+Every image is built in both **MCP** and **noMCP** variants; NAND-only.
 
 ## Files
 
@@ -35,14 +33,14 @@ and publish as prereleases. Every image is built in both **MCP** and **noMCP** v
 |-------------------------|----------------------------------------------------------------------|
 | `_reaper_env.sh`        | Resolves the Windows-side paths generically (`WINUSER` / `WIN_ASUS_ROOT`) so ship/mockup paths aren't pinned to one developer's username. Sourced by every launcher + the port script. |
 | `_reaper_build_lib.sh`  | Build engine. `reaper_build()` runs both variants (flips `RTCONFIG_REAPER_MCP` off + `_noMCP` EXTENDNO for the 2nd, restores after), passes `FORCE=1` on both make passes, and runs `reaper_verify.sh` after each variant — **blocks ship on gate FAIL**. Also stamps the **channel** into EXTENDNO: `_BETA` unless the caller says `stable`, so a pre-release is named for what it is. Beta is the default deliberately — an image only becomes stable when `Dev-Uni` is merged into `Uni-Main`, so forgetting the word can only ever label something too cautiously. `ship` never overwrites a ladder entry: identical content is left alone, different content is staged under the next free `_rN`. Sourced by every `build_<model>.sh`. |
-| `build_<model>.sh`      | Thin per-model launcher: sets BRANCH/TARGET/PREFIX/VARIANTS/SHIP_DIR then `source _reaper_build_lib.sh; reaper_build "$@"`. `VARIANTS` and `STORAGE` honour an environment override (`VARIANTS=MCP build_be96u.sh ship`), so a one-variant build needs no edit to a shared file. Args are order-free: `ship`, `stable`, `beta`. |
+| `build_be96u.sh`        | Thin launcher (local builds are RT-BE96U only): sets BRANCH/TARGET/PREFIX/VARIANTS/SHIP_DIR then `source _reaper_build_lib.sh; reaper_build "$@"`. `VARIANTS` and `STORAGE` honour an environment override (`VARIANTS=MCP build_be96u.sh ship`), so a one-variant build needs no edit to a shared file. Args are order-free: `ship`, `stable`, `beta`. |
 | `port_sibling_v2.sh` *(maintainer tooling, outside this repo)* | Guarded overlay port: syncs the full shared diff from `be96u-only`, protects the per-model identity overlay, and aborts on wrong branch / base / banner-sha / BUILD_NAME / band mismatch. `port_sibling_v2.sh <MODEL> [--commit] [--version V]` (default dry-run). **Note (2026-08-05):** the port and the verify gate now share one `_port_protect.sh` classifier; the port syncs everything under `sysdep/FUNCTION/` (the shared, flag-keyed VPN/MSWAN/SDN pages that used to be skipped) and **aborts if any shared file still differs from canon after the commit**, and `reaper_verify` fails the build on a shared-parity miss. The only remaining manual step is the **dict supplement** (dicts stay per-model-protected): after a version port, `git checkout be96u-only -- www/*.dict` and re-check lockstep. |
-| `ci/build_one.sh`       | CI launcher: ONE model, ONE variant, no ship. Same shape the engine documents (set BRANCH/TARGET/PREFIX/VARIANTS/STORAGE, call `reaper_build`), because the interactive launchers carry a Windows `SHIP_DIR`. Handles **all eight models** (a sibling is the canon tree plus `overlays/<MODEL>.patch`, applied by `container_build.sh` before this runs). It inherits `REAPER_BETA` from `container_build.sh`, which sets it **explicitly to 0 or 1** — never unset, or a clean-room build on main would inherit the engine's beta default and publish a release under a pre-release name. |
+| `ci/build_one.sh`       | CI launcher: ONE model, ONE variant, no ship. Same shape the engine documents (set BRANCH/TARGET/PREFIX/VARIANTS/STORAGE, call `reaper_build`), because the interactive launchers carry a Windows `SHIP_DIR`. Handles **all eight models** (a sibling is the canon tree plus `overlays/<MODEL>.patch`, applied by `container_build.sh` before this runs). It inherits `REAPER_BETA` from `container_build.sh`, which sets it **explicitly to 0 or 1** — never unset, or a clean-room build on `Uni-Main` would inherit the engine's beta default and publish a release under a pre-release name. |
 | `ci/container_build.sh` | Runs inside the Ubuntu 20.04 container on a GitHub runner: recreates the documented environment (`/home/reaper/asuswrt-be96u`, `/home/reaper/reaper_build`, `/opt/toolchains`, uid-1001 `reaper`, `sh`→bash, python2), fetches the pinned base, applies the series with `git am --keep-cr`, asserts the `release/src/router` tree hash against `provenance/manifest.json`, then calls `ci/build_one.sh`. Driven by `.github/workflows/public-build.yml`; user-facing docs in `docs/CI-PUBLIC-BUILD.md`. |
 | `verify_markers.txt`    | Marker manifest read by `reaper_verify.sh` — one line per field-critical fix, proving it is physically inside every staged image. Previously build-box-only, which silently downgraded the CI gate from 19 checks to 18. |
-| `reaper_verify.sh`      | Post-build QA gate (it prints its own pass/warn/fail tally: 37 results on an RT-BE96U MCP image as of 2026-10-20, some checks reporting one line per binary; the patch-marker check alone held 502 rules — the newest check, `no-private-keys`, runs `check_no_private_keys.py` over the whole staged rootfs and fails if any file holds PEM or PuTTY private-key material, because a key baked into the image is shared by every unit of the model; the three before it: `banner-refs` reads every banner filename the staged pages reference and fails if any is not staged; `dongle-fw` fails if a model's expected dongle chips have no `rtecdc.bin` in the image, because the build skips a missing `sysdeps/<MODEL>/` silently; `dongle-model` fails if any staged `rtecdc.bin` does not embed the name of the model being built — Broadcom stamps it into every blob, so a sibling's or the other SKU's firmware is caught as identity, not just presence) on the staged fs + packaged image (per-model banner sha + no foreign/stale banner, SAMBA4 + no libiconv, httpd NEEDED closure, FIT model-id via `dumpimage`, MCP/noMCP purity, ARM ELF, www presence/markers, i18n dict lockstep, **shared-code parity vs the RT-BE96U canon**, and **rung-critical patch markers in the staged image** — the last two added 2026-08-05 to make a missed cross-model patch un-shippable). |
+| `reaper_verify.sh`      | Post-build QA gate (it prints its own pass/warn/fail tally: 46 results on an RT-BE96U MCP image at v4.2.0, some checks reporting one line per binary; the patch-marker check alone held 502 rules — the newest check, `no-private-keys`, runs `check_no_private_keys.py` over the whole staged rootfs and fails if any file holds PEM or PuTTY private-key material, because a key baked into the image is shared by every unit of the model; the three before it: `banner-refs` reads every banner filename the staged pages reference and fails if any is not staged; `dongle-fw` fails if a model's expected dongle chips have no `rtecdc.bin` in the image, because the build skips a missing `sysdeps/<MODEL>/` silently; `dongle-model` fails if any staged `rtecdc.bin` does not embed the name of the model being built — Broadcom stamps it into every blob, so a sibling's or the other SKU's firmware is caught as identity, not just presence) on the staged fs + packaged image (per-model banner sha + no foreign/stale banner, SAMBA4 + no libiconv, httpd NEEDED closure, FIT model-id via `dumpimage`, MCP/noMCP purity, ARM ELF, www presence/markers, i18n dict lockstep, **shared-code parity vs the RT-BE96U canon**, and **rung-critical patch markers in the staged image** — the last two added 2026-08-05 to make a missed cross-model patch un-shippable). |
 | `reaper_dongle_id.sh`   | **Radio-firmware identity, one table, three call sites.** `reaper_dongle_id.sh <MODEL> <rtecdc.bin>...` checks that every Broadcom dongle blob names the model it is being installed into (the name is stamped into each blob; GT-BE98 Pro's read `GT-BE98 PRO`). Called BEFORE the build by `_reaper_build_lib.sh` (local) and `ci/container_build.sh` (clean room) on `sysdeps/<MODEL>/`, so a wrong tree never gets a make, and AFTER it by `reaper_verify` 8d on every blob staged in the image. Added 2026-09-12 after the GT-BE19000AI tree's blob was staged for the non-AI board and passed every gate then in place: the wrong radio firmware does not degrade a radio, it locks the router out (ASUS recovery tool or manual reflash). |
-| `_port_protect.sh`      | **Single source of truth** for the shared-vs-per-model classification, sourced by BOTH `port_sibling_v2.sh` (what to sync) and `reaper_verify.sh` (what must never lag) so they can never disagree. `PP_SYNC_ANYWAY_RE` force-syncs `www/sysdep/FUNCTION/` (flag-keyed shared VPN/MSWAN/SDN/theme code); protects per-model art/blobs/dicts/version/target.mak and the model-unique **`*_REAPER_Header.{png,mp4}`** (banner + animated login/logout/set-password header, each copied per-model from `reaper-mockups` and re-pointed in the `PP_BANNER_REFS` pages); provides `pp_parity_check`. Added after the 2026-08-05 MSWAN `/sysdep/` gap shipped siblings without the PPPoE-1500 fix. **Watch-item:** `pp_parity_check` skips protected (cls 0) files — it catches "should've synced but didn't", not a shared file *wrongly* protected. Today the only shared zone under a protected path is `www/sysdep/FUNCTION/` (force-synced); if shared code is ever added under `sysdep/` *outside* `FUNCTION/`, or under the non-www `router/sysdep/`, add a matching `PP_SYNC_ANYWAY_RE` clause or it will silently not reach the siblings. |
+| `_port_protect.sh`      | **Single source of truth** for the shared-vs-per-model classification, sourced by BOTH `port_sibling_v2.sh` (what to sync) and `reaper_verify.sh` (what must never lag) so they can never disagree. `PP_SYNC_ANYWAY_RE` force-syncs `www/sysdep/FUNCTION/` (flag-keyed shared VPN/MSWAN/SDN/theme code); protects per-model art/blobs/dicts/version/target.mak and the model-unique **`*_REAPER_Header.webp` / `*_REAPER_Header_anim.webp`** (banner + animated login/logout/set-password header, each copied per-model from `reaper-mockups` and re-pointed in the `PP_BANNER_REFS` pages); provides `pp_parity_check`. Added after the 2026-08-05 MSWAN `/sysdep/` gap shipped siblings without the PPPoE-1500 fix. **Watch-item:** `pp_parity_check` skips protected (cls 0) files — it catches "should've synced but didn't", not a shared file *wrongly* protected. Today the only shared zone under a protected path is `www/sysdep/FUNCTION/` (force-synced); if shared code is ever added under `sysdep/` *outside* `FUNCTION/`, or under the non-www `router/sysdep/`, add a matching `PP_SYNC_ANYWAY_RE` clause or it will silently not reach the siblings. |
 | `reaper_hiddencheck.py` | **Hidden-character scan** of new code: parses `.patch` files and checks only their ADDED lines (a plain file or directory is scanned whole). Fatal: bidirectional overrides, zero-width/format characters, control bytes, invalid UTF-8, look-alike letters inside identifiers in code files. Warnings: odd spaces, `eval`/`atob`/escape-run shapes in JS, lines over 2000 chars. Allowlist `.github/hidden-allowlist.txt` (vendored paths downgrade; `!` hard-allows generated autotools files). Runs in `cut_rung.sh` step 3b before the patches are installed, in `cut_fleet.sh` on the regenerated overlays, and in `repo-hygiene.yml` over the whole series. Stdlib only, Python 3.8+. |
 | `reaper_piicheck.py`    | **Personal-data scan** of everything the repo publishes (see "Personal data never enters this repo" below). Generic detectors on whole files and on the ADDED lines of Reaper-owned files in a patch; rule `pemkey` on the ADDED lines of every patch, vendored or not (a PEM private-key header; upstream test fixtures are the usual source and do not belong in the series); a private deny-list (`--denylist FILE` / `PII_DENYLIST`, never committed) on every line, matches reported without the value. Allowlist `.github/pii-allowlist.txt`. Runs in `repo-hygiene.yml` (deny-list required on pushes and same-repo PRs); host test `tests/test_piicheck.py`. Stdlib only, Python 3.8+. |
 | `reaper_prune_images.sh` | **Keeps the build box's disk healthy** (local builds only; a no-op on CI or wherever `WIN_ASUS_ROOT` is absent). Called by `_reaper_build_lib.sh` after `BUILD OK`; it can never fail a build. Every local build leaves a versioned `<MODEL>_*_Reaper_v*.pkgtb` pair in `targets/<platform>/` and nothing removed them (882 images, 65 GB by 2026-11-25). Images older than `REAPER_KEEP_DAYS` (14) in every worktree move to `$WIN_ASUS_ROOT/old-local-builds/<tree>/` (copy, byte-compare, then delete; the newest `REAPER_KEEP_NEWEST` (4) per tree always stay; a same-name archive entry is never overwritten). It then reports the free space of the Windows drive holding the WSL disk file, found from the WSL registry entry (`df /` inside WSL shows the virtual disk's ceiling, not the drive), and warns under `REAPER_HOST_MIN_GB` (60) with the fstrim + compact steps. `--dry` lists only. Host test `tests/test_prune_images.py`. |
@@ -63,7 +61,6 @@ the build box in `asuswrt-merlin.ng/Build_Scripts/` and locate this repo as the 
 | `sync_local_engine.sh` | Copies this folder's engine to `/home/reaper/reaper_build`; `--check` reports drift. |
 | `stage_release.ps1`, `prune_releases.sh` (+ its test) | The in-tree release staging flow and GitHub release retention. |
 | `repo-size-report.ps1` | Repo-size accounting against GitHub's limits. |
-| `build_be92u.sh` | Launcher for the retired RT-BE92U, kept for its libtool pins. |
 | `build-lab/` | The A/B build-determinism harness and its results; `docs/nondeterministic.txt` is its public output. |
 
 ## Invocation rules (do not skip)
@@ -79,6 +76,9 @@ the build box in `asuswrt-merlin.ng/Build_Scripts/` and locate this repo as the 
   reaps detached children when `wsl.exe` returns).
 
 ## Per-model build procedure (siblings)
+
+> From v4.0.0 every model's release image is built by CI (`ci/build_one.sh`, see `docs/COMMANDS.md`), and local
+> builds are RT-BE96U only. The steps below are kept for a maintainer who builds a sibling by hand.
 
 The launcher only compiles; the surrounding **prep → port → purge → ship** steps
 carry the traps. Full sequence for a sibling `<MODEL>` at version `<VER>`:
@@ -121,7 +121,7 @@ carry the traps. Full sequence for a sibling `<MODEL>` at version `<VER>`:
 
 4. **Build**: `build_<model>.sh` (both variants; `FORCE=1` + verify gate baked
    in). Success = **`MAKE_EXIT=0` on BOTH variants** + `Done! Image 96813GW` +
-   both `reaper_verify` **PASS** on every check (28 checks as of v3.1.5). The bg wrapper can exit 0 even on
+   both `reaper_verify` **PASS** on every check (46 checks at v4.2.0). The bg wrapper can exit 0 even on
    failure — grep the log for `MAKE_EXIT` first, always.
 
 5. **Ship** (never overwrite a prior rung): copy the 4 `.pkgtb` (squashfs +
@@ -142,7 +142,7 @@ against the ASUS mirror), then a scan of `/mnt/c/Users/*` for the mirror, then
 the unvalidated `%USERPROFILE%` guess as last resort. It deliberately resolves the
 profile *folder*, not `%USERNAME%`: the two can differ (e.g. login "Builder" but
 folder `C:\Users\builder`). Override on a different box with
-`WINUSER=<name> build_<model>.sh …`. No developer's folder name is built into any
+`WINUSER=<name> build_be96u.sh …`. No developer's folder name is built into any
 script; `jscheck.py` and the private-fixture tier of `tests/test_fwsim.py` glob
 `/mnt/c/Users/*` the same way.
 

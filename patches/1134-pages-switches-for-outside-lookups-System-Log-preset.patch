@@ -1,0 +1,2090 @@
+From 19f8e1486d407c79570bf6735fe191c3535b288f Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:27 -0500
+Subject: [PATCH] pages: switches for outside lookups, System Log presets,
+ menus that keep their width, texts
+
+- DDNS and Internet pages: the switches for the outside-address lookup and the outside checks, off
+  by default.
+- System Log presets: a copy keeps its options, slow patterns are refused, a way back in.
+- DHCP Leases shows IPv6 addresses for the network they belong to; VPN Status looks a tunnel's
+  address up on Refresh only.
+- Gatekeeper, Devices and speed test menus keep their width; one password rule on every page that
+  sets one.
+- The setup wizard is left alone by password managers; texts for QoS "Trust DSCP marking" and
+  "Redirect the login page".
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/www/BR.dict                | 30 ++++++-
+ release/src/router/www/CN.dict                | 30 ++++++-
+ release/src/router/www/CZ.dict                | 30 ++++++-
+ release/src/router/www/DA.dict                | 30 ++++++-
+ release/src/router/www/DE.dict                | 30 ++++++-
+ release/src/router/www/EN.dict                | 30 ++++++-
+ release/src/router/www/ES.dict                | 30 ++++++-
+ release/src/router/www/FI.dict                | 30 ++++++-
+ release/src/router/www/FR.dict                | 30 ++++++-
+ release/src/router/www/HU.dict                | 30 ++++++-
+ release/src/router/www/IT.dict                | 30 ++++++-
+ release/src/router/www/JP.dict                | 30 ++++++-
+ release/src/router/www/KR.dict                | 30 ++++++-
+ release/src/router/www/MS.dict                | 30 ++++++-
+ release/src/router/www/Main_Password.asp      |  5 +-
+ release/src/router/www/NL.dict                | 30 ++++++-
+ release/src/router/www/NO.dict                | 30 ++++++-
+ release/src/router/www/PL.dict                | 30 ++++++-
+ release/src/router/www/RO.dict                | 30 ++++++-
+ release/src/router/www/RU.dict                | 30 ++++++-
+ release/src/router/www/Reaper_DDNS.asp        | 17 +++-
+ release/src/router/www/Reaper_Devices.asp     |  5 +-
+ release/src/router/www/Reaper_Firewall.asp    | 57 +++++++++++++-
+ release/src/router/www/Reaper_Internet.asp    | 10 +++
+ release/src/router/www/Reaper_Leases.asp      | 12 ++-
+ release/src/router/www/Reaper_Log.asp         | 78 +++++++++++++++----
+ release/src/router/www/Reaper_Speed.asp       |  7 +-
+ release/src/router/www/Reaper_System.asp      | 21 ++++-
+ release/src/router/www/Reaper_Tweaks.asp      |  2 +-
+ release/src/router/www/Reaper_VPNStatus.asp   | 13 +++-
+ release/src/router/www/Reaper_WiFiSetup.asp   |  2 +-
+ release/src/router/www/SL.dict                | 30 ++++++-
+ release/src/router/www/SV.dict                | 30 ++++++-
+ release/src/router/www/TH.dict                | 30 ++++++-
+ release/src/router/www/TR.dict                | 30 ++++++-
+ release/src/router/www/TW.dict                | 30 ++++++-
+ release/src/router/www/UK.dict                | 30 ++++++-
+ release/src/router/www/reaper/rp.js           | 16 ++++
+ release/src/router/www/reaper_shell.asp       |  5 ++
+ .../www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm |  2 +
+ 40 files changed, 915 insertions(+), 87 deletions(-)
+
+diff --git a/release/src/router/www/BR.dict b/release/src/router/www/BR.dict
+index 50433073988..c5f47c3c6a4 100644
+--- a/release/src/router/www/BR.dict
++++ b/release/src/router/www/BR.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Mantém toda a porta WAN no valor de upload acima, para que o tráfego c
+ RQOS_13=Mínimos garantidos
+ RQOS_14=Impõe a coluna Mín % como uma taxa comprometida por classe. Garantias só importam sob disputa; devem somar 85% ou menos.
+ RQOS_15=Confiar na marcação DSCP
+-RQOS_16=Mapeia classes DiffServ padrão de dispositivos LAN (EF/CS5+ para Q1, AF4x para Q2, AF3x para Q3, CS1 scavenger para Q5) antes da classe padrão. Suas regras explícitas sempre vencem. Desligado por padrão: qualquer host LAN pode influenciar a própria prioridade quando isto está ligado.
++RQOS_16=Mapeia classes DiffServ padrão de dispositivos LAN (EF/CS5+ para Q1, AF4x para Q2, AF3x para Q3, CS1 scavenger para Q4) antes da classe padrão. Suas regras explícitas sempre vencem. Desligado por padrão: qualquer host LAN pode influenciar a própria prioridade quando isto está ligado.
+ RQOS_20=Ordem
+ RQOS_21=Nome da classe
+ RQOS_22=Fila
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: um dispositivo tentou acessar um endereço bloqueado
+ RALR_94=Dreadwatch: um dispositivo consultou um nome bloqueado
+ RALR_95=Nenhum alerta pode vir daqui agora: %1 está desligado.
+ RALR_96=Nenhum alerta pode vir daqui agora: o Warden não bloqueia conexões de saída.
+-RALR_97=Bloqueios do Warden e do Dreadwatch: o primeiro é avisado na hora; depois, no máximo um alerta por hora de cada tipo.
++RALR_97=Bloqueios do Warden e do Dreadwatch: o primeiro é avisado em até cinco minutos; depois, no máximo um alerta por hora de cada tipo.
+ RALR_98=Um novo nó AiMesh entrou na malha
+ RDSH_131=Nenhum redirecionamento de porta
+ RDSH_132=%1 redirecionamento(s), cada um limitado a uma origem
+@@ -9610,3 +9610,29 @@ RFW_440=inativo agora
+ RFW_441=Portas abertas e programas em execução que não fazem parte do firmware também são listados, uma porta depois de ficar aberta em duas verificações seguidas. WAN, LAN ou * mostra onde a porta escuta, não que ela pode ser alcançada pela internet; auto indica um número de porta que muda a cada início. Um que para não é uma alteração. Um script não é visto como programa.
+ RFW_442=Para uma porta aberta use listen: e para um programa prog:, ambos somente com %1, por exemplo listen:tcp LAN:8080 * ou prog:/opt/*.
+ RFW_443=Não usada: uma porta aberta ou um programa só pode ser definido como %1.
++RDDN_60=Consulta do endereço externo
++RDDN_61=Pergunta a um servidor STUN público (Cloudflare, Google) qual é o endereço externo deste roteador a cada conexão com a Internet. Só é necessário para DDNS ou UPnP quando este roteador está atrás de outro roteador. Desligado: nenhum servidor desse tipo é contatado.
++RDDN_62=O endereço de Internet deste roteador é privado (ele está atrás de outro roteador) e a Consulta do endereço externo está desligada, por isso o DDNS registra o endereço privado. Ligue a consulta se o nome precisar apontar para o endereço externo.
++RADM_106=Outros nomes deste roteador
++RADM_107=Nomes pelos quais este roteador também é acessado, separados por espaços (até 8), por exemplo um nome no seu próprio domínio. Uma solicitação a um deles não é registrada como uma solicitação a um nome estranho. O nome do dispositivo, o domínio da LAN e os nomes do certificado HTTPS já são conhecidos.
++RADM_108=Digite até 8 nomes de host (letras, dígitos, pontos, hifens), com até 63 caracteres cada, separados por espaços.
++RFW_444=Arquivo de lista
++RINT_93=Verificações de conexão
++RINT_94=Confirmar a rediscagem PPPoE com um ping
++RINT_95=Uma vez após uma inicialização, o roteador redisca uma conexão PPPoE que continua conectada mas não recebe nada (uma sessão antiga que o provedor não encerrou). Ligado: primeiro faz ping em 1.1.1.1, 8.8.8.8 e no destino de monitoramento de rede e só redisca se nenhum responder. Desligado: nenhum host externo é contatado.
++RINT_96=Verificar a internet IPv6 com um ping
++RINT_97=Ligado: a cada verificação o roteador faz ping em dois resolvedores IPv6 públicos (Cloudflare, Google) e informa a internet IPv6 como fora do ar se nenhum responder. Desligado: ele avalia pela rota IPv6 padrão, e nenhum host externo é contatado.
++RWDN_125=Resolvedor DNS da rede
++RWDN_126=O endereço de um resolvedor da rede principal que consulta os servidores de nomes por conta própria (Unbound, por exemplo). Suas consultas DNS (porta 53) passam pelas regras de país de saída, assim os nomes servidos a partir de um país bloqueado continuam sendo resolvidos. Os feeds de ameaças continuam valendo. Vazio: nenhum.
++RWDN_127=O resolvedor DNS deve ser um endereço IPv4, como 192.168.50.53.
++RLOG_165=As predefinições com padrões não foram executadas desta vez: a página não as concluiu na última abertura, ou foi aberta com nopat=1. Altere ou exclua o padrão lento demais e abra a página novamente.
++RVST_52=Não consultado. Pressione Atualizar para perguntar a um servidor externo pelo túnel.
++RGK_62=Permitir serviços do roteador
++RGK_63=Recusar serviços do roteador
++RGK_64=serviços do roteador
++RGK_65=Dispositivos com apenas internet ou passe de visitante recebem do próprio roteador só o básico: um endereço, a resolução de nomes e a hora. Compartilhamentos USB, o servidor de mídia e a abertura automática de portas são recusados; a página de login continua acessível. Para liberar um dispositivo, escolha Permitir serviços do roteador na lista dele.
++RVR_115=Somente IPv4: o tráfego IPv6 deste dispositivo não segue a regra. Reserve o endereço no DHCP ou use uma regra MAC.
++RALR_99=Dispositivos fora deste alerta
++RALR_100=As conexões bloqueadas destes dispositivos nunca geram o alerta acima. O Warden continua a bloqueá-las, registrá-las e contá-las. Use para um dispositivo que procura endereços bloqueados o dia todo, como um cliente de torrent. O dispositivo é reconhecido pelo endereço MAC.
++RALR_101=Nenhum dispositivo está fora do alerta.
++RTWK_58=O navegador só muda quando confia no certificado HTTPS do roteador para esse nome. Caso contrário, permanece no endereço digitado.
+diff --git a/release/src/router/www/CN.dict b/release/src/router/www/CN.dict
+index db76d993218..f57812b3092 100644
+--- a/release/src/router/www/CN.dict
++++ b/release/src/router/www/CN.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=将整个 WAN 端口保持在上面的上传数值，使各类别合并
+ RQOS_13=保障最低值
+ RQOS_14=将最低 % 列作为每类别的承诺速率强制执行。保障仅在争用时才有意义；它们的总和须不超过 85%。
+ RQOS_15=信任 DSCP 标记
+-RQOS_16=将来自 LAN 设备的标准 DiffServ 类别（EF/CS5+ 映射到 Q1，AF4x 到 Q2，AF3x 到 Q3，CS1 清道夫到 Q5）排在默认类别之前。你的显式规则始终优先。默认关闭：开启时任何 LAN 主机都能影响自身优先级。
++RQOS_16=将来自 LAN 设备的标准 DiffServ 类别（EF/CS5+ 映射到 Q1，AF4x 到 Q2，AF3x 到 Q3，CS1 清道夫到 Q4）排在默认类别之前。你的显式规则始终优先。默认关闭：开启时任何 LAN 主机都能影响自身优先级。
+ RQOS_20=顺序
+ RQOS_21=类别名称
+ RQOS_22=队列
+@@ -9587,7 +9587,7 @@ RALR_93=Warden：有设备试图连接被阻止的地址
+ RALR_94=Dreadwatch：有设备查询了被阻止的名称
+ RALR_95=目前不会有此类警报：%1 已关闭。
+ RALR_96=目前不会有此类警报：Warden 未阻止出站连接。
+-RALR_97=Warden 和 Dreadwatch 的阻止：第一次立即通知，之后每种类型每小时最多一条警报。
++RALR_97=Warden 和 Dreadwatch 的阻止：第一次在五分钟内通知，之后每种类型每小时最多一条警报。
+ RALR_98=新的 AiMesh 节点加入了 Mesh 网络
+ RDSH_131=没有端口转发
+ RDSH_132=%1 条转发，均限制了来源
+@@ -9610,3 +9610,29 @@ RFW_440=当前未活动
+ RFW_441=不属于固件的运行中程序和开放端口也会列出；端口需连续两次检查都处于开放状态才会列出。WAN、LAN 或 * 表示端口在哪里监听，并不表示可以从互联网访问；auto 表示每次启动都会变化的端口号。停止运行不算更改。脚本不会被视为程序。
+ RFW_442=开放端口请使用 listen:，程序请使用 prog:，两者都只能配合 %1，例如 listen:tcp LAN:8080 * 或 prog:/opt/*。
+ RFW_443=未使用：开放端口或程序只能设为 %1。
++RDDN_60=外部地址查询
++RDDN_61=每次连接互联网时，向公共 STUN 服务器（Cloudflare、Google）询问本路由器的外部地址。仅当本路由器位于另一台路由器之后并使用 DDNS 或 UPnP 时才需要。关闭时不会联系此类服务器。
++RDDN_62=本路由器的互联网地址是私有地址（它位于另一台路由器之后），且“外部地址查询”已关闭，因此 DDNS 注册的是私有地址。如果域名必须指向外部地址，请开启该查询。
++RADM_106=此路由器的其他名称
++RADM_107=也可用于访问此路由器的名称，以空格分隔（最多 8 个），例如您自己域中的名称。对这些名称的请求不会被记录为对外来名称的请求。设备名称、LAN 域以及 HTTPS 证书中的名称已被识别。
++RADM_108=请输入最多 8 个主机名（字母、数字、点、连字符），每个不超过 63 个字符，以空格分隔。
++RFW_444=列表文件
++RINT_93=连接检查
++RINT_94=用 ping 确认 PPPoE 重拨
++RINT_95=启动后，路由器会对保持连接但收不到任何数据的 PPPoE 连接（提供商未关闭的旧会话）重拨一次。开启：先 ping 1.1.1.1、8.8.8.8 和网络监控目标，仅在都无响应时才重拨。关闭：不联系任何外部主机。
++RINT_96=用 ping 检查 IPv6 互联网
++RINT_97=开启：每次检查时，路由器会 ping 两个公共 IPv6 解析器（Cloudflare、Google），两者都无响应时报告 IPv6 互联网中断。关闭：根据默认 IPv6 路由判断，不联系任何外部主机。
++RWDN_125=网络中的 DNS 解析器
++RWDN_126=主网络中自行查询名称服务器的解析器（例如 Unbound）的地址。其 DNS 查询（端口 53）可通过出站国家规则，因此由被阻止国家提供的名称仍可解析。威胁源仍然有效。留空：无。
++RWDN_127=DNS 解析器必须是一个 IPv4 地址，例如 192.168.50.53。
++RLOG_165=本次未运行模式预设：上次打开此页面时未能完成它们，或者页面是以 nopat=1 打开的。请更改或删除过慢的模式，然后重新打开页面。
++RVST_52=尚未查询。按“刷新”可通过隧道向外部服务器查询。
++RGK_62=允许使用路由器服务
++RGK_63=拒绝使用路由器服务
++RGK_64=路由器服务
++RGK_65=仅上网和访客通行证设备只能从路由器本身获得基本服务：地址、域名解析和时间。USB 共享、媒体服务器和自动开放端口会被拒绝；登录页面仍可访问。如要让某台设备使用这些服务，请在其列表中选择“允许使用路由器服务”。
++RVR_115=仅 IPv4:此设备的 IPv6 流量不遵循该规则。请在 DHCP 中保留该地址,或使用 MAC 规则。
++RALR_99=不触发此警报的设备
++RALR_100=这些设备被阻止的连接不会触发上面的警报。Warden 仍会阻止、记录并统计它们。适用于整天访问被阻止地址的设备,例如 BT 客户端。设备通过其 MAC 地址识别。
++RALR_101=没有排除任何设备。
++RTWK_58=仅当浏览器信任路由器针对该名称的 HTTPS 证书时才会切换，否则将停留在您输入的地址。
+diff --git a/release/src/router/www/CZ.dict b/release/src/router/www/CZ.dict
+index 606a2f4470a..23966491e12 100644
+--- a/release/src/router/www/CZ.dict
++++ b/release/src/router/www/CZ.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Drží celý WAN port na hodnotě uploadu výše, takže kombinovaný pr
+ RQOS_13=Zaručená minima
+ RQOS_14=Vynucuje sloupec Min % jako přislíbenou rychlost pro každou třídu. Záruky se uplatní pouze při soupeření; jejich součet musí být 85 % nebo méně.
+ RQOS_15=Důvěřovat značení DSCP
+-RQOS_16=Mapuje standardní třídy DiffServ z LAN zařízení (EF/CS5+ na Q1, AF4x na Q2, AF3x na Q3, CS1 scavenger na Q5) před výchozí třídu. Vaše explicitní pravidla vždy vyhrávají. Ve výchozím stavu vypnuto: když je zapnuto, jakýkoli LAN host může ovlivnit svou vlastní prioritu.
++RQOS_16=Mapuje standardní třídy DiffServ z LAN zařízení (EF/CS5+ na Q1, AF4x na Q2, AF3x na Q3, CS1 scavenger na Q4) před výchozí třídu. Vaše explicitní pravidla vždy vyhrávají. Ve výchozím stavu vypnuto: když je zapnuto, jakýkoli LAN host může ovlivnit svou vlastní prioritu.
+ RQOS_20=Pořadí
+ RQOS_21=Název třídy
+ RQOS_22=Fronta
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: zařízení se pokusilo spojit s blokovanou adresou
+ RALR_94=Dreadwatch: zařízení hledalo blokovaný název
+ RALR_95=Odtud teď nemůže přijít žádné upozornění: %1 je vypnuto.
+ RALR_96=Odtud teď nemůže přijít žádné upozornění: Warden neblokuje odchozí spojení.
+-RALR_97=Blokování Warden a Dreadwatch: první se hlásí ihned, potom nejvýše jedno upozornění za hodinu pro každý druh.
++RALR_97=Blokování Warden a Dreadwatch: první se hlásí do pěti minut, potom nejvýše jedno upozornění za hodinu pro každý druh.
+ RALR_98=Nový uzel AiMesh se připojil do sítě mesh
+ RDSH_131=Žádná přesměrování portů
+ RDSH_132=Přesměrování: %1, každé omezeno na zdroj
+@@ -9610,3 +9610,29 @@ RFW_440=nyní neaktivní
+ RFW_441=Uvádějí se i otevřené porty a spuštěné programy, které nejsou součástí firmwaru, port až poté, co byl otevřený při dvou kontrolách po sobě. WAN, LAN nebo * ukazuje, kde port naslouchá, ne že je dostupný z internetu; auto znamená číslo portu, které se mění při každém spuštění. Zastavení není změna. Skript se jako program nezobrazí.
+ RFW_442=Pro otevřený port použijte listen: a pro program prog:, obojí pouze s %1, například listen:tcp LAN:8080 * nebo prog:/opt/*.
+ RFW_443=Nepoužito: otevřený port nebo program lze nastavit pouze na %1.
++RDDN_60=Zjištění vnější adresy
++RDDN_61=Při každém připojení k internetu se zeptá veřejného serveru STUN (Cloudflare, Google) na vnější adresu tohoto routeru. Je potřeba jen pro DDNS nebo UPnP, když je tento router za jiným routerem. Vypnuto: žádný takový server se nekontaktuje.
++RDDN_62=Internetová adresa tohoto routeru je soukromá (router je za jiným routerem) a Zjištění vnější adresy je vypnuto, proto DDNS registruje soukromou adresu. Zapněte zjištění, pokud má název ukazovat na vnější adresu.
++RADM_106=Další názvy tohoto routeru
++RADM_107=Názvy, pod kterými je tento router také dostupný, oddělené mezerami (až 8), například název ve vaší vlastní doméně. Požadavek na některý z nich se nezaznamenává jako požadavek na cizí název. Název zařízení, doména LAN a názvy v certifikátu HTTPS jsou již známy.
++RADM_108=Zadejte až 8 názvů hostitelů (písmena, číslice, tečky, spojovníky), každý nejvýše 63 znaků, oddělené mezerami.
++RFW_444=Soubor seznamu
++RINT_93=Kontroly připojení
++RINT_94=Potvrdit opětovné vytočení PPPoE pomocí ping
++RINT_95=Jednou po spuštění router znovu vytočí připojení PPPoE, které zůstává připojené, ale nic nepřijímá (stará relace, kterou poskytovatel neukončil). Zapnuto: nejprve odešle ping na 1.1.1.1, 8.8.8.8 a cíl monitorování sítě a znovu vytočí jen tehdy, když žádný neodpoví. Vypnuto: nekontaktuje se žádný vnější hostitel.
++RINT_96=Kontrolovat internet IPv6 pomocí ping
++RINT_97=Zapnuto: při každé kontrole router odešle ping na dva veřejné překladače IPv6 (Cloudflare, Google) a hlásí výpadek internetu IPv6, když žádný neodpoví. Vypnuto: posuzuje podle výchozí trasy IPv6 a nekontaktuje se žádný vnější hostitel.
++RWDN_125=Překladač DNS v síti
++RWDN_126=Adresa překladače v hlavní síti, který se sám dotazuje jmenných serverů (například Unbound). Jeho dotazy DNS (port 53) projdou odchozími pravidly zemí, takže názvy obsluhované z blokované země se stále přeloží. Zdroje hrozeb platí i nadále. Prázdné: žádný.
++RWDN_127=Překladač DNS musí být jedna adresa IPv4, například 192.168.50.53.
++RLOG_165=Předvolby se vzory tentokrát nebyly spuštěny: stránka je při posledním otevření nedokončila, nebo byla otevřena s nopat=1. Změňte nebo odstraňte příliš pomalý vzor a otevřete stránku znovu.
++RVST_52=Nezjištěno. Stisknutím Obnovit se dotážete vnějšího serveru přes tunel.
++RGK_62=Povolit služby routeru
++RGK_63=Odmítnout služby routeru
++RGK_64=služby routeru
++RGK_65=Zařízení s režimem jen internet nebo propustkou hosta dostanou od samotného routeru jen základ: adresu, překlad jmen a čas. Sdílení USB, mediální server a automatické otevírání portů jsou odmítnuty; přihlašovací stránka zůstává dostupná. Chcete-li je jednomu zařízení povolit, vyberte v jeho seznamu Povolit služby routeru.
++RVR_115=Pouze IPv4: provoz IPv6 tohoto zařízení se pravidlem neřídí. Rezervujte adresu v DHCP nebo použijte pravidlo podle MAC.
++RALR_99=Zařízení vynechaná z této výstrahy
++RALR_100=Zablokovaná spojení těchto zařízení výstrahu výše nikdy nevyvolají. Warden je dál blokuje, zaznamenává a počítá. Hodí se pro zařízení, které celý den oslovuje blokované adresy, například torrentového klienta. Zařízení se pozná podle adresy MAC.
++RALR_101=Žádné zařízení není vynecháno.
++RTWK_58=Prohlížeč přepne jen tehdy, když důvěřuje certifikátu HTTPS routeru pro toto jméno. Jinak zůstane na zadané adrese.
+diff --git a/release/src/router/www/DA.dict b/release/src/router/www/DA.dict
+index 33e4dba0928..42f40e7b030 100644
+--- a/release/src/router/www/DA.dict
++++ b/release/src/router/www/DA.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Holder hele WAN-porten på upload-tallet ovenfor, så den samlede klasse
+ RQOS_13=Garanterede minimum
+ RQOS_14=Håndhæver kolonnen Min. % som en committet hastighed pr. klasse. Garantier betyder kun noget under konkurrence; de skal tilsammen udgøre 85% eller mindre.
+ RQOS_15=Stol på DSCP-mærkning
+-RQOS_16=Kortlægger standard-DiffServ-klasser fra LAN-enheder (EF/CS5+ til Q1, AF4x til Q2, AF3x til Q3, CS1-scavenger til Q5) foran standardklassen. Dine eksplicitte regler vinder altid. Fra som standard: enhver LAN-vært kan påvirke sin egen prioritet, når dette er til.
++RQOS_16=Kortlægger standard-DiffServ-klasser fra LAN-enheder (EF/CS5+ til Q1, AF4x til Q2, AF3x til Q3, CS1-scavenger til Q4) foran standardklassen. Dine eksplicitte regler vinder altid. Fra som standard: enhver LAN-vært kan påvirke sin egen prioritet, når dette er til.
+ RQOS_20=Rækkefølge
+ RQOS_21=Klassenavn
+ RQOS_22=Kø
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: en enhed forsøgte at nå en blokeret adresse
+ RALR_94=Dreadwatch: en enhed slog et blokeret navn op
+ RALR_95=Der kan ikke komme en advarsel herfra nu: %1 er slået fra.
+ RALR_96=Der kan ikke komme en advarsel herfra nu: Warden blokerer ikke udgående forbindelser.
+-RALR_97=Blokeringer fra Warden og Dreadwatch: den første meldes straks, derefter højst én advarsel i timen for hver slags.
++RALR_97=Blokeringer fra Warden og Dreadwatch: den første meldes inden for fem minutter, derefter højst én advarsel i timen for hver slags.
+ RALR_98=En ny AiMesh-node er kommet med i mesh-netværket
+ RDSH_131=Ingen portviderestillinger
+ RDSH_132=%1 viderestilling(er), hver begrænset til en kilde
+@@ -9610,3 +9610,29 @@ RFW_440=ikke aktiv nu
+ RFW_441=Åbne porte og kørende programmer, der ikke er en del af firmwaren, vises også, en port når den har været åben ved to kontroller i træk. WAN, LAN eller * viser, hvor en port lytter, ikke at den kan nås fra internettet; auto står for et portnummer, der skifter ved hver start. At noget stopper, er ikke en ændring. Et script ses ikke som et program.
+ RFW_442=Brug listen: til en åben port og prog: til et program, begge kun med %1, for eksempel listen:tcp LAN:8080 * eller prog:/opt/*.
+ RFW_443=Bruges ikke: en åben port eller et program kan kun sættes til %1.
++RDDN_60=Opslag af ydre adresse
++RDDN_61=Spørger en offentlig STUN-server (Cloudflare, Google) om denne routers ydre adresse, hver gang der oprettes forbindelse til internettet. Kun nødvendigt for DDNS eller UPnP, når denne router står bag en anden router. Fra: ingen sådan server kontaktes.
++RDDN_62=Denne routers internetadresse er privat (den står bag en anden router), og Opslag af ydre adresse er slået fra, så DDNS registrerer den private adresse. Slå opslaget til, hvis navnet skal pege på den ydre adresse.
++RADM_106=Andre navne for denne router
++RADM_107=Navne, som denne router også nås under, adskilt af mellemrum (op til 8), for eksempel et navn i dit eget domæne. En forespørgsel til et af dem logges ikke som en forespørgsel til et fremmed navn. Enhedsnavnet, LAN-domænet og navnene i HTTPS-certifikatet kendes allerede.
++RADM_108=Angiv op til 8 værtsnavne (bogstaver, cifre, punktummer, bindestreger), hver på højst 63 tegn, adskilt af mellemrum.
++RFW_444=Listefil
++RINT_93=Forbindelsestjek
++RINT_94=Bekræft PPPoE-genopringning med et ping
++RINT_95=Én gang efter en start ringer routeren en PPPoE-forbindelse op igen, der forbliver forbundet, men intet modtager (en gammel session, som udbyderen ikke har lukket). Til: den pinger først 1.1.1.1, 8.8.8.8 og netværksovervågningens mål og ringer kun op igen, hvis ingen svarer. Fra: ingen ekstern vært kontaktes.
++RINT_96=Tjek IPv6-internet med et ping
++RINT_97=Til: ved hvert tjek pinger routeren to offentlige IPv6-resolvere (Cloudflare, Google) og melder IPv6-internet som nede, hvis ingen svarer. Fra: den vurderer ud fra IPv6-standardruten, og ingen ekstern vært kontaktes.
++RWDN_125=DNS-resolver på netværket
++RWDN_126=Adressen på en resolver på hovednetværket, der selv spørger navneservere (for eksempel Unbound). Dens DNS-forespørgsler (port 53) passerer de udgående landeregler, så navne, der leveres fra et blokeret land, stadig slås op. Trusselsfeeds gælder stadig. Tom: ingen.
++RWDN_127=DNS-resolveren skal være én IPv4-adresse, for eksempel 192.168.50.53.
++RLOG_165=Forudindstillinger med mønstre blev ikke kørt denne gang: siden blev ikke færdig med dem, sidst den blev åbnet, eller den blev åbnet med nopat=1. Ret eller slet det mønster, der er for langsomt, og åbn siden igen.
++RVST_52=Ikke slået op. Tryk på Opdater for at spørge en ekstern server gennem tunnelen.
++RGK_62=Tillad routerens tjenester
++RGK_63=Afvis routerens tjenester
++RGK_64=routerens tjenester
++RGK_65=Enheder med kun internet eller gæstepas får kun det grundlæggende fra selve routeren: en adresse, navneopslag og klokkeslæt. USB-delinger, medieserveren og automatisk åbning af porte afvises; loginsiden kan stadig nås. Vælg Tillad routerens tjenester på enhedens liste for at give én enhed adgang.
++RVR_115=Kun IPv4: enhedens IPv6-trafik følger ikke reglen. Reservér adressen i DHCP, eller brug en MAC-regel.
++RALR_99=Enheder holdt uden for denne advarsel
++RALR_100=Blokerede forbindelser fra disse enheder udløser aldrig advarslen ovenfor. Warden blokerer, logger og tæller dem stadig. Brug det til en enhed, der hele dagen søger blokerede adresser, f.eks. en torrentklient. En enhed genkendes på sin MAC-adresse.
++RALR_101=Ingen enhed er holdt udenfor.
++RTWK_58=Browseren skifter kun, når den har tillid til routerens HTTPS-certifikat for dette navn. Ellers bliver den på den adresse, du skrev.
+diff --git a/release/src/router/www/DE.dict b/release/src/router/www/DE.dict
+index 3786fa48af5..5ca1b0d5fc1 100644
+--- a/release/src/router/www/DE.dict
++++ b/release/src/router/www/DE.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Hält den gesamten WAN-Port auf dem obigen Upload-Wert, sodass kombinier
+ RQOS_13=Garantierte Mindestraten
+ RQOS_14=Erzwingt die Spalte Min % als zugesicherte Rate pro Klasse. Garantien zählen nur bei Konkurrenz; sie müssen zusammen 85% oder weniger ergeben.
+ RQOS_15=DSCP-Markierung vertrauen
+-RQOS_16=Ordnet standardmäßige DiffServ-Klassen von LAN-Geräten (EF/CS5+ zu Q1, AF4x zu Q2, AF3x zu Q3, CS1 Scavenger zu Q5) vor der Standardklasse ein. Ihre expliziten Regeln haben immer Vorrang. Standardmäßig aus: bei aktiviert kann jeder LAN-Host seine eigene Priorität beeinflussen.
++RQOS_16=Ordnet standardmäßige DiffServ-Klassen von LAN-Geräten (EF/CS5+ zu Q1, AF4x zu Q2, AF3x zu Q3, CS1 Scavenger zu Q4) vor der Standardklasse ein. Ihre expliziten Regeln haben immer Vorrang. Standardmäßig aus: bei aktiviert kann jeder LAN-Host seine eigene Priorität beeinflussen.
+ RQOS_20=Reihenfolge
+ RQOS_21=Klassenname
+ RQOS_22=Warteschlange
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: Ein Gerät wollte eine gesperrte Adresse erreichen
+ RALR_94=Dreadwatch: Ein Gerät hat einen gesperrten Namen abgefragt
+ RALR_95=Hiervon kann derzeit keine Meldung kommen: %1 ist aus.
+ RALR_96=Hiervon kann derzeit keine Meldung kommen: Warden sperrt keine ausgehenden Verbindungen.
+-RALR_97=Sperrungen durch Warden und Dreadwatch: Die erste wird sofort gemeldet, danach höchstens eine Meldung pro Stunde und Art.
++RALR_97=Sperrungen durch Warden und Dreadwatch: Die erste wird innerhalb von fünf Minuten gemeldet, danach höchstens eine Meldung pro Stunde und Art.
+ RALR_98=Neuer AiMesh-Knoten im Mesh
+ RDSH_131=Keine Portweiterleitungen
+ RDSH_132=%1 Weiterleitung(en), jede auf eine Quelle begrenzt
+@@ -9610,3 +9610,29 @@ RFW_440=derzeit nicht aktiv
+ RFW_441=Offene Ports und laufende Programme, die nicht zur Firmware gehören, werden ebenfalls aufgeführt, ein Port, sobald er bei zwei Prüfungen in Folge offen war. WAN, LAN oder * zeigt, wo ein Port lauscht, nicht, dass er aus dem Internet erreichbar ist; auto steht für eine Portnummer, die sich bei jedem Start ändert. Wenn etwas endet, ist das keine Änderung. Ein Skript wird nicht als Programm erkannt.
+ RFW_442=Für einen offenen Port listen: und für ein Programm prog: verwenden, beides nur mit %1, zum Beispiel listen:tcp LAN:8080 * oder prog:/opt/*.
+ RFW_443=Nicht verwendet: Ein offener Port oder ein Programm kann nur auf %1 gesetzt werden.
++RDDN_60=Abfrage der äußeren Adresse
++RDDN_61=Fragt bei jeder Internetverbindung einen öffentlichen STUN-Server (Cloudflare, Google) nach der äußeren Adresse dieses Routers. Nur nötig für DDNS oder UPnP, wenn dieser Router hinter einem anderen Router steht. Aus: Es wird kein solcher Server kontaktiert.
++RDDN_62=Die Internetadresse dieses Routers ist privat (er steht hinter einem anderen Router) und die Abfrage der äußeren Adresse ist aus, daher meldet DDNS die private Adresse an. Schalten Sie die Abfrage ein, wenn der Name auf die äußere Adresse zeigen soll.
++RADM_106=Weitere Namen dieses Routers
++RADM_107=Namen, unter denen dieser Router ebenfalls erreichbar ist, durch Leerzeichen getrennt (bis zu 8), zum Beispiel ein Name in Ihrer eigenen Domain. Eine Anfrage an einen dieser Namen wird nicht als Anfrage an einen fremden Namen protokolliert. Der Gerätename, die LAN-Domain und die Namen im HTTPS-Zertifikat sind bereits bekannt.
++RADM_108=Geben Sie bis zu 8 Hostnamen ein (Buchstaben, Ziffern, Punkte, Bindestriche), jeweils bis zu 63 Zeichen, durch Leerzeichen getrennt.
++RFW_444=Listendatei
++RINT_93=Verbindungsprüfungen
++RINT_94=PPPoE-Neuwahl mit einem Ping bestätigen
++RINT_95=Einmal nach einem Start wählt der Router eine PPPoE-Verbindung neu, die verbunden bleibt, aber nichts empfängt (eine alte Sitzung, die der Anbieter nicht beendet hat). Ein: Er pingt zuerst 1.1.1.1, 8.8.8.8 und das Ziel der Netzwerküberwachung und wählt nur neu, wenn keines antwortet. Aus: Kein externer Host wird kontaktiert.
++RINT_96=IPv6-Internet mit einem Ping prüfen
++RINT_97=Ein: Bei jeder Prüfung pingt der Router zwei öffentliche IPv6-Resolver (Cloudflare, Google) und meldet IPv6-Internet als ausgefallen, wenn keiner antwortet. Aus: Er urteilt anhand der IPv6-Standardroute, und kein externer Host wird kontaktiert.
++RWDN_125=DNS-Resolver im Netzwerk
++RWDN_126=Die Adresse eines Resolvers im Hauptnetzwerk, der Nameserver selbst abfragt (zum Beispiel Unbound). Seine DNS-Anfragen (Port 53) passieren die ausgehenden Länderregeln, sodass Namen, die aus einem gesperrten Land bedient werden, weiterhin aufgelöst werden. Die Bedrohungsfeeds gelten weiterhin. Leer: keiner.
++RWDN_127=Der DNS-Resolver muss eine IPv4-Adresse sein, zum Beispiel 192.168.50.53.
++RLOG_165=Muster-Voreinstellungen wurden diesmal nicht ausgeführt: Die Seite hat sie beim letzten Öffnen nicht beendet, oder sie wurde mit nopat=1 geöffnet. Ändern oder löschen Sie das zu langsame Muster und öffnen Sie die Seite erneut.
++RVST_52=Nicht abgefragt. Mit Aktualisieren wird ein externer Server durch den Tunnel gefragt.
++RGK_62=Router-Dienste erlauben
++RGK_63=Router-Dienste verweigern
++RGK_64=Router-Dienste
++RGK_65=Geräte mit Nur Internet oder Gastpass erhalten vom Router selbst nur das Nötigste: eine Adresse, Namensauflösung und die Uhrzeit. USB-Freigaben, der Medienserver und das automatische Öffnen von Ports werden verweigert; die Anmeldeseite bleibt erreichbar. Um sie einem Gerät zu erlauben, wählen Sie in seiner Liste Router-Dienste erlauben.
++RVR_115=Nur IPv4: Der IPv6-Verkehr dieses Geräts folgt der Regel nicht. Reservieren Sie die Adresse in DHCP oder verwenden Sie eine MAC-Regel.
++RALR_99=Von dieser Warnung ausgenommene Geräte
++RALR_100=Blockierte Verbindungen dieser Geräte lösen die Warnung oben nie aus. Warden blockiert, protokolliert und zählt sie weiterhin. Gedacht für ein Gerät, das ständig gesperrte Adressen anspricht, etwa einen Torrent-Client. Ein Gerät wird an seiner MAC-Adresse erkannt.
++RALR_101=Kein Gerät ist ausgenommen.
++RTWK_58=Der Browser wechselt nur, wenn er dem HTTPS-Zertifikat des Routers für diesen Namen vertraut. Andernfalls bleibt er bei der eingegebenen Adresse.
+diff --git a/release/src/router/www/EN.dict b/release/src/router/www/EN.dict
+index 35729a2a975..9748eaf1f69 100644
+--- a/release/src/router/www/EN.dict
++++ b/release/src/router/www/EN.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Holds the whole WAN port at the upload figure above, so combined class t
+ RQOS_13=Guaranteed minimums
+ RQOS_14=Enforces the Min % column as a committed rate per class. Guarantees only matter under contention; they must total 85% or less.
+ RQOS_15=Trust DSCP marking
+-RQOS_16=Maps standard DiffServ classes from LAN devices (EF/CS5+ to Q1, AF4x to Q2, AF3x to Q3, CS1 scavenger to Q5) ahead of the default class. Your explicit rules always win. Off by default: any LAN host can influence its own priority when this is on.
++RQOS_16=Maps standard DiffServ classes from LAN devices (EF/CS5+ to Q1, AF4x to Q2, AF3x to Q3, CS1 scavenger to Q4) ahead of the default class. Your explicit rules always win. Off by default: any LAN host can influence its own priority when this is on.
+ RQOS_20=Order
+ RQOS_21=Class name
+ RQOS_22=Queue
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: a device tried to reach a blocked address
+ RALR_94=Dreadwatch: a device looked up a blocked name
+ RALR_95=No alert can come from this now: %1 is off.
+ RALR_96=No alert can come from this now: Warden does not block outbound connections.
+-RALR_97=Warden and Dreadwatch blocks: the first is reported at once, after that at most one alert an hour for each kind.
++RALR_97=Warden and Dreadwatch blocks: the first is reported within five minutes, after that at most one alert an hour for each kind.
+ RALR_98=New AiMesh node joined the mesh
+ RDSH_131=No port forwards
+ RDSH_132=%1 forward(s), each limited to a source
+@@ -9610,3 +9610,29 @@ RFW_440=not active now
+ RFW_441=Open ports and running programs that are not part of the firmware are listed too, a port once it has been open for two checks in a row. WAN, LAN or * shows where a port listens, not that it can be reached from the internet; auto stands for a port number that changes at every start. One that stops is not a change. A script is not seen as a program.
+ RFW_442=For an open port use listen: and for a program prog:, both with %1 only, for example listen:tcp LAN:8080 * or prog:/opt/*.
+ RFW_443=Not used: an open port or a program can only be set to %1.
++RDDN_60=Outside address lookup
++RDDN_61=Asks a public STUN server (Cloudflare, Google) for the outside address of this router at each Internet connect. Only needed for DDNS or UPnP when this router is behind another router. Off: no such server is contacted.
++RDDN_62=The Internet address of this router is a private one (it is behind another router) and Outside address lookup is off, so DDNS registers the private address. Switch the lookup on if the name must point to the outside address.
++RADM_106=Other names of this router
++RADM_107=Names this router is also reached by, separated by spaces (up to 8), for example a name in your own domain. A request to one of them is not logged as a request to a foreign name. The device name, the LAN domain and the names in the HTTPS certificate are known already.
++RADM_108=Enter up to 8 host names (letters, digits, dots, hyphens), each up to 63 characters, separated by spaces.
++RFW_444=List file
++RINT_93=Connection checks
++RINT_94=Confirm the PPPoE re-dial with a ping
++RINT_95=Once after a start, the router re-dials a PPPoE connection that stays connected but receives nothing (an old session the provider did not clear). On: it first pings 1.1.1.1, 8.8.8.8 and the network monitoring target and re-dials only when none answers. Off: no outside host is contacted.
++RINT_96=Check IPv6 internet with a ping
++RINT_97=On: at every check the router pings two public IPv6 resolvers (Cloudflare, Google) and reports IPv6 internet as down when neither answers. Off: it judges from the default IPv6 route, and no outside host is contacted.
++RWDN_125=DNS resolver on the network
++RWDN_126=The address of a resolver on the main network that asks name servers itself (Unbound, for example). Its DNS queries (port 53) pass the outbound country rules, so names served from a blocked country still resolve. The threat feeds still apply. Empty: none.
++RWDN_127=The DNS resolver must be one IPv4 address, such as 192.168.50.53.
++RLOG_165=Pattern presets were not run this time: the page did not finish them at its last opening, or it was opened with nopat=1. Change or delete the pattern that is too slow, then open the page again.
++RVST_52=Not looked up. Press Refresh to ask an outside server through the tunnel.
++RGK_62=Allow router services
++RGK_63=Refuse router services
++RGK_64=router services
++RGK_65=Internet-only and guest-pass devices get only the basics from the router itself: an address, name lookups and the time. USB shares, the media server and automatic port opening are refused; the sign-in page stays reachable. To let one device use them, choose Allow router services in its list.
++RVR_115=IPv4 only: this device's IPv6 traffic does not follow the rule. Reserve the address in DHCP, or use a MAC rule.
++RALR_99=Devices left out of this alert
++RALR_100=Blocked connections of these devices never raise the alert above. Warden still blocks, logs and counts them. Use it for a device that reaches for blocked addresses all day, such as a torrent client. A device is recognised by its MAC address.
++RALR_101=No device is left out.
++RTWK_58=The browser moves only when it trusts the router's HTTPS certificate for that name. Otherwise it stays on the address you typed.
+diff --git a/release/src/router/www/ES.dict b/release/src/router/www/ES.dict
+index d2697d35d8d..3156abb50e1 100644
+--- a/release/src/router/www/ES.dict
++++ b/release/src/router/www/ES.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Mantiene todo el puerto WAN en la cifra de subida de arriba, de modo que
+ RQOS_13=Mínimos garantizados
+ RQOS_14=Aplica la columna Mín % como tasa comprometida por clase. Las garantías solo importan bajo contención; deben sumar 85% o menos.
+ RQOS_15=Confiar en el marcado DSCP
+-RQOS_16=Asigna las clases DiffServ estándar de los dispositivos LAN (EF/CS5+ a Q1, AF4x a Q2, AF3x a Q3, CS1 scavenger a Q5) por delante de la clase por defecto. Tus reglas explícitas siempre ganan. Desactivado por defecto: con esto activado, cualquier host LAN puede influir en su propia prioridad.
++RQOS_16=Asigna las clases DiffServ estándar de los dispositivos LAN (EF/CS5+ a Q1, AF4x a Q2, AF3x a Q3, CS1 scavenger a Q4) por delante de la clase por defecto. Tus reglas explícitas siempre ganan. Desactivado por defecto: con esto activado, cualquier host LAN puede influir en su propia prioridad.
+ RQOS_20=Orden
+ RQOS_21=Nombre de clase
+ RQOS_22=Cola
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: un dispositivo intentó llegar a una dirección bloqueada
+ RALR_94=Dreadwatch: un dispositivo consultó un nombre bloqueado
+ RALR_95=Ahora no puede llegar ninguna alerta de esto: %1 está desactivado.
+ RALR_96=Ahora no puede llegar ninguna alerta de esto: Warden no bloquea las conexiones salientes.
+-RALR_97=Bloqueos de Warden y Dreadwatch: el primero se avisa al momento; después, como máximo una alerta por hora de cada tipo.
++RALR_97=Bloqueos de Warden y Dreadwatch: el primero se avisa en menos de cinco minutos; después, como máximo una alerta por hora de cada tipo.
+ RALR_98=Un nuevo nodo AiMesh se unió a la malla
+ RDSH_131=Sin reenvíos de puertos
+ RDSH_132=%1 reenvío(s), cada uno limitado a un origen
+@@ -9610,3 +9610,29 @@ RFW_440=no activo ahora
+ RFW_441=También se muestran los puertos abiertos y los programas en ejecución que no forman parte del firmware, un puerto cuando ha estado abierto en dos comprobaciones seguidas. WAN, LAN o * indica dónde escucha un puerto, no que se pueda alcanzar desde internet; auto representa un número de puerto que cambia en cada inicio. Que uno se detenga no es un cambio. Un script no se ve como programa.
+ RFW_442=Para un puerto abierto use listen: y para un programa prog:, ambos solo con %1, por ejemplo listen:tcp LAN:8080 * o prog:/opt/*.
+ RFW_443=No se usa: un puerto abierto o un programa solo se puede definir como %1.
++RDDN_60=Consulta de la dirección externa
++RDDN_61=Pregunta a un servidor STUN público (Cloudflare, Google) por la dirección externa de este router en cada conexión a Internet. Solo hace falta para DDNS o UPnP cuando este router está detrás de otro router. Desactivado: no se contacta con ningún servidor de este tipo.
++RDDN_62=La dirección de Internet de este router es privada (está detrás de otro router) y la Consulta de la dirección externa está desactivada, por lo que DDNS registra la dirección privada. Active la consulta si el nombre debe apuntar a la dirección externa.
++RADM_106=Otros nombres de este router
++RADM_107=Nombres con los que también se accede a este router, separados por espacios (hasta 8), por ejemplo un nombre de su propio dominio. Una solicitud a uno de ellos no se registra como una solicitud a un nombre ajeno. El nombre del dispositivo, el dominio LAN y los nombres del certificado HTTPS ya se conocen.
++RADM_108=Introduzca hasta 8 nombres de host (letras, dígitos, puntos, guiones), de hasta 63 caracteres cada uno, separados por espacios.
++RFW_444=Archivo de lista
++RINT_93=Comprobaciones de conexión
++RINT_94=Confirmar la remarcación PPPoE con un ping
++RINT_95=Una vez tras un inicio, el router vuelve a marcar una conexión PPPoE que sigue conectada pero no recibe nada (una sesión antigua que el proveedor no cerró). Activado: primero hace ping a 1.1.1.1, 8.8.8.8 y al destino de supervisión de red, y solo vuelve a marcar si ninguno responde. Desactivado: no se contacta con ningún host externo.
++RINT_96=Comprobar Internet IPv6 con un ping
++RINT_97=Activado: en cada comprobación el router hace ping a dos resolvedores IPv6 públicos (Cloudflare, Google) e informa de que Internet IPv6 está caído si ninguno responde. Desactivado: juzga a partir de la ruta IPv6 predeterminada y no se contacta con ningún host externo.
++RWDN_125=Resolvedor DNS de la red
++RWDN_126=La dirección de un resolvedor de la red principal que consulta por sí mismo los servidores de nombres (Unbound, por ejemplo). Sus consultas DNS (puerto 53) pasan las reglas de país salientes, de modo que los nombres servidos desde un país bloqueado se siguen resolviendo. Las fuentes de amenazas se siguen aplicando. Vacío: ninguno.
++RWDN_127=El resolvedor DNS debe ser una dirección IPv4, por ejemplo 192.168.50.53.
++RLOG_165=Los ajustes con patrones no se ejecutaron esta vez: la página no los terminó en su última apertura, o se abrió con nopat=1. Cambie o elimine el patrón demasiado lento y vuelva a abrir la página.
++RVST_52=No consultada. Pulse Actualizar para preguntar a un servidor externo a través del túnel.
++RGK_62=Permitir servicios del router
++RGK_63=Rechazar servicios del router
++RGK_64=servicios del router
++RGK_65=Los dispositivos con solo internet o pase de invitado reciben del propio router solo lo básico: una dirección, la resolución de nombres y la hora. Se rechazan los recursos USB compartidos, el servidor multimedia y la apertura automática de puertos; la página de inicio de sesión sigue accesible. Para permitírselos a un dispositivo, elija Permitir servicios del router en su lista.
++RVR_115=Solo IPv4: el tráfico IPv6 de este dispositivo no sigue la regla. Reserve la dirección en DHCP o use una regla MAC.
++RALR_99=Dispositivos excluidos de esta alerta
++RALR_100=Las conexiones bloqueadas de estos dispositivos nunca provocan la alerta anterior. Warden las sigue bloqueando, registrando y contando. Úselo para un dispositivo que contacta direcciones bloqueadas todo el día, como un cliente torrent. El dispositivo se reconoce por su dirección MAC.
++RALR_101=Ningún dispositivo está excluido.
++RTWK_58=El navegador solo cambia si confía en el certificado HTTPS del router para ese nombre. De lo contrario, permanece en la dirección que escribió.
+diff --git a/release/src/router/www/FI.dict b/release/src/router/www/FI.dict
+index df1907f4b64..5dec5450f90 100644
+--- a/release/src/router/www/FI.dict
++++ b/release/src/router/www/FI.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Pitää koko WAN-portin yllä olevassa lähetysluvussa, joten yhdistetty
+ RQOS_13=Taatut vähimmäismäärät
+ RQOS_14=Pakottaa Min %-sarakkeen sitovaksi nopeudeksi luokkaa kohti. Takuilla on merkitystä vain kilpailun aikana; niiden on oltava yhteensä enintään 85 %.
+ RQOS_15=Luota DSCP-merkintään
+-RQOS_16=Kartoittaa standardit DiffServ-luokat LAN-laitteilta (EF/CS5+ luokkaan Q1, AF4x luokkaan Q2, AF3x luokkaan Q3, CS1 scavenger luokkaan Q5) oletusluokan edelle. Omat sääntösi voittavat aina. Oletuksena pois: mikä tahansa LAN-laite voi vaikuttaa omaan prioriteettiinsa, kun tämä on päällä.
++RQOS_16=Kartoittaa standardit DiffServ-luokat LAN-laitteilta (EF/CS5+ luokkaan Q1, AF4x luokkaan Q2, AF3x luokkaan Q3, CS1 scavenger luokkaan Q4) oletusluokan edelle. Omat sääntösi voittavat aina. Oletuksena pois: mikä tahansa LAN-laite voi vaikuttaa omaan prioriteettiinsa, kun tämä on päällä.
+ RQOS_20=Järjestys
+ RQOS_21=Luokan nimi
+ RQOS_22=Jono
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: laite yritti tavoittaa estetyn osoitteen
+ RALR_94=Dreadwatch: laite haki estettyä nimeä
+ RALR_95=Tästä ei voi nyt tulla hälytystä: %1 on pois päältä.
+ RALR_96=Tästä ei voi nyt tulla hälytystä: Warden ei estä lähteviä yhteyksiä.
+-RALR_97=Wardenin ja Dreadwatchin estot: ensimmäinen ilmoitetaan heti, sen jälkeen enintään yksi hälytys tunnissa kustakin lajista.
++RALR_97=Wardenin ja Dreadwatchin estot: ensimmäinen ilmoitetaan viiden minuutin kuluessa, sen jälkeen enintään yksi hälytys tunnissa kustakin lajista.
+ RALR_98=Uusi AiMesh-solmu liittyi mesh-verkkoon
+ RDSH_131=Ei portinohjauksia
+ RDSH_132=%1 ohjausta, kukin rajattu lähteeseen
+@@ -9610,3 +9610,29 @@ RFW_440=ei käytössä nyt
+ RFW_441=Myös avoimet portit ja käynnissä olevat ohjelmat, jotka eivät kuulu laiteohjelmistoon, luetellaan, portti vasta kun se on ollut auki kahdessa peräkkäisessä tarkistuksessa. WAN, LAN tai * kertoo, missä portti kuuntelee, ei sitä, että siihen pääsee internetistä; auto tarkoittaa porttinumeroa, joka vaihtuu joka käynnistyksessä. Pysähtyminen ei ole muutos. Skriptiä ei nähdä ohjelmana.
+ RFW_442=Käytä avoimelle portille listen: ja ohjelmalle prog:, molemmat vain tilassa %1, esimerkiksi listen:tcp LAN:8080 * tai prog:/opt/*.
+ RFW_443=Ei käytetä: avoimen portin tai ohjelman tilaksi voi valita vain %1.
++RDDN_60=Ulkoisen osoitteen kysely
++RDDN_61=Kysyy julkiselta STUN-palvelimelta (Cloudflare, Google) tämän reitittimen ulkoista osoitetta aina, kun Internet-yhteys muodostetaan. Tarvitaan vain DDNS:ää tai UPnP:tä varten, kun tämä reititin on toisen reitittimen takana. Pois päältä: tällaiseen palvelimeen ei oteta yhteyttä.
++RDDN_62=Tämän reitittimen Internet-osoite on yksityinen (se on toisen reitittimen takana) ja Ulkoisen osoitteen kysely on pois päältä, joten DDNS rekisteröi yksityisen osoitteen. Ota kysely käyttöön, jos nimen on osoitettava ulkoiseen osoitteeseen.
++RADM_106=Reitittimen muut nimet
++RADM_107=Nimet, joilla tähän reitittimeen myös otetaan yhteys, välilyönnein eroteltuina (enintään 8), esimerkiksi oman verkkotunnuksesi nimi. Pyyntöä johonkin niistä ei kirjata pyynnöksi vieraaseen nimeen. Laitteen nimi, LAN-verkkotunnus ja HTTPS-varmenteen nimet tunnetaan jo.
++RADM_108=Anna enintään 8 isäntänimeä (kirjaimia, numeroita, pisteitä, yhdysmerkkejä), kukin enintään 63 merkkiä, välilyönnein eroteltuina.
++RFW_444=Luettelotiedosto
++RINT_93=Yhteyden tarkistukset
++RINT_94=Vahvista PPPoE-uudelleenyhdistys pingillä
++RINT_95=Kerran käynnistyksen jälkeen reititin muodostaa uudelleen PPPoE-yhteyden, joka pysyy yhdistettynä mutta ei vastaanota mitään (vanha istunto, jota palveluntarjoaja ei sulkenut). Päällä: se pingaa ensin osoitteita 1.1.1.1, 8.8.8.8 ja verkon valvonnan kohdetta ja yhdistää uudelleen vain, jos mikään ei vastaa. Pois: ulkoiseen isäntään ei oteta yhteyttä.
++RINT_96=Tarkista IPv6-internet pingillä
++RINT_97=Päällä: jokaisella tarkistuksella reititin pingaa kahta julkista IPv6-nimipalvelinta (Cloudflare, Google) ja ilmoittaa IPv6-internetin olevan poissa, jos kumpikaan ei vastaa. Pois: se arvioi IPv6-oletusreitin perusteella, eikä ulkoiseen isäntään oteta yhteyttä.
++RWDN_125=Verkon DNS-selvittäjä
++RWDN_126=Pääverkon sellaisen selvittäjän osoite, joka kysyy nimipalvelimilta itse (esimerkiksi Unbound). Sen DNS-kyselyt (portti 53) ohittavat lähtevän liikenteen maasäännöt, joten estetystä maasta tarjotut nimet selvitetään edelleen. Uhkasyötteet ovat yhä voimassa. Tyhjä: ei mitään.
++RWDN_127=DNS-selvittäjän on oltava yksi IPv4-osoite, esimerkiksi 192.168.50.53.
++RLOG_165=Mallia käyttäviä esiasetuksia ei ajettu tällä kertaa: sivu ei saanut niitä valmiiksi edellisellä avauskerralla, tai se avattiin valinnalla nopat=1. Muuta tai poista liian hidas malli ja avaa sivu uudelleen.
++RVST_52=Ei haettu. Paina Päivitä, niin osoite kysytään ulkoiselta palvelimelta tunnelin kautta.
++RGK_62=Salli reitittimen palvelut
++RGK_63=Estä reitittimen palvelut
++RGK_64=reitittimen palvelut
++RGK_65=Vain internet- ja vieraslupalaitteet saavat itse reitittimeltä vain perusasiat: osoitteen, nimihaut ja kellonajan. USB-jaot, mediapalvelin ja porttien automaattinen avaaminen estetään; kirjautumissivu pysyy tavoitettavissa. Salli ne yhdelle laitteelle valitsemalla sen luettelosta Salli reitittimen palvelut.
++RVR_115=Vain IPv4: laitteen IPv6-liikenne ei noudata sääntöä. Varaa osoite DHCP:ssä tai käytä MAC-sääntöä.
++RALR_99=Tästä hälytyksestä pois jätetyt laitteet
++RALR_100=Näiden laitteiden estetyt yhteydet eivät koskaan laukaise yllä olevaa hälytystä. Warden estää, kirjaa ja laskee ne edelleen. Käytä laitteelle, joka hakee estettyjä osoitteita koko päivän, kuten torrent-asiakasohjelmalle. Laite tunnistetaan MAC-osoitteesta.
++RALR_101=Yhtään laitetta ei ole jätetty pois.
++RTWK_58=Selain siirtyy vain, jos se luottaa reitittimen HTTPS-varmenteeseen tälle nimelle. Muuten se pysyy kirjoittamassasi osoitteessa.
+diff --git a/release/src/router/www/FR.dict b/release/src/router/www/FR.dict
+index f9f642d7ab8..343a17d9183 100644
+--- a/release/src/router/www/FR.dict
++++ b/release/src/router/www/FR.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Maintient tout le port WAN à la valeur d’upload ci-dessus, afin que l
+ RQOS_13=Minimums garantis
+ RQOS_14=Applique la colonne Min % comme débit engagé par classe. Les garanties ne comptent qu’en cas de contention ; elles doivent totaliser 85 % ou moins.
+ RQOS_15=Faire confiance au marquage DSCP
+-RQOS_16=Mappe les classes DiffServ standard des appareils LAN (EF/CS5+ vers Q1, AF4x vers Q2, AF3x vers Q3, scavenger CS1 vers Q5) avant la classe par défaut. Vos règles explicites l’emportent toujours. Désactivé par défaut : tout hôte LAN peut influencer sa propre priorité quand ceci est activé.
++RQOS_16=Mappe les classes DiffServ standard des appareils LAN (EF/CS5+ vers Q1, AF4x vers Q2, AF3x vers Q3, scavenger CS1 vers Q4) avant la classe par défaut. Vos règles explicites l’emportent toujours. Désactivé par défaut : tout hôte LAN peut influencer sa propre priorité quand ceci est activé.
+ RQOS_20=Ordre
+ RQOS_21=Nom de classe
+ RQOS_22=File
+@@ -9587,7 +9587,7 @@ RALR_93=Warden : un appareil a tenté de joindre une adresse bloquée
+ RALR_94=Dreadwatch : un appareil a demandé un nom bloqué
+ RALR_95=Aucune alerte possible pour le moment : %1 est désactivé.
+ RALR_96=Aucune alerte possible pour le moment : Warden ne bloque pas les connexions sortantes.
+-RALR_97=Blocages de Warden et Dreadwatch : le premier est signalé aussitôt, puis au plus une alerte par heure et par type.
++RALR_97=Blocages de Warden et Dreadwatch : le premier est signalé dans les cinq minutes, puis au plus une alerte par heure et par type.
+ RALR_98=Un nouveau nœud AiMesh a rejoint le réseau maillé
+ RDSH_131=Aucune redirection de port
+ RDSH_132=%1 redirection(s), chacune limitée à une source
+@@ -9610,3 +9610,29 @@ RFW_440=inactif pour le moment
+ RFW_441=Les ports ouverts et les programmes en cours qui ne font pas partie du firmware sont aussi listés, un port dès qu'il est resté ouvert lors de deux contrôles de suite. WAN, LAN ou * indique où un port écoute, pas qu'il est accessible depuis internet ; auto désigne un numéro de port qui change à chaque démarrage. Un arrêt n'est pas une modification. Un script n'est pas vu comme un programme.
+ RFW_442=Pour un port ouvert, utilisez listen: et pour un programme prog:, tous deux avec %1 uniquement, par exemple listen:tcp LAN:8080 * ou prog:/opt/*.
+ RFW_443=Non utilisé : un port ouvert ou un programme ne peut être réglé que sur %1.
++RDDN_60=Recherche de l'adresse externe
++RDDN_61=Demande à un serveur STUN public (Cloudflare, Google) l'adresse externe de ce routeur à chaque connexion à Internet. Nécessaire seulement pour DDNS ou UPnP quand ce routeur est derrière un autre routeur. Désactivé : aucun serveur de ce type n'est contacté.
++RDDN_62=L'adresse Internet de ce routeur est privée (il est derrière un autre routeur) et la Recherche de l'adresse externe est désactivée : DDNS enregistre donc l'adresse privée. Activez la recherche si le nom doit pointer vers l'adresse externe.
++RADM_106=Autres noms de ce routeur
++RADM_107=Noms par lesquels ce routeur est aussi joint, séparés par des espaces (8 au maximum), par exemple un nom dans votre propre domaine. Une requête vers l'un d'eux n'est pas journalisée comme une requête vers un nom étranger. Le nom de l'appareil, le domaine LAN et les noms du certificat HTTPS sont déjà connus.
++RADM_108=Saisissez jusqu'à 8 noms d'hôte (lettres, chiffres, points, tirets), de 63 caractères au plus chacun, séparés par des espaces.
++RFW_444=Fichier de liste
++RINT_93=Vérifications de connexion
++RINT_94=Confirmer la renumérotation PPPoE par un ping
++RINT_95=Une fois après un démarrage, le routeur renumérote une connexion PPPoE qui reste connectée mais ne reçoit rien (une ancienne session que le fournisseur n'a pas fermée). Activé : il envoie d'abord un ping à 1.1.1.1, 8.8.8.8 et à la cible de surveillance réseau, et ne renumérote que si aucun ne répond. Désactivé : aucun hôte extérieur n'est contacté.
++RINT_96=Vérifier Internet IPv6 par un ping
++RINT_97=Activé : à chaque vérification, le routeur envoie un ping à deux résolveurs IPv6 publics (Cloudflare, Google) et signale Internet IPv6 comme coupé si aucun ne répond. Désactivé : il juge d'après la route IPv6 par défaut, et aucun hôte extérieur n'est contacté.
++RWDN_125=Résolveur DNS du réseau
++RWDN_126=L'adresse d'un résolveur du réseau principal qui interroge lui-même les serveurs de noms (Unbound, par exemple). Ses requêtes DNS (port 53) passent les règles de pays sortantes, de sorte que les noms servis depuis un pays bloqué sont toujours résolus. Les flux de menaces s'appliquent toujours. Vide : aucun.
++RWDN_127=Le résolveur DNS doit être une adresse IPv4, par exemple 192.168.50.53.
++RLOG_165=Les préréglages à motifs n'ont pas été exécutés cette fois : la page ne les a pas terminés à sa dernière ouverture, ou elle a été ouverte avec nopat=1. Modifiez ou supprimez le motif trop lent, puis rouvrez la page.
++RVST_52=Non recherchée. Appuyez sur Actualiser pour interroger un serveur externe à travers le tunnel.
++RGK_62=Autoriser les services du routeur
++RGK_63=Refuser les services du routeur
++RGK_64=services du routeur
++RGK_65=Les appareils en internet seul ou avec un pass invité ne reçoivent du routeur lui-même que l'essentiel : une adresse, la résolution de noms et l'heure. Les partages USB, le serveur multimédia et l'ouverture automatique de ports sont refusés ; la page de connexion reste accessible. Pour les autoriser à un appareil, choisissez Autoriser les services du routeur dans sa liste.
++RVR_115=IPv4 uniquement : le trafic IPv6 de cet appareil ne suit pas la règle. Réservez l'adresse dans DHCP ou utilisez une règle MAC.
++RALR_99=Appareils exclus de cette alerte
++RALR_100=Les connexions bloquées de ces appareils ne déclenchent jamais l'alerte ci-dessus. Warden continue de les bloquer, de les journaliser et de les compter. À utiliser pour un appareil qui contacte sans cesse des adresses bloquées, comme un client torrent. Un appareil est reconnu à son adresse MAC.
++RALR_101=Aucun appareil n'est exclu.
++RTWK_58=Le navigateur ne bascule que s'il fait confiance au certificat HTTPS du routeur pour ce nom. Sinon, il reste sur l'adresse saisie.
+diff --git a/release/src/router/www/HU.dict b/release/src/router/www/HU.dict
+index f4fff1471a3..7264167d9da 100644
+--- a/release/src/router/www/HU.dict
++++ b/release/src/router/www/HU.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=A teljes WAN portot a fenti feltöltési értéken tartja, így az oszt
+ RQOS_13=Garantált minimumok
+ RQOS_14=A Min % oszlopot lekötött sebességként érvényesíti osztályonként. A garanciák csak versengés esetén számítanak; összegük legfeljebb 85% lehet.
+ RQOS_15=DSCP jelölés megbízása
+-RQOS_16=A LAN eszközök szabványos DiffServ osztályait rendeli (EF/CS5+ a Q1-hez, AF4x a Q2-höz, AF3x a Q3-hoz, CS1 scavenger a Q5-höz) az alapértelmezett osztály elé. Az Ön explicit szabályai mindig győznek. Alapból ki: ha be van kapcsolva, bármely LAN gép befolyásolhatja saját prioritását.
++RQOS_16=A LAN eszközök szabványos DiffServ osztályait rendeli (EF/CS5+ a Q1-hez, AF4x a Q2-höz, AF3x a Q3-hoz, CS1 scavenger a Q4-höz) az alapértelmezett osztály elé. Az Ön explicit szabályai mindig győznek. Alapból ki: ha be van kapcsolva, bármely LAN gép befolyásolhatja saját prioritását.
+ RQOS_20=Sorrend
+ RQOS_21=Osztály neve
+ RQOS_22=Sor
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: egy eszköz próbált elérni egy tiltott címet
+ RALR_94=Dreadwatch: egy eszköz tiltott nevet kérdezett le
+ RALR_95=Innen most nem jöhet riasztás: %1 ki van kapcsolva.
+ RALR_96=Innen most nem jöhet riasztás: a Warden nem tiltja a kimenő kapcsolatokat.
+-RALR_97=A Warden és a Dreadwatch tiltásai: az elsőről azonnal jön riasztás, utána fajtánként legfeljebb óránként egy.
++RALR_97=A Warden és a Dreadwatch tiltásai: az elsőről öt percen belül jön riasztás, utána fajtánként legfeljebb óránként egy.
+ RALR_98=Új AiMesh-csomópont csatlakozott a mesh hálózathoz
+ RDSH_131=Nincs porttovábbítás
+ RDSH_132=%1 továbbítás, mindegyik egy forrásra korlátozva
+@@ -9610,3 +9610,29 @@ RFW_440=most nem aktív
+ RFW_441=A nyitott portok és a firmware-hez nem tartozó futó programok is megjelennek, egy port akkor, ha két egymást követő ellenőrzéskor nyitva volt. A WAN, LAN vagy * azt mutatja, hol figyel a port, nem azt, hogy az internetről elérhető; az auto olyan portszámot jelent, amely minden indításkor változik. A leállás nem változás. A szkript nem jelenik meg programként.
+ RFW_442=Nyitott porthoz a listen:, programhoz a prog: használható, mindkettő csak ezzel: %1, például listen:tcp LAN:8080 * vagy prog:/opt/*.
+ RFW_443=Nincs használatban: nyitott port vagy program csak erre állítható: %1.
++RDDN_60=Külső cím lekérdezése
++RDDN_61=Minden internetkapcsolódáskor megkérdez egy nyilvános STUN-kiszolgálót (Cloudflare, Google) a router külső címéről. Csak DDNS-hez vagy UPnP-hez szükséges, ha ez a router egy másik router mögött van. Kikapcsolva: a router nem keres meg ilyen kiszolgálót.
++RDDN_62=A router internetcíme privát cím (egy másik router mögött van), és a Külső cím lekérdezése ki van kapcsolva, ezért a DDNS a privát címet jegyzi be. Kapcsolja be a lekérdezést, ha a névnek a külső címre kell mutatnia.
++RADM_106=A router további nevei
++RADM_107=Nevek, amelyeken ez a router is elérhető, szóközzel elválasztva (legfeljebb 8), például egy név a saját tartományában. Az ezekre irányuló kérést a rendszer nem naplózza idegen névre irányuló kérésként. Az eszköz neve, a LAN-tartomány és a HTTPS-tanúsítvány nevei már ismertek.
++RADM_108=Legfeljebb 8 gazdanevet adjon meg (betűk, számjegyek, pontok, kötőjelek), egyenként legfeljebb 63 karakterrel, szóközzel elválasztva.
++RFW_444=Listafájl
++RINT_93=Kapcsolatellenőrzések
++RINT_94=A PPPoE újratárcsázás megerősítése pinggel
++RINT_95=Indítás után egyszer a router újratárcsáz egy olyan PPPoE-kapcsolatot, amely csatlakozva marad, de semmit sem fogad (egy régi munkamenet, amelyet a szolgáltató nem zárt le). Be: előbb pingeli az 1.1.1.1, a 8.8.8.8 címet és a hálózatfigyelés célját, és csak akkor tárcsáz újra, ha egyik sem válaszol. Ki: nem keres meg külső gépet.
++RINT_96=Az IPv6-internet ellenőrzése pinggel
++RINT_97=Be: minden ellenőrzéskor a router pingel két nyilvános IPv6-feloldót (Cloudflare, Google), és jelzi, hogy az IPv6-internet nem működik, ha egyik sem válaszol. Ki: az alapértelmezett IPv6-útvonal alapján ítél, és nem keres meg külső gépet.
++RWDN_125=DNS-feloldó a hálózaton
++RWDN_126=Egy, a fő hálózaton lévő feloldó címe, amely maga kérdezi a névkiszolgálókat (például Unbound). DNS-lekérdezései (53-as port) átjutnak a kimenő országszabályokon, így a tiltott országból kiszolgált nevek továbbra is feloldódnak. A fenyegetéslisták továbbra is érvényesek. Üres: nincs.
++RWDN_127=A DNS-feloldónak egyetlen IPv4-címnek kell lennie, például 192.168.50.53.
++RLOG_165=A mintás előbeállítások ezúttal nem futottak le: az oldal a legutóbbi megnyitáskor nem fejezte be őket, vagy a nopat=1 beállítással nyitották meg. Módosítsa vagy törölje a túl lassú mintát, majd nyissa meg újra az oldalt.
++RVST_52=Nincs lekérdezve. A Frissítés gombbal az alagúton át egy külső kiszolgálótól kérdezhető le.
++RGK_62=Router szolgáltatásainak engedélyezése
++RGK_63=Router szolgáltatásainak tiltása
++RGK_64=router szolgáltatásai
++RGK_65=A csak internetes és a vendégbelépős eszközök magától a routertől csak az alapokat kapják meg: címet, névfeloldást és pontos időt. Az USB-megosztások, a médiaszerver és az automatikus portnyitás tiltva van; a bejelentkezési oldal elérhető marad. Ha egy eszköznek engedélyezné ezeket, válassza a listájában a Router szolgáltatásainak engedélyezése lehetőséget.
++RVR_115=Csak IPv4: az eszköz IPv6-forgalma nem követi a szabályt. Foglalja le a címet a DHCP-ben, vagy használjon MAC-szabályt.
++RALR_99=A riasztásból kihagyott eszközök
++RALR_100=Ezeknek az eszközöknek a blokkolt kapcsolatai soha nem váltják ki a fenti riasztást. A Warden továbbra is blokkolja, naplózza és számolja őket. Olyan eszközhöz való, amely egész nap tiltott címeket próbál elérni, például egy torrentkliens. Az eszközt a MAC-címe azonosítja.
++RALR_101=Nincs kihagyott eszköz.
++RTWK_58=A böngésző csak akkor vált át, ha megbízik a router ehhez a névhez tartozó HTTPS-tanúsítványában. Ellenkező esetben a beírt címen marad.
+diff --git a/release/src/router/www/IT.dict b/release/src/router/www/IT.dict
+index e0af4827931..765399812de 100644
+--- a/release/src/router/www/IT.dict
++++ b/release/src/router/www/IT.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Mantiene l’intera porta WAN al valore di upload sopra, così il traffi
+ RQOS_13=Minimi garantiti
+ RQOS_14=Impone la colonna Min % come velocità impegnata per classe. Le garanzie contano solo sotto contesa; devono totalizzare 85% o meno.
+ RQOS_15=Fidati della marcatura DSCP
+-RQOS_16=Mappa le classi DiffServ standard dai dispositivi LAN (EF/CS5+ a Q1, AF4x a Q2, AF3x a Q3, CS1 scavenger a Q5) prima della classe predefinita. Le tue regole esplicite vincono sempre. Disattivo per impostazione predefinita: qualsiasi host LAN può influenzare la propria priorità quando questo è attivo.
++RQOS_16=Mappa le classi DiffServ standard dai dispositivi LAN (EF/CS5+ a Q1, AF4x a Q2, AF3x a Q3, CS1 scavenger a Q4) prima della classe predefinita. Le tue regole esplicite vincono sempre. Disattivo per impostazione predefinita: qualsiasi host LAN può influenzare la propria priorità quando questo è attivo.
+ RQOS_20=Ordine
+ RQOS_21=Nome classe
+ RQOS_22=Coda
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: un dispositivo ha tentato di raggiungere un indirizzo bloccato
+ RALR_94=Dreadwatch: un dispositivo ha cercato un nome bloccato
+ RALR_95=Al momento non può arrivare alcun avviso: %1 è disattivato.
+ RALR_96=Al momento non può arrivare alcun avviso: Warden non blocca le connessioni in uscita.
+-RALR_97=Blocchi di Warden e Dreadwatch: il primo viene segnalato subito, poi al massimo un avviso all'ora per ogni tipo.
++RALR_97=Blocchi di Warden e Dreadwatch: il primo viene segnalato entro cinque minuti, poi al massimo un avviso all'ora per ogni tipo.
+ RALR_98=Un nuovo nodo AiMesh si è unito alla rete mesh
+ RDSH_131=Nessun inoltro di porte
+ RDSH_132=%1 inoltri, ciascuno limitato a un'origine
+@@ -9610,3 +9610,29 @@ RFW_440=ora non attivo
+ RFW_441=Sono elencati anche le porte aperte e i programmi in esecuzione che non fanno parte del firmware, una porta dopo che è rimasta aperta in due controlli di seguito. WAN, LAN o * indica dove una porta è in ascolto, non che sia raggiungibile da internet; auto indica un numero di porta che cambia a ogni avvio. Un arresto non è una modifica. Uno script non viene visto come programma.
+ RFW_442=Per una porta aperta usare listen: e per un programma prog:, entrambi solo con %1, ad esempio listen:tcp LAN:8080 * o prog:/opt/*.
+ RFW_443=Non usata: una porta aperta o un programma può essere impostato solo su %1.
++RDDN_60=Ricerca dell'indirizzo esterno
++RDDN_61=Chiede a un server STUN pubblico (Cloudflare, Google) l'indirizzo esterno di questo router a ogni connessione a Internet. Serve solo per DDNS o UPnP quando questo router si trova dietro un altro router. Disattivata: nessun server di questo tipo viene contattato.
++RDDN_62=L'indirizzo Internet di questo router è privato (si trova dietro un altro router) e la Ricerca dell'indirizzo esterno è disattivata, quindi DDNS registra l'indirizzo privato. Attiva la ricerca se il nome deve puntare all'indirizzo esterno.
++RADM_106=Altri nomi di questo router
++RADM_107=Nomi con cui si raggiunge anche questo router, separati da spazi (fino a 8), ad esempio un nome nel proprio dominio. Una richiesta a uno di essi non viene registrata come richiesta a un nome estraneo. Il nome del dispositivo, il dominio LAN e i nomi del certificato HTTPS sono già noti.
++RADM_108=Inserire fino a 8 nomi host (lettere, cifre, punti, trattini), di massimo 63 caratteri ciascuno, separati da spazi.
++RFW_444=File di elenco
++RINT_93=Controlli della connessione
++RINT_94=Confermare la ricomposizione PPPoE con un ping
++RINT_95=Una volta dopo un avvio, il router ricompone una connessione PPPoE che resta connessa ma non riceve nulla (una vecchia sessione che il provider non ha chiuso). Attivo: prima invia un ping a 1.1.1.1, 8.8.8.8 e alla destinazione del monitoraggio di rete e ricompone solo se nessuno risponde. Disattivo: nessun host esterno viene contattato.
++RINT_96=Controllare Internet IPv6 con un ping
++RINT_97=Attivo: a ogni controllo il router invia un ping a due resolver IPv6 pubblici (Cloudflare, Google) e segnala Internet IPv6 come non disponibile se nessuno risponde. Disattivo: giudica in base alla route IPv6 predefinita e nessun host esterno viene contattato.
++RWDN_125=Resolver DNS della rete
++RWDN_126=L'indirizzo di un resolver della rete principale che interroga da sé i server dei nomi (Unbound, ad esempio). Le sue query DNS (porta 53) superano le regole per paese in uscita, così i nomi serviti da un paese bloccato vengono comunque risolti. I feed delle minacce si applicano ancora. Vuoto: nessuno.
++RWDN_127=Il resolver DNS deve essere un indirizzo IPv4, ad esempio 192.168.50.53.
++RLOG_165=Le preimpostazioni con modelli non sono state eseguite questa volta: la pagina non le ha completate all'ultima apertura, oppure è stata aperta con nopat=1. Modificare o eliminare il modello troppo lento, poi riaprire la pagina.
++RVST_52=Non cercato. Premere Aggiorna per chiedere a un server esterno attraverso il tunnel.
++RGK_62=Consenti i servizi del router
++RGK_63=Rifiuta i servizi del router
++RGK_64=servizi del router
++RGK_65=I dispositivi con solo internet o pass ospite ricevono dal router stesso solo l'essenziale: un indirizzo, la risoluzione dei nomi e l'ora. Le condivisioni USB, il server multimediale e l'apertura automatica delle porte sono rifiutati; la pagina di accesso resta raggiungibile. Per consentirli a un dispositivo, scegli Consenti i servizi del router nel suo elenco.
++RVR_115=Solo IPv4: il traffico IPv6 di questo dispositivo non segue la regola. Riserva l'indirizzo in DHCP o usa una regola MAC.
++RALR_99=Dispositivi esclusi da questo avviso
++RALR_100=Le connessioni bloccate di questi dispositivi non generano mai l'avviso qui sopra. Warden continua a bloccarle, registrarle e contarle. Da usare per un dispositivo che contatta indirizzi bloccati tutto il giorno, come un client torrent. Un dispositivo è riconosciuto dal suo indirizzo MAC.
++RALR_101=Nessun dispositivo è escluso.
++RTWK_58=Il browser passa solo se considera attendibile il certificato HTTPS del router per quel nome. Altrimenti resta sull'indirizzo digitato.
+diff --git a/release/src/router/www/JP.dict b/release/src/router/www/JP.dict
+index 6716d087e93..62f08b50bda 100644
+--- a/release/src/router/www/JP.dict
++++ b/release/src/router/www/JP.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=WANポート全体を上のアップロード値に抑え、複数クラ
+ RQOS_13=保証最小値
+ RQOS_14=最小%列をクラスごとの確約レートとして強制します。保証は競合時のみ意味を持ち、合計は85%以下である必要があります。
+ RQOS_15=DSCPマーキングを信頼
+-RQOS_16=LANデバイスからの標準DiffServクラス（EF/CS5+をQ1、AF4xをQ2、AF3xをQ3、CS1スカベンジャーをQ5）を既定クラスより優先してマッピングします。明示的なルールが常に優先されます。既定でオフ: オンにすると任意のLANホストが自身の優先度に影響を与えられます。
++RQOS_16=LANデバイスからの標準DiffServクラス（EF/CS5+をQ1、AF4xをQ2、AF3xをQ3、CS1スカベンジャーをQ4）を既定クラスより優先してマッピングします。明示的なルールが常に優先されます。既定でオフ: オンにすると任意のLANホストが自身の優先度に影響を与えられます。
+ RQOS_20=順序
+ RQOS_21=クラス名
+ RQOS_22=キュー
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: デバイスがブロック対象のアドレスに接続しよ
+ RALR_94=Dreadwatch: デバイスがブロック対象の名前を検索しました
+ RALR_95=現在この通知は届きません: %1 がオフです。
+ RALR_96=現在この通知は届きません: Warden は外向きの接続をブロックしていません。
+-RALR_97=Warden と Dreadwatch のブロック: 最初の 1 件はすぐに通知し、その後は種類ごとに 1 時間に 1 件までです。
++RALR_97=Warden と Dreadwatch のブロック: 最初の 1 件は 5 分以内に通知し、その後は種類ごとに 1 時間に 1 件までです。
+ RALR_98=新しい AiMesh ノードがメッシュに参加しました
+ RDSH_131=ポート転送なし
+ RDSH_132=%1 件の転送、すべて送信元を制限
+@@ -9610,3 +9610,29 @@ RFW_440=現在は停止中
+ RFW_441=ファームウェアに含まれない実行中のプログラムと、開いているポートも一覧に表示します。ポートは 2 回続けての確認で開いていた場合に表示します。WAN、LAN、* はポートが待ち受ける場所を示すもので、インターネットから届くという意味ではありません。auto は起動のたびに変わるポート番号を表します。停止は変更とみなしません。スクリプトはプログラムとして表示されません。
+ RFW_442=開いているポートには listen:、プログラムには prog: を使います。どちらも %1 のみで、例: listen:tcp LAN:8080 * または prog:/opt/*。
+ RFW_443=使われません: 開いているポートとプログラムに設定できるのは %1 だけです。
++RDDN_60=外部アドレスの確認
++RDDN_61=インターネットに接続するたびに、公開 STUN サーバー（Cloudflare、Google）にこのルーターの外部アドレスを問い合わせます。このルーターが別のルーターの内側にある場合に、DDNS または UPnP のためにのみ必要です。オフの場合、このようなサーバーには接続しません。
++RDDN_62=このルーターのインターネットアドレスはプライベートアドレスで（別のルーターの内側にあります）、外部アドレスの確認がオフのため、DDNS にはプライベートアドレスが登録されます。名前を外部アドレスに向ける必要がある場合は、確認をオンにしてください。
++RADM_106=このルーターの別名
++RADM_107=このルーターに接続する際に使う別の名前をスペースで区切って入力します（最大 8 個）。例: ご自身のドメインの名前。これらの名前へのリクエストは、外部の名前へのリクエストとしてログに記録されません。デバイス名、LAN ドメイン、HTTPS 証明書内の名前はすでに認識されています。
++RADM_108=ホスト名（英字、数字、ドット、ハイフン）を最大 8 個、各 63 文字以内で、スペースで区切って入力してください。
++RFW_444=リストファイル
++RINT_93=接続チェック
++RINT_94=PPPoE の再接続を ping で確認する
++RINT_95=起動後に一度だけ、接続状態のまま何も受信しない PPPoE 接続（プロバイダーが閉じなかった古いセッション）をルーターが再接続します。オン: まず 1.1.1.1、8.8.8.8 とネットワーク監視の対象に ping を送り、どれも応答しない場合にのみ再接続します。オフ: 外部のホストには接続しません。
++RINT_96=IPv6 インターネットを ping で確認する
++RINT_97=オン: 確認のたびにルーターが 2 つの公開 IPv6 リゾルバー（Cloudflare、Google）に ping を送り、どちらも応答しない場合は IPv6 インターネットが停止していると報告します。オフ: IPv6 のデフォルトルートで判断し、外部のホストには接続しません。
++RWDN_125=ネットワーク上の DNS リゾルバー
++RWDN_126=ネームサーバーに自ら問い合わせるメインネットワーク上のリゾルバー（Unbound など）のアドレス。その DNS クエリ（ポート 53）は送信方向の国別ルールを通過するため、ブロックされた国から提供される名前も引き続き解決されます。脅威フィードは引き続き適用されます。空欄: なし。
++RWDN_127=DNS リゾルバーは 1 つの IPv4 アドレスで指定してください（例: 192.168.50.53）。
++RLOG_165=今回はパターンのプリセットを実行しませんでした。前回このページを開いたときに処理が終わらなかったか、nopat=1 を付けて開かれました。遅すぎるパターンを変更または削除してから、ページを開き直してください。
++RVST_52=未取得です。更新を押すと、トンネル経由で外部サーバーに問い合わせます。
++RGK_62=ルーターのサービスを許可
++RGK_63=ルーターのサービスを拒否
++RGK_64=ルーターのサービス
++RGK_65=インターネットのみのデバイスとゲストパスのデバイスがルーター自体から受けられるのは、アドレス、名前解決、時刻という基本的なものだけです。USB 共有、メディアサーバー、自動ポート開放は拒否されます。ログインページには引き続きアクセスできます。特定のデバイスに許可するには、そのリストで「ルーターのサービスを許可」を選択してください。
++RVR_115=IPv4 のみ:このデバイスの IPv6 通信はルールに従いません。DHCP でアドレスを予約するか、MAC ルールを使用してください。
++RALR_99=このアラートから除外するデバイス
++RALR_100=これらのデバイスのブロックされた接続は、上のアラートを発生させません。Warden は引き続きブロック、記録、集計します。トレントクライアントなど、一日中ブロック対象のアドレスに接続しようとするデバイスに使用します。デバイスは MAC アドレスで識別されます。
++RALR_101=除外されたデバイスはありません。
++RTWK_58=ブラウザーは、その名前に対するルーターの HTTPS 証明書を信頼している場合にのみ切り替わります。それ以外の場合は、入力したアドレスのままです。
+diff --git a/release/src/router/www/KR.dict b/release/src/router/www/KR.dict
+index 9ff48d045c1..0d604229518 100644
+--- a/release/src/router/www/KR.dict
++++ b/release/src/router/www/KR.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=WAN 포트 전체를 위 업로드 값으로 유지하여, 여러 클래
+ RQOS_13=보장 최소치
+ RQOS_14=최소 % 열을 클래스별 확정 속도로 적용합니다. 보장은 경합 시에만 의미가 있으며, 합계가 85% 이하여야 합니다.
+ RQOS_15=DSCP 마킹 신뢰
+-RQOS_16=LAN 장치의 표준 DiffServ 클래스(EF/CS5+는 Q1, AF4x는 Q2, AF3x는 Q3, CS1 스캐빈저는 Q5)를 기본 클래스보다 앞서 매핑합니다. 명시적 규칙이 항상 우선합니다. 기본값은 꺼짐: 켜면 모든 LAN 호스트가 자신의 우선순위에 영향을 줄 수 있습니다.
++RQOS_16=LAN 장치의 표준 DiffServ 클래스(EF/CS5+는 Q1, AF4x는 Q2, AF3x는 Q3, CS1 스캐빈저는 Q4)를 기본 클래스보다 앞서 매핑합니다. 명시적 규칙이 항상 우선합니다. 기본값은 꺼짐: 켜면 모든 LAN 호스트가 자신의 우선순위에 영향을 줄 수 있습니다.
+ RQOS_20=순서
+ RQOS_21=클래스 이름
+ RQOS_22=큐
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: 기기가 차단된 주소에 연결하려고 했습니다
+ RALR_94=Dreadwatch: 기기가 차단된 이름을 조회했습니다
+ RALR_95=지금은 이 알림이 올 수 없습니다: %1 꺼짐.
+ RALR_96=지금은 이 알림이 올 수 없습니다: Warden이 나가는 연결을 차단하지 않습니다.
+-RALR_97=Warden 및 Dreadwatch 차단: 첫 번째는 바로 알리고, 그 후에는 종류별로 한 시간에 최대 한 번 알립니다.
++RALR_97=Warden 및 Dreadwatch 차단: 첫 번째는 5분 안에 알리고, 그 후에는 종류별로 한 시간에 최대 한 번 알립니다.
+ RALR_98=새 AiMesh 노드가 메시에 참여했습니다
+ RDSH_131=포트 포워딩 없음
+ RDSH_132=포워딩 %1개, 모두 소스 제한됨
+@@ -9610,3 +9610,29 @@ RFW_440=현재 비활성
+ RFW_441=열린 포트와 펌웨어에 속하지 않는 실행 중인 프로그램도 표시됩니다. 포트는 두 번 연속 확인에서 열려 있을 때 표시됩니다. WAN, LAN 또는 *는 포트가 수신 대기하는 위치이며 인터넷에서 접근할 수 있다는 뜻이 아닙니다. auto는 시작할 때마다 바뀌는 포트 번호를 뜻합니다. 중지된 것은 변경이 아닙니다. 스크립트는 프로그램으로 표시되지 않습니다.
+ RFW_442=열린 포트에는 listen:, 프로그램에는 prog:를 사용하며 둘 다 %1만 가능합니다. 예: listen:tcp LAN:8080 * 또는 prog:/opt/*.
+ RFW_443=사용되지 않음: 열린 포트나 프로그램은 %1(으)로만 설정할 수 있습니다.
++RDDN_60=외부 주소 확인
++RDDN_61=인터넷에 연결할 때마다 공개 STUN 서버(Cloudflare, Google)에 이 라우터의 외부 주소를 문의합니다. 이 라우터가 다른 라우터 뒤에 있을 때 DDNS 또는 UPnP에만 필요합니다. 끄면 이러한 서버에 연결하지 않습니다.
++RDDN_62=이 라우터의 인터넷 주소는 사설 주소이며(다른 라우터 뒤에 있음) 외부 주소 확인이 꺼져 있어 DDNS가 사설 주소를 등록합니다. 이름이 외부 주소를 가리켜야 한다면 확인을 켜십시오.
++RADM_106=이 라우터의 다른 이름
++RADM_107=이 라우터에 접속할 때 사용하는 다른 이름을 공백으로 구분하여 입력합니다(최대 8개). 예: 사용자 소유 도메인의 이름. 이 이름에 대한 요청은 외부 이름에 대한 요청으로 기록되지 않습니다. 장치 이름, LAN 도메인 및 HTTPS 인증서의 이름은 이미 인식됩니다.
++RADM_108=호스트 이름(문자, 숫자, 점, 하이픈)을 최대 8개, 각각 63자 이내로 공백으로 구분하여 입력하십시오.
++RFW_444=목록 파일
++RINT_93=연결 확인
++RINT_94=PPPoE 재연결을 ping으로 확인
++RINT_95=시작 후 한 번, 라우터는 연결 상태는 유지되지만 아무것도 수신하지 않는 PPPoE 연결(공급자가 닫지 않은 이전 세션)을 다시 연결합니다. 켜기: 먼저 1.1.1.1, 8.8.8.8 및 네트워크 모니터링 대상에 ping을 보내고, 아무도 응답하지 않을 때만 다시 연결합니다. 끄기: 외부 호스트에 연결하지 않습니다.
++RINT_96=IPv6 인터넷을 ping으로 확인
++RINT_97=켜기: 확인할 때마다 라우터가 두 개의 공용 IPv6 확인자(Cloudflare, Google)에 ping을 보내고, 둘 다 응답하지 않으면 IPv6 인터넷이 끊긴 것으로 보고합니다. 끄기: 기본 IPv6 경로로 판단하며 외부 호스트에 연결하지 않습니다.
++RWDN_125=네트워크의 DNS 확인자
++RWDN_126=이름 서버에 직접 질의하는 메인 네트워크의 확인자(예: Unbound) 주소입니다. 그 DNS 질의(포트 53)는 나가는 국가 규칙을 통과하므로 차단된 국가에서 제공되는 이름도 계속 확인됩니다. 위협 피드는 계속 적용됩니다. 비워 두면: 없음.
++RWDN_127=DNS 확인자는 하나의 IPv4 주소여야 합니다(예: 192.168.50.53).
++RLOG_165=이번에는 패턴 프리셋을 실행하지 않았습니다. 지난번에 페이지를 열었을 때 처리가 끝나지 않았거나 nopat=1로 열렸습니다. 너무 느린 패턴을 바꾸거나 삭제한 다음 페이지를 다시 여십시오.
++RVST_52=조회하지 않았습니다. 새로 고침을 누르면 터널을 통해 외부 서버에 질의합니다.
++RGK_62=라우터 서비스 허용
++RGK_63=라우터 서비스 거부
++RGK_64=라우터 서비스
++RGK_65=인터넷 전용 및 게스트 패스 장치는 라우터 자체에서 주소, 이름 조회, 시간 같은 기본 기능만 받습니다. USB 공유, 미디어 서버, 자동 포트 열기는 거부되며 로그인 페이지에는 계속 접근할 수 있습니다. 특정 장치에 허용하려면 해당 장치의 목록에서 라우터 서비스 허용을 선택하세요.
++RVR_115=IPv4 전용: 이 장치의 IPv6 트래픽은 규칙을 따르지 않습니다. DHCP에서 주소를 예약하거나 MAC 규칙을 사용하세요.
++RALR_99=이 알림에서 제외된 장치
++RALR_100=이 장치들의 차단된 연결은 위 알림을 발생시키지 않습니다. Warden은 계속 차단하고 기록하고 집계합니다. 토렌트 클라이언트처럼 하루 종일 차단된 주소에 접속하려는 장치에 사용하세요. 장치는 MAC 주소로 식별됩니다.
++RALR_101=제외된 장치가 없습니다.
++RTWK_58=브라우저는 해당 이름에 대한 라우터의 HTTPS 인증서를 신뢰할 때만 전환됩니다. 그렇지 않으면 입력한 주소에 그대로 머뭅니다.
+diff --git a/release/src/router/www/MS.dict b/release/src/router/www/MS.dict
+index 0196b2adf92..838d54cb387 100644
+--- a/release/src/router/www/MS.dict
++++ b/release/src/router/www/MS.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Menahan seluruh port WAN pada angka muat naik di atas, supaya trafik kel
+ RQOS_13=Minimum terjamin
+ RQOS_14=Menguatkuasakan lajur Min % sebagai kadar komited setiap kelas. Jaminan hanya penting semasa perebutan; ia mesti berjumlah 85% atau kurang.
+ RQOS_15=Percaya penandaan DSCP
+-RQOS_16=Memetakan kelas DiffServ standard daripada peranti LAN (EF/CS5+ ke Q1, AF4x ke Q2, AF3x ke Q3, pemungut CS1 ke Q5) mendahului kelas lalai. Peraturan eksplisit anda sentiasa menang. Mati secara lalai: mana-mana hos LAN boleh mempengaruhi keutamaannya sendiri apabila ini hidup.
++RQOS_16=Memetakan kelas DiffServ standard daripada peranti LAN (EF/CS5+ ke Q1, AF4x ke Q2, AF3x ke Q3, pemungut CS1 ke Q4) mendahului kelas lalai. Peraturan eksplisit anda sentiasa menang. Mati secara lalai: mana-mana hos LAN boleh mempengaruhi keutamaannya sendiri apabila ini hidup.
+ RQOS_20=Susunan
+ RQOS_21=Nama kelas
+ RQOS_22=Baris gilir
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: sebuah peranti cuba mencapai alamat yang disekat
+ RALR_94=Dreadwatch: sebuah peranti mencari nama yang disekat
+ RALR_95=Tiada amaran boleh datang daripada ini sekarang: %1 dimatikan.
+ RALR_96=Tiada amaran boleh datang daripada ini sekarang: Warden tidak menyekat sambungan keluar.
+-RALR_97=Sekatan Warden dan Dreadwatch: yang pertama dilaporkan serta-merta, selepas itu paling banyak satu amaran sejam bagi setiap jenis.
++RALR_97=Sekatan Warden dan Dreadwatch: yang pertama dilaporkan dalam masa lima minit, selepas itu paling banyak satu amaran sejam bagi setiap jenis.
+ RALR_98=Nod AiMesh baharu menyertai rangkaian mesh
+ RDSH_131=Tiada pemajuan port
+ RDSH_132=%1 pemajuan, setiap satu terhad kepada satu sumber
+@@ -9610,3 +9610,29 @@ RFW_440=tidak aktif sekarang
+ RFW_441=Port terbuka dan program yang sedang berjalan yang bukan sebahagian daripada perisian tegar turut disenaraikan, port setelah ia terbuka dalam dua semakan berturut-turut. WAN, LAN atau * menunjukkan tempat port mendengar, bukan bahawa ia boleh dicapai dari internet; auto bermaksud nombor port yang berubah setiap kali dimulakan. Yang berhenti bukan perubahan. Skrip tidak dilihat sebagai program.
+ RFW_442=Untuk port terbuka gunakan listen: dan untuk program prog:, kedua-duanya hanya dengan %1, contohnya listen:tcp LAN:8080 * atau prog:/opt/*.
+ RFW_443=Tidak digunakan: port terbuka atau program hanya boleh ditetapkan kepada %1.
++RDDN_60=Semakan alamat luar
++RDDN_61=Bertanya kepada pelayan STUN awam (Cloudflare, Google) tentang alamat luar penghala ini setiap kali sambungan Internet dibuat. Hanya diperlukan untuk DDNS atau UPnP apabila penghala ini berada di belakang penghala lain. Mati: tiada pelayan sebegini dihubungi.
++RDDN_62=Alamat Internet penghala ini ialah alamat peribadi (ia berada di belakang penghala lain) dan Semakan alamat luar dimatikan, jadi DDNS mendaftarkan alamat peribadi. Hidupkan semakan jika nama mesti menunjuk ke alamat luar.
++RADM_106=Nama lain penghala ini
++RADM_107=Nama yang juga digunakan untuk mencapai penghala ini, dipisahkan dengan ruang (sehingga 8), contohnya nama dalam domain anda sendiri. Permintaan kepada salah satu daripadanya tidak dilog sebagai permintaan kepada nama asing. Nama peranti, domain LAN dan nama dalam sijil HTTPS sudah diketahui.
++RADM_108=Masukkan sehingga 8 nama hos (huruf, digit, titik, sempang), setiap satu sehingga 63 aksara, dipisahkan dengan ruang.
++RFW_444=Fail senarai
++RINT_93=Semakan sambungan
++RINT_94=Sahkan dail semula PPPoE dengan ping
++RINT_95=Sekali selepas permulaan, penghala mendail semula sambungan PPPoE yang kekal bersambung tetapi tidak menerima apa-apa (sesi lama yang tidak ditutup oleh pembekal). Hidup: ia mula-mula menghantar ping ke 1.1.1.1, 8.8.8.8 dan sasaran pemantauan rangkaian, dan mendail semula hanya jika tiada yang menjawab. Mati: tiada hos luar dihubungi.
++RINT_96=Semak internet IPv6 dengan ping
++RINT_97=Hidup: pada setiap semakan penghala menghantar ping ke dua penyelesai IPv6 awam (Cloudflare, Google) dan melaporkan internet IPv6 terputus jika tiada yang menjawab. Mati: ia menilai daripada laluan IPv6 lalai, dan tiada hos luar dihubungi.
++RWDN_125=Penyelesai DNS dalam rangkaian
++RWDN_126=Alamat penyelesai dalam rangkaian utama yang menyoal pelayan nama sendiri (contohnya Unbound). Pertanyaan DNSnya (port 53) melepasi peraturan negara keluar, jadi nama yang disediakan dari negara yang disekat masih dapat diselesaikan. Suapan ancaman masih terpakai. Kosong: tiada.
++RWDN_127=Penyelesai DNS mestilah satu alamat IPv4, contohnya 192.168.50.53.
++RLOG_165=Pratetap bercorak tidak dijalankan kali ini: halaman tidak menyelesaikannya semasa dibuka kali terakhir, atau ia dibuka dengan nopat=1. Ubah atau padam corak yang terlalu perlahan, kemudian buka halaman semula.
++RVST_52=Belum dicari. Tekan Segar Semula untuk bertanya kepada pelayan luar melalui terowong.
++RGK_62=Benarkan perkhidmatan penghala
++RGK_63=Tolak perkhidmatan penghala
++RGK_64=perkhidmatan penghala
++RGK_65=Peranti internet sahaja dan pas tetamu hanya mendapat perkara asas daripada penghala itu sendiri: alamat, carian nama dan masa. Perkongsian USB, pelayan media dan pembukaan port automatik ditolak; halaman log masuk kekal boleh dicapai. Untuk membenarkannya bagi satu peranti, pilih Benarkan perkhidmatan penghala dalam senarainya.
++RVR_115=IPv4 sahaja: trafik IPv6 peranti ini tidak mengikut peraturan. Tempah alamat dalam DHCP atau guna peraturan MAC.
++RALR_99=Peranti yang dikecualikan daripada amaran ini
++RALR_100=Sambungan disekat bagi peranti ini tidak akan mencetuskan amaran di atas. Warden masih menyekat, merekod dan mengiranya. Gunakan untuk peranti yang mencapai alamat disekat sepanjang hari, seperti klien torrent. Peranti dikenali melalui alamat MAC.
++RALR_101=Tiada peranti dikecualikan.
++RTWK_58=Pelayar hanya bertukar apabila ia mempercayai sijil HTTPS penghala untuk nama itu. Jika tidak, ia kekal pada alamat yang anda taip.
+diff --git a/release/src/router/www/Main_Password.asp b/release/src/router/www/Main_Password.asp
+index 7311ce43469..084377acd7b 100644
+--- a/release/src/router/www/Main_Password.asp
++++ b/release/src/router/www/Main_Password.asp
+@@ -120,8 +120,9 @@ var defaultPass = ("<% check_pw(); %>" == "1");
+ var ui_support = [<% get_ui_support(); %>][0] || {};
+ function isSupport(_ptn){ return ui_support[_ptn] ? ui_support[_ptn] : 0; }
+ var TTC = <% nvram_get_js("territory_code"); %> || '';
+-/* the stricter rule: units sold in KR / SG / AA, and every build with the secure defaults */
+-var strictPw = TTC.search("AA") != -1 || TTC.search("KR") != -1 || TTC.search("SG") != -1 || !!isSupport("secure_default");
++/* REAPER-PW-STRICT (review 2026-12-20 G-3): the stricter rule on every model (it was units sold in KR / SG / AA and builds
++   with the secure defaults). Judged when a password is set; one already in use keeps working */
++var strictPw = true;
+ var wans_mode = <% nvram_get_js("wans_mode"); %>;
+ var reboot_time = parseInt("<% get_default_reboot_time(); %>", 10);
+ var timeZoneObj = null;
+diff --git a/release/src/router/www/NL.dict b/release/src/router/www/NL.dict
+index d40deba6f95..6f7b70268a2 100644
+--- a/release/src/router/www/NL.dict
++++ b/release/src/router/www/NL.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Houdt de hele WAN-poort op de uploadwaarde hierboven, zodat gecombineerd
+ RQOS_13=Gegarandeerde minima
+ RQOS_14=Handhaaft de kolom Min % als een toegewezen snelheid per klasse. Garanties tellen alleen onder concurrentie; ze moeten samen 85% of minder zijn.
+ RQOS_15=DSCP-markering vertrouwen
+-RQOS_16=Wijst standaard DiffServ-klassen van LAN-apparaten toe (EF/CS5+ naar Q1, AF4x naar Q2, AF3x naar Q3, CS1 scavenger naar Q5) vóór de standaardklasse. Uw expliciete regels winnen altijd. Standaard uit: elke LAN-host kan zijn eigen prioriteit beïnvloeden wanneer dit aan staat.
++RQOS_16=Wijst standaard DiffServ-klassen van LAN-apparaten toe (EF/CS5+ naar Q1, AF4x naar Q2, AF3x naar Q3, CS1 scavenger naar Q4) vóór de standaardklasse. Uw expliciete regels winnen altijd. Standaard uit: elke LAN-host kan zijn eigen prioriteit beïnvloeden wanneer dit aan staat.
+ RQOS_20=Volgorde
+ RQOS_21=Klassenaam
+ RQOS_22=Wachtrij
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: een apparaat probeerde een geblokkeerd adres te bereiken
+ RALR_94=Dreadwatch: een apparaat zocht een geblokkeerde naam op
+ RALR_95=Hiervan kan nu geen melding komen: %1 staat uit.
+ RALR_96=Hiervan kan nu geen melding komen: Warden blokkeert geen uitgaande verbindingen.
+-RALR_97=Blokkeringen door Warden en Dreadwatch: de eerste wordt meteen gemeld, daarna hoogstens één melding per uur per soort.
++RALR_97=Blokkeringen door Warden en Dreadwatch: de eerste wordt binnen vijf minuten gemeld, daarna hoogstens één melding per uur per soort.
+ RALR_98=Nieuw AiMesh-knooppunt toegevoegd aan de mesh
+ RDSH_131=Geen poortdoorsturingen
+ RDSH_132=%1 doorsturing(en), elk beperkt tot een bron
+@@ -9610,3 +9610,29 @@ RFW_440=nu niet actief
+ RFW_441=Open poorten en actieve programma's die niet bij de firmware horen, worden ook vermeld, een poort zodra deze bij twee controles achter elkaar open was. WAN, LAN of * toont waar een poort luistert, niet dat deze vanaf internet bereikbaar is; auto staat voor een poortnummer dat bij elke start verandert. Stoppen is geen wijziging. Een script wordt niet als programma gezien.
+ RFW_442=Gebruik listen: voor een open poort en prog: voor een programma, beide alleen met %1, bijvoorbeeld listen:tcp LAN:8080 * of prog:/opt/*.
+ RFW_443=Niet gebruikt: een open poort of een programma kan alleen op %1 worden gezet.
++RDDN_60=Opzoeken van het externe adres
++RDDN_61=Vraagt bij elke internetverbinding aan een openbare STUN-server (Cloudflare, Google) wat het externe adres van deze router is. Alleen nodig voor DDNS of UPnP wanneer deze router achter een andere router staat. Uit: er wordt geen dergelijke server benaderd.
++RDDN_62=Het internetadres van deze router is een privéadres (hij staat achter een andere router) en Opzoeken van het externe adres staat uit, dus DDNS registreert het privéadres. Zet het opzoeken aan als de naam naar het externe adres moet wijzen.
++RADM_106=Andere namen van deze router
++RADM_107=Namen waarmee deze router ook wordt bereikt, gescheiden door spaties (maximaal 8), bijvoorbeeld een naam in uw eigen domein. Een verzoek aan een van deze namen wordt niet gelogd als een verzoek aan een vreemde naam. De apparaatnaam, het LAN-domein en de namen in het HTTPS-certificaat zijn al bekend.
++RADM_108=Voer maximaal 8 hostnamen in (letters, cijfers, punten, koppeltekens), elk maximaal 63 tekens, gescheiden door spaties.
++RFW_444=Lijstbestand
++RINT_93=Verbindingscontroles
++RINT_94=PPPoE-herverbinding bevestigen met een ping
++RINT_95=Eenmaal na een start verbindt de router een PPPoE-verbinding opnieuw die verbonden blijft maar niets ontvangt (een oude sessie die de provider niet heeft gesloten). Aan: hij pingt eerst 1.1.1.1, 8.8.8.8 en het doel van de netwerkbewaking en verbindt alleen opnieuw als geen ervan antwoordt. Uit: er wordt geen externe host benaderd.
++RINT_96=IPv6-internet controleren met een ping
++RINT_97=Aan: bij elke controle pingt de router twee openbare IPv6-resolvers (Cloudflare, Google) en meldt IPv6-internet als uitgevallen als geen van beide antwoordt. Uit: hij oordeelt op basis van de standaard IPv6-route en er wordt geen externe host benaderd.
++RWDN_125=DNS-resolver in het netwerk
++RWDN_126=Het adres van een resolver in het hoofdnetwerk die zelf naamservers bevraagt (bijvoorbeeld Unbound). Zijn DNS-verzoeken (poort 53) passeren de uitgaande landregels, zodat namen die vanuit een geblokkeerd land worden aangeboden nog steeds worden opgezocht. De dreigingsfeeds blijven gelden. Leeg: geen.
++RWDN_127=De DNS-resolver moet één IPv4-adres zijn, bijvoorbeeld 192.168.50.53.
++RLOG_165=Voorinstellingen met patronen zijn deze keer niet uitgevoerd: de pagina heeft ze bij de laatste keer openen niet afgemaakt, of ze is geopend met nopat=1. Wijzig of verwijder het te trage patroon en open de pagina opnieuw.
++RVST_52=Niet opgezocht. Druk op Vernieuwen om het via de tunnel aan een externe server te vragen.
++RGK_62=Routerdiensten toestaan
++RGK_63=Routerdiensten weigeren
++RGK_64=routerdiensten
++RGK_65=Apparaten met alleen internet of een gastenpas krijgen van de router zelf alleen de basis: een adres, het opzoeken van namen en de tijd. USB-shares, de mediaserver en het automatisch openen van poorten worden geweigerd; de aanmeldpagina blijft bereikbaar. Kies Routerdiensten toestaan in de lijst van een apparaat om ze voor dat apparaat toe te staan.
++RVR_115=Alleen IPv4: het IPv6-verkeer van dit apparaat volgt de regel niet. Reserveer het adres in DHCP of gebruik een MAC-regel.
++RALR_99=Apparaten die buiten deze melding blijven
++RALR_100=Geblokkeerde verbindingen van deze apparaten geven nooit de melding hierboven. Warden blijft ze blokkeren, loggen en tellen. Bedoeld voor een apparaat dat de hele dag geblokkeerde adressen opzoekt, zoals een torrentclient. Een apparaat wordt herkend aan zijn MAC-adres.
++RALR_101=Er blijft geen apparaat buiten de melding.
++RTWK_58=De browser schakelt alleen over als hij het HTTPS-certificaat van de router voor die naam vertrouwt. Anders blijft hij op het ingevoerde adres.
+diff --git a/release/src/router/www/NO.dict b/release/src/router/www/NO.dict
+index b139ac797c4..418e344a1c9 100644
+--- a/release/src/router/www/NO.dict
++++ b/release/src/router/www/NO.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Holder hele WAN-porten på opplastingstallet over, så samlet klassetraf
+ RQOS_13=Garanterte minimum
+ RQOS_14=Håndhever Min %-kolonnen som en fastsatt rate per klasse. Garantier betyr kun noe under konkurranse; de må til sammen være 85 % eller mindre.
+ RQOS_15=Stol på DSCP-merking
+-RQOS_16=Kartlegger standard DiffServ-klasser fra LAN-enheter (EF/CS5+ til Q1, AF4x til Q2, AF3x til Q3, CS1 scavenger til Q5) foran standardklassen. Dine eksplisitte regler vinner alltid. Av som standard: enhver LAN-vert kan påvirke sin egen prioritet når dette er på.
++RQOS_16=Kartlegger standard DiffServ-klasser fra LAN-enheter (EF/CS5+ til Q1, AF4x til Q2, AF3x til Q3, CS1 scavenger til Q4) foran standardklassen. Dine eksplisitte regler vinner alltid. Av som standard: enhver LAN-vert kan påvirke sin egen prioritet når dette er på.
+ RQOS_20=Rekkefølge
+ RQOS_21=Klassenavn
+ RQOS_22=Kø
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: en enhet prøvde å nå en blokkert adresse
+ RALR_94=Dreadwatch: en enhet slo opp et blokkert navn
+ RALR_95=Ingen varsler kan komme herfra nå: %1 er av.
+ RALR_96=Ingen varsler kan komme herfra nå: Warden blokkerer ikke utgående tilkoblinger.
+-RALR_97=Blokkeringer fra Warden og Dreadwatch: den første meldes med en gang, deretter høyst ett varsel i timen for hver type.
++RALR_97=Blokkeringer fra Warden og Dreadwatch: den første meldes innen fem minutter, deretter høyst ett varsel i timen for hver type.
+ RALR_98=En ny AiMesh-node ble med i mesh-nettverket
+ RDSH_131=Ingen portvideresendinger
+ RDSH_132=%1 videresending(er), hver begrenset til en kilde
+@@ -9610,3 +9610,29 @@ RFW_440=ikke aktiv nå
+ RFW_441=Åpne porter og kjørende programmer som ikke er en del av fastvaren, vises også, en port når den har vært åpen ved to kontroller på rad. WAN, LAN eller * viser hvor en port lytter, ikke at den kan nås fra internett; auto står for et portnummer som endres ved hver start. At noe stopper, er ikke en endring. Et skript ses ikke som et program.
+ RFW_442=Bruk listen: for en åpen port og prog: for et program, begge bare med %1, for eksempel listen:tcp LAN:8080 * eller prog:/opt/*.
+ RFW_443=Brukes ikke: en åpen port eller et program kan bare settes til %1.
++RDDN_60=Oppslag av ytre adresse
++RDDN_61=Spør en offentlig STUN-server (Cloudflare, Google) om den ytre adressen til denne ruteren hver gang den kobler til Internett. Trengs bare for DDNS eller UPnP når denne ruteren står bak en annen ruter. Av: ingen slik server kontaktes.
++RDDN_62=Internettadressen til denne ruteren er privat (den står bak en annen ruter), og Oppslag av ytre adresse er av, så DDNS registrerer den private adressen. Slå på oppslaget hvis navnet skal peke til den ytre adressen.
++RADM_106=Andre navn på denne ruteren
++RADM_107=Navn som denne ruteren også nås på, atskilt med mellomrom (opptil 8), for eksempel et navn i ditt eget domene. En forespørsel til ett av dem logges ikke som en forespørsel til et fremmed navn. Enhetsnavnet, LAN-domenet og navnene i HTTPS-sertifikatet er allerede kjent.
++RADM_108=Skriv inn opptil 8 vertsnavn (bokstaver, sifre, punktum, bindestreker), hvert på høyst 63 tegn, atskilt med mellomrom.
++RFW_444=Listefil
++RINT_93=Tilkoblingskontroller
++RINT_94=Bekreft PPPoE-ny oppringing med en ping
++RINT_95=Én gang etter en oppstart ringer ruteren opp igjen en PPPoE-tilkobling som forblir tilkoblet, men ikke mottar noe (en gammel økt leverandøren ikke har lukket). På: den pinger først 1.1.1.1, 8.8.8.8 og målet for nettverksovervåkingen og ringer opp igjen bare hvis ingen svarer. Av: ingen ekstern vert kontaktes.
++RINT_96=Kontroller IPv6-internett med en ping
++RINT_97=På: ved hver kontroll pinger ruteren to offentlige IPv6-resolvere (Cloudflare, Google) og melder IPv6-internett som nede hvis ingen svarer. Av: den vurderer ut fra IPv6-standardruten, og ingen ekstern vert kontaktes.
++RWDN_125=DNS-resolver på nettverket
++RWDN_126=Adressen til en resolver på hovednettverket som selv spør navnetjenere (for eksempel Unbound). DNS-forespørslene (port 53) passerer de utgående landreglene, slik at navn som leveres fra et blokkert land, fortsatt slås opp. Trusselfeedene gjelder fortsatt. Tom: ingen.
++RWDN_127=DNS-resolveren må være én IPv4-adresse, for eksempel 192.168.50.53.
++RLOG_165=Forhåndsinnstillinger med mønstre ble ikke kjørt denne gangen: siden ble ikke ferdig med dem sist den ble åpnet, eller den ble åpnet med nopat=1. Endre eller slett mønsteret som er for tregt, og åpne siden på nytt.
++RVST_52=Ikke slått opp. Trykk Oppdater for å spørre en ekstern server gjennom tunnelen.
++RGK_62=Tillat ruterens tjenester
++RGK_63=Avvis ruterens tjenester
++RGK_64=ruterens tjenester
++RGK_65=Enheter med bare internett eller gjestepass får bare det grunnleggende fra selve ruteren: en adresse, navneoppslag og klokkeslett. USB-delinger, medieserveren og automatisk åpning av porter avvises; påloggingssiden kan fortsatt nås. Velg Tillat ruterens tjenester i listen til en enhet for å gi den tilgang.
++RVR_115=Bare IPv4: enhetens IPv6-trafikk følger ikke regelen. Reserver adressen i DHCP, eller bruk en MAC-regel.
++RALR_99=Enheter holdt utenfor dette varselet
++RALR_100=Blokkerte tilkoblinger fra disse enhetene utløser aldri varselet ovenfor. Warden blokkerer, logger og teller dem fortsatt. Bruk det for en enhet som hele dagen prøver å nå blokkerte adresser, for eksempel en torrentklient. En enhet gjenkjennes på MAC-adressen.
++RALR_101=Ingen enhet er holdt utenfor.
++RTWK_58=Nettleseren bytter bare når den stoler på ruterens HTTPS-sertifikat for dette navnet. Ellers blir den på adressen du skrev inn.
+diff --git a/release/src/router/www/PL.dict b/release/src/router/www/PL.dict
+index 5bf64f069ff..5bfaeb83837 100644
+--- a/release/src/router/www/PL.dict
++++ b/release/src/router/www/PL.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Utrzymuje cały port WAN na powyższej wartości wysyłania, więc łąc
+ RQOS_13=Gwarantowane minima
+ RQOS_14=Wymusza kolumnę Min % jako przydzieloną przepływność na klasę. Gwarancje mają znaczenie tylko przy rywalizacji; muszą sumować się do 85% lub mniej.
+ RQOS_15=Zaufaj oznaczeniom DSCP
+-RQOS_16=Mapuje standardowe klasy DiffServ z urządzeń LAN (EF/CS5+ do Q1, AF4x do Q2, AF3x do Q3, CS1 scavenger do Q5) przed klasą domyślną. Twoje jawne reguły zawsze wygrywają. Domyślnie wył.: każdy host LAN może wpływać na własny priorytet, gdy to jest włączone.
++RQOS_16=Mapuje standardowe klasy DiffServ z urządzeń LAN (EF/CS5+ do Q1, AF4x do Q2, AF3x do Q3, CS1 scavenger do Q4) przed klasą domyślną. Twoje jawne reguły zawsze wygrywają. Domyślnie wył.: każdy host LAN może wpływać na własny priorytet, gdy to jest włączone.
+ RQOS_20=Kolejność
+ RQOS_21=Nazwa klasy
+ RQOS_22=Kolejka
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: urządzenie próbowało połączyć się z zablokowanym adresem
+ RALR_94=Dreadwatch: urządzenie zapytało o zablokowaną nazwę
+ RALR_95=Teraz nie może stąd przyjść żaden alert: %1 jest wyłączone.
+ RALR_96=Teraz nie może stąd przyjść żaden alert: Warden nie blokuje połączeń wychodzących.
+-RALR_97=Blokady Warden i Dreadwatch: pierwsza jest zgłaszana od razu, potem najwyżej jeden alert na godzinę dla każdego rodzaju.
++RALR_97=Blokady Warden i Dreadwatch: pierwsza jest zgłaszana w ciągu pięciu minut, potem najwyżej jeden alert na godzinę dla każdego rodzaju.
+ RALR_98=Nowy węzeł AiMesh dołączył do sieci mesh
+ RDSH_131=Brak przekierowań portów
+ RDSH_132=Przekierowania: %1, każde ograniczone do źródła
+@@ -9610,3 +9610,29 @@ RFW_440=teraz nieaktywny
+ RFW_441=Wymieniane są też otwarte porty i działające programy, które nie należą do oprogramowania routera, port wtedy, gdy był otwarty przy dwóch kolejnych kontrolach. WAN, LAN lub * pokazuje, gdzie port nasłuchuje, a nie że jest dostępny z internetu; auto oznacza numer portu, który zmienia się przy każdym uruchomieniu. Zatrzymanie nie jest zmianą. Skrypt nie jest widoczny jako program.
+ RFW_442=Dla otwartego portu użyj listen:, a dla programu prog:, w obu przypadkach tylko z trybem %1, na przykład listen:tcp LAN:8080 * lub prog:/opt/*.
+ RFW_443=Nieużywane: dla otwartego portu lub programu można ustawić tylko %1.
++RDDN_60=Sprawdzanie adresu zewnętrznego
++RDDN_61=Przy każdym połączeniu z Internetem pyta publiczny serwer STUN (Cloudflare, Google) o zewnętrzny adres tego routera. Potrzebne tylko dla DDNS lub UPnP, gdy ten router znajduje się za innym routerem. Wyłączone: router nie łączy się z żadnym takim serwerem.
++RDDN_62=Adres internetowy tego routera jest prywatny (router znajduje się za innym routerem), a Sprawdzanie adresu zewnętrznego jest wyłączone, więc DDNS rejestruje adres prywatny. Włącz sprawdzanie, jeśli nazwa ma wskazywać adres zewnętrzny.
++RADM_106=Inne nazwy tego routera
++RADM_107=Nazwy, pod którymi ten router jest również osiągalny, oddzielone spacjami (do 8), na przykład nazwa we własnej domenie. Żądanie do jednej z nich nie jest zapisywane jako żądanie do obcej nazwy. Nazwa urządzenia, domena LAN i nazwy w certyfikacie HTTPS są już znane.
++RADM_108=Wpisz do 8 nazw hostów (litery, cyfry, kropki, łączniki), każdą do 63 znaków, oddzielone spacjami.
++RFW_444=Plik listy
++RINT_93=Kontrole połączenia
++RINT_94=Potwierdzaj ponowne wybieranie PPPoE pingiem
++RINT_95=Raz po uruchomieniu router ponownie wybiera połączenie PPPoE, które pozostaje połączone, ale niczego nie odbiera (stara sesja, której dostawca nie zamknął). Wł.: najpierw pinguje 1.1.1.1, 8.8.8.8 i cel monitorowania sieci, a ponownie wybiera tylko wtedy, gdy żaden nie odpowiada. Wył.: żaden host zewnętrzny nie jest kontaktowany.
++RINT_96=Sprawdzaj internet IPv6 pingiem
++RINT_97=Wł.: przy każdej kontroli router pinguje dwa publiczne serwery DNS IPv6 (Cloudflare, Google) i zgłasza brak internetu IPv6, gdy żaden nie odpowiada. Wył.: ocenia na podstawie domyślnej trasy IPv6, a żaden host zewnętrzny nie jest kontaktowany.
++RWDN_125=Resolwer DNS w sieci
++RWDN_126=Adres resolwera w sieci głównej, który sam odpytuje serwery nazw (na przykład Unbound). Jego zapytania DNS (port 53) omijają wychodzące reguły krajów, więc nazwy obsługiwane z zablokowanego kraju nadal są rozwiązywane. Kanały zagrożeń nadal obowiązują. Puste: brak.
++RWDN_127=Resolwer DNS musi być jednym adresem IPv4, na przykład 192.168.50.53.
++RLOG_165=Ustawienia ze wzorcami nie zostały tym razem uruchomione: strona nie ukończyła ich przy ostatnim otwarciu albo została otwarta z nopat=1. Zmień lub usuń zbyt wolny wzorzec, a potem otwórz stronę ponownie.
++RVST_52=Nie sprawdzono. Naciśnij Odśwież, aby zapytać serwer zewnętrzny przez tunel.
++RGK_62=Zezwól na usługi routera
++RGK_63=Odmów usług routera
++RGK_64=usługi routera
++RGK_65=Urządzenia z trybem tylko internet lub przepustką gościa dostają od samego routera tylko podstawy: adres, rozwiązywanie nazw i czas. Udziały USB, serwer multimediów i automatyczne otwieranie portów są odrzucane; strona logowania pozostaje dostępna. Aby zezwolić na nie jednemu urządzeniu, wybierz na jego liście Zezwól na usługi routera.
++RVR_115=Tylko IPv4: ruch IPv6 tego urządzenia nie podlega regule. Zarezerwuj adres w DHCP lub użyj reguły MAC.
++RALR_99=Urządzenia wyłączone z tego alertu
++RALR_100=Zablokowane połączenia tych urządzeń nigdy nie wywołują powyższego alertu. Warden nadal je blokuje, zapisuje i liczy. Przydatne dla urządzenia, które cały dzień sięga do blokowanych adresów, np. klienta torrent. Urządzenie jest rozpoznawane po adresie MAC.
++RALR_101=Żadne urządzenie nie jest wyłączone.
++RTWK_58=Przeglądarka przełącza się tylko wtedy, gdy ufa certyfikatowi HTTPS routera dla tej nazwy. W przeciwnym razie pozostaje pod wpisanym adresem.
+diff --git a/release/src/router/www/RO.dict b/release/src/router/www/RO.dict
+index b42c61cedac..9b769cbf3a6 100644
+--- a/release/src/router/www/RO.dict
++++ b/release/src/router/www/RO.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Menține întregul port WAN la valoarea de încărcare de mai sus, astfe
+ RQOS_13=Minime garantate
+ RQOS_14=Impune coloana Min % ca rată angajată per clasă. Garanțiile contează doar sub contenție; trebuie să totalizeze 85% sau mai puțin.
+ RQOS_15=Ai încredere în marcarea DSCP
+-RQOS_16=Mapează clasele DiffServ standard de la dispozitivele LAN (EF/CS5+ la Q1, AF4x la Q2, AF3x la Q3, CS1 scavenger la Q5) înaintea clasei implicite. Regulile tale explicite câștigă întotdeauna. Oprit implicit: orice gazdă LAN își poate influența propria prioritate când este pornit.
++RQOS_16=Mapează clasele DiffServ standard de la dispozitivele LAN (EF/CS5+ la Q1, AF4x la Q2, AF3x la Q3, CS1 scavenger la Q4) înaintea clasei implicite. Regulile tale explicite câștigă întotdeauna. Oprit implicit: orice gazdă LAN își poate influența propria prioritate când este pornit.
+ RQOS_20=Ordine
+ RQOS_21=Nume clasă
+ RQOS_22=Coadă
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: un dispozitiv a încercat să ajungă la o adresă blocată
+ RALR_94=Dreadwatch: un dispozitiv a căutat un nume blocat
+ RALR_95=De aici nu poate veni acum nicio alertă: %1 este oprit.
+ RALR_96=De aici nu poate veni acum nicio alertă: Warden nu blochează conexiunile de ieșire.
+-RALR_97=Blocările Warden și Dreadwatch: prima este anunțată imediat, apoi cel mult o alertă pe oră pentru fiecare tip.
++RALR_97=Blocările Warden și Dreadwatch: prima este anunțată în cel mult cinci minute, apoi cel mult o alertă pe oră pentru fiecare tip.
+ RALR_98=Un nod AiMesh nou s-a alăturat rețelei mesh
+ RDSH_131=Nicio redirecționare de porturi
+ RDSH_132=%1 redirecționări, fiecare limitată la o sursă
+@@ -9610,3 +9610,29 @@ RFW_440=inactiv acum
+ RFW_441=Sunt listate și porturile deschise și programele în execuție care nu fac parte din firmware, un port după ce a fost deschis la două verificări la rând. WAN, LAN sau * arată unde ascultă un port, nu că poate fi accesat din internet; auto înseamnă un număr de port care se schimbă la fiecare pornire. O oprire nu este o modificare. Un script nu este văzut ca program.
+ RFW_442=Pentru un port deschis folosiți listen:, iar pentru un program prog:, ambele numai cu %1, de exemplu listen:tcp LAN:8080 * sau prog:/opt/*.
+ RFW_443=Nefolosită: un port deschis sau un program poate fi setat numai la %1.
++RDDN_60=Aflarea adresei externe
++RDDN_61=Întreabă un server STUN public (Cloudflare, Google) care este adresa externă a acestui router la fiecare conectare la Internet. Necesar doar pentru DDNS sau UPnP când acest router se află în spatele altui router. Oprit: nu este contactat niciun astfel de server.
++RDDN_62=Adresa de Internet a acestui router este privată (se află în spatele altui router), iar Aflarea adresei externe este oprită, așa că DDNS înregistrează adresa privată. Porniți-o dacă numele trebuie să indice adresa externă.
++RADM_106=Alte nume ale acestui router
++RADM_107=Nume prin care acest router este accesat de asemenea, separate prin spații (până la 8), de exemplu un nume din propriul domeniu. O cerere către unul dintre ele nu este înregistrată ca o cerere către un nume străin. Numele dispozitivului, domeniul LAN și numele din certificatul HTTPS sunt deja cunoscute.
++RADM_108=Introduceți până la 8 nume de gazdă (litere, cifre, puncte, cratime), fiecare de cel mult 63 de caractere, separate prin spații.
++RFW_444=Fișier de listă
++RINT_93=Verificări ale conexiunii
++RINT_94=Confirmă reapelarea PPPoE cu un ping
++RINT_95=O dată după o pornire, routerul reapelează o conexiune PPPoE care rămâne conectată, dar nu primește nimic (o sesiune veche pe care furnizorul nu a închis-o). Pornit: mai întâi trimite ping către 1.1.1.1, 8.8.8.8 și ținta monitorizării rețelei și reapelează doar dacă niciuna nu răspunde. Oprit: nu este contactată nicio gazdă externă.
++RINT_96=Verifică internetul IPv6 cu un ping
++RINT_97=Pornit: la fiecare verificare routerul trimite ping către două servere de rezolvare IPv6 publice (Cloudflare, Google) și raportează internetul IPv6 ca indisponibil dacă niciunul nu răspunde. Oprit: judecă după ruta IPv6 implicită și nu este contactată nicio gazdă externă.
++RWDN_125=Rezolvator DNS în rețea
++RWDN_126=Adresa unui rezolvator din rețeaua principală care interoghează singur serverele de nume (Unbound, de exemplu). Interogările sale DNS (portul 53) trec de regulile de țară pentru ieșire, astfel încât numele servite dintr-o țară blocată sunt în continuare rezolvate. Fluxurile de amenințări se aplică în continuare. Gol: niciunul.
++RWDN_127=Rezolvatorul DNS trebuie să fie o adresă IPv4, de exemplu 192.168.50.53.
++RLOG_165=Presetările cu modele nu au fost rulate de data aceasta: pagina nu le-a terminat la ultima deschidere sau a fost deschisă cu nopat=1. Modificați sau ștergeți modelul prea lent, apoi deschideți din nou pagina.
++RVST_52=Necăutată. Apăsați Reîmprospătare pentru a întreba un server extern prin tunel.
++RGK_62=Permite serviciile routerului
++RGK_63=Refuză serviciile routerului
++RGK_64=serviciile routerului
++RGK_65=Dispozitivele cu doar internet sau cu permis de oaspete primesc de la router doar strictul necesar: o adresă, rezolvarea numelor și ora. Partajările USB, serverul media și deschiderea automată a porturilor sunt refuzate; pagina de autentificare rămâne accesibilă. Pentru a le permite unui dispozitiv, alegeți Permite serviciile routerului în lista lui.
++RVR_115=Doar IPv4: traficul IPv6 al acestui dispozitiv nu urmează regula. Rezervați adresa în DHCP sau folosiți o regulă MAC.
++RALR_99=Dispozitive excluse din această alertă
++RALR_100=Conexiunile blocate ale acestor dispozitive nu declanșează niciodată alerta de mai sus. Warden continuă să le blocheze, să le înregistreze și să le numere. Folosiți pentru un dispozitiv care accesează adrese blocate toată ziua, cum ar fi un client torrent. Un dispozitiv este recunoscut după adresa MAC.
++RALR_101=Niciun dispozitiv nu este exclus.
++RTWK_58=Browserul comută numai dacă are încredere în certificatul HTTPS al routerului pentru acest nume. Altfel rămâne la adresa introdusă.
+diff --git a/release/src/router/www/RU.dict b/release/src/router/www/RU.dict
+index 6a8c24600fd..f87c817a092 100644
+--- a/release/src/router/www/RU.dict
++++ b/release/src/router/www/RU.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Удерживает весь порт WAN на величине выг
+ RQOS_13=Гарантированные минимумы
+ RQOS_14=Обеспечивает столбец Мин % как выделенную скорость на класс. Гарантии важны только при конкуренции; в сумме они должны быть не более 85%.
+ RQOS_15=Доверять маркировке DSCP
+-RQOS_16=Сопоставляет стандартные классы DiffServ от устройств LAN (EF/CS5+ в Q1, AF4x в Q2, AF3x в Q3, CS1 scavenger в Q5) перед классом по умолчанию. Ваши явные правила всегда важнее. Выключено по умолчанию: любой хост LAN может влиять на свой приоритет, когда это включено.
++RQOS_16=Сопоставляет стандартные классы DiffServ от устройств LAN (EF/CS5+ в Q1, AF4x в Q2, AF3x в Q3, CS1 scavenger в Q4) перед классом по умолчанию. Ваши явные правила всегда важнее. Выключено по умолчанию: любой хост LAN может влиять на свой приоритет, когда это включено.
+ RQOS_20=Порядок
+ RQOS_21=Имя класса
+ RQOS_22=Очередь
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: устройство пыталось обратиться к з
+ RALR_94=Dreadwatch: устройство запросило заблокированное имя
+ RALR_95=Сейчас отсюда не может прийти оповещение: %1 - выключено.
+ RALR_96=Сейчас отсюда не может прийти оповещение: Warden не блокирует исходящие соединения.
+-RALR_97=Блокировки Warden и Dreadwatch: о первой сообщается сразу, затем не более одного оповещения в час по каждому виду.
++RALR_97=Блокировки Warden и Dreadwatch: о первой сообщается в течение пяти минут, затем не более одного оповещения в час по каждому виду.
+ RALR_98=Новый узел AiMesh присоединился к mesh-сети
+ RDSH_131=Перенаправлений портов нет
+ RDSH_132=Перенаправлений: %1, каждое ограничено источником
+@@ -9610,3 +9610,29 @@ RFW_440=сейчас не активно
+ RFW_441=Также показываются открытые порты и работающие программы, не входящие в прошивку; порт - после того, как он был открыт при двух проверках подряд. WAN, LAN или * показывает, где порт принимает соединения, а не то, что он доступен из интернета; auto означает номер порта, который меняется при каждом запуске. Остановка не считается изменением. Скрипт не отображается как программа.
+ RFW_442=Для открытого порта используйте listen:, для программы prog:, в обоих случаях только режим %1, например listen:tcp LAN:8080 * или prog:/opt/*.
+ RFW_443=Не используется: для открытого порта или программы можно выбрать только %1.
++RDDN_60=Запрос внешнего адреса
++RDDN_61=При каждом подключении к Интернету запрашивает у общедоступного STUN-сервера (Cloudflare, Google) внешний адрес этого роутера. Нужно только для DDNS или UPnP, когда этот роутер находится за другим роутером. Выключено: роутер не обращается к таким серверам.
++RDDN_62=Интернет-адрес этого роутера частный (он находится за другим роутером), а Запрос внешнего адреса выключен, поэтому DDNS регистрирует частный адрес. Включите запрос, если имя должно указывать на внешний адрес.
++RADM_106=Другие имена этого роутера
++RADM_107=Имена, по которым этот роутер также доступен, через пробел (до 8), например имя в вашем собственном домене. Запрос к одному из них не записывается в журнал как запрос к чужому имени. Имя устройства, домен LAN и имена в сертификате HTTPS уже известны.
++RADM_108=Введите до 8 имён хостов (буквы, цифры, точки, дефисы), каждое не длиннее 63 символов, через пробел.
++RFW_444=Файл списка
++RINT_93=Проверки подключения
++RINT_94=Подтверждать повторный дозвон PPPoE пингом
++RINT_95=Один раз после запуска роутер заново дозванивается по PPPoE-подключению, которое остаётся подключённым, но ничего не получает (старая сессия, которую провайдер не закрыл). Вкл.: сначала пингует 1.1.1.1, 8.8.8.8 и цель мониторинга сети и дозванивается заново, только если никто не отвечает. Выкл.: внешние узлы не опрашиваются.
++RINT_96=Проверять интернет IPv6 пингом
++RINT_97=Вкл.: при каждой проверке роутер пингует два публичных IPv6-резолвера (Cloudflare, Google) и сообщает, что интернет IPv6 недоступен, если ни один не отвечает. Выкл.: судит по маршруту IPv6 по умолчанию, внешние узлы не опрашиваются.
++RWDN_125=DNS-резолвер в сети
++RWDN_126=Адрес резолвера в основной сети, который сам опрашивает серверы имён (например, Unbound). Его DNS-запросы (порт 53) проходят исходящие правила стран, поэтому имена, обслуживаемые из заблокированной страны, по-прежнему разрешаются. Списки угроз продолжают действовать. Пусто: нет.
++RWDN_127=DNS-резолвер должен быть одним адресом IPv4, например 192.168.50.53.
++RLOG_165=Предустановки с шаблонами в этот раз не выполнялись: страница не завершила их при прошлом открытии или была открыта с nopat=1. Измените или удалите слишком медленный шаблон и откройте страницу снова.
++RVST_52=Не определён. Нажмите Обновить, чтобы спросить внешний сервер через туннель.
++RGK_62=Разрешить службы роутера
++RGK_63=Запретить службы роутера
++RGK_64=службы роутера
++RGK_65=Устройства с режимом «только интернет» и гостевым пропуском получают от самого роутера только необходимое: адрес, разрешение имён и время. USB-ресурсы, медиасервер и автоматическое открытие портов запрещены; страница входа остаётся доступной. Чтобы разрешить их одному устройству, выберите «Разрешить службы роутера» в его списке.
++RVR_115=Только IPv4: трафик IPv6 этого устройства не следует правилу. Зарезервируйте адрес в DHCP или используйте правило по MAC.
++RALR_99=Устройства, исключённые из этого оповещения
++RALR_100=Заблокированные соединения этих устройств никогда не вызывают оповещение выше. Warden по-прежнему блокирует, записывает и считает их. Подходит для устройства, которое весь день обращается к заблокированным адресам, например торрент-клиента. Устройство распознаётся по MAC-адресу.
++RALR_101=Исключённых устройств нет.
++RTWK_58=Браузер переключается, только если доверяет HTTPS-сертификату роутера для этого имени. Иначе он остаётся на введённом адресе.
+diff --git a/release/src/router/www/Reaper_DDNS.asp b/release/src/router/www/Reaper_DDNS.asp
+index 9928b13b7f6..b7ba071e888 100644
+--- a/release/src/router/www/Reaper_DDNS.asp
++++ b/release/src/router/www/Reaper_DDNS.asp
+@@ -85,6 +85,9 @@
+   <div class="frow" id="r_period"><div class="fl"><#DDNS_verification_frequency#></div><div class="fc"><input type="text" class="short mono" id="i_period" maxlength="5" autocomplete="off"><span class="fv"><#Minute#></span></div><div class="fh"><#RDDN_05#></div></div>
+   <div class="frow" id="r_refresh"><div class="fl"><#RDDN_06#></div><div class="fc"><input type="text" class="short mono" id="i_refresh" maxlength="3" autocomplete="off"></div><div class="fh"><#RDDN_07#></div></div>
+   <div class="frow" id="r_status"><div class="fl"><#RDDN_08#></div><div class="fc"><span class="fv" id="v_status"></span><button type="button" class="btn small" id="b_update"><#LANHostConfig_x_DDNSStatus_buttonname#></button></div></div>
++  <!-- REAPER-REALIP-SWITCH (review 2026-12-20, F-1): the STUN lookup of the outside address is a setting, off by default -->
++  <div class="frow" id="r_realip"><div class="fl"><span><#RDDN_60#></span></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_realip"><span class="track"></span></label></div><div class="fh"><#RDDN_61#></div></div>
++  <div class="hint" id="h_realip" style="display:none;margin:-2px 0 10px"><#RDDN_62#></div>
+ </div>
+ 
+ <div class="panel" id="p_cert">
+@@ -145,6 +148,7 @@ var NV = {
+   ddns_regular_check: U('<% nvram_char_to_ascii("","ddns_regular_check"); %>'), ddns_regular_period: U('<% nvram_char_to_ascii("","ddns_regular_period"); %>'),
+   ddns_refresh_x: U('<% nvram_char_to_ascii("","ddns_refresh_x"); %>'), ddns_replace_status: U('<% nvram_char_to_ascii("","ddns_replace_status"); %>'),
+   le_enable: U('<% nvram_char_to_ascii("","le_enable"); %>'),
++  reaper_realip: U('<% nvram_char_to_ascii("","reaper_realip"); %>'),
+   reaper_ledns_enable: U('<% nvram_char_to_ascii("","reaper_ledns_enable"); %>'), reaper_ledns_provider: U('<% nvram_char_to_ascii("","reaper_ledns_provider"); %>'),
+   reaper_ledns_domain: U('<% nvram_char_to_ascii("","reaper_ledns_domain"); %>'), reaper_ledns_token: ''
+ };
+@@ -156,6 +160,11 @@ var LDS = {state: U('<% nvram_char_to_ascii("","reaper_ledns_state"); %>'), err:
+ var RC = {code: U('<% nvram_char_to_ascii("","ddns_return_code"); %>'), chk: U('<% nvram_char_to_ascii("","ddns_return_code_chk"); %>')};
+ var DDNS_OLD = U('<% nvram_char_to_ascii("","ddns_old_name"); %>'), DDNS_UPDATED = U('<% nvram_char_to_ascii("","ddns_updated"); %>');
+ var DDNS_IP = U('<% nvram_char_to_ascii("","ddns_ipaddr"); %>'), WAN_IP = U('<% nvram_char_to_ascii("","wan0_ipaddr"); %>');
++/* REAPER-REALIP-SWITCH: is the WAN address a private one (RFC 1918, or the carrier range 100.64/10)? Then the
++   router is behind another router and DDNS, without the lookup, registers that inner address. */
++function ddnsWanPrivate(){
++  return /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)/.test(WAN_IP);
++}
+ var IPV6_SERVICE = U('<% nvram_char_to_ascii("","ipv6_service"); %>');
+ var DUALWAN = U('<% nvram_char_to_ascii("","wans_dualwan"); %>'), WANS_MODE = U('<% nvram_char_to_ascii("","wans_mode"); %>');
+ var HTTP_ENABLE = U('<% nvram_char_to_ascii("","http_enable"); %>'), CASIGNED = U('<% nvram_char_to_ascii("","casignedcert"); %>');
+@@ -189,7 +198,7 @@ function strOk(s){ return !/[^\x20-\x7e]/.test(s) && s.charAt(0) !== '"' && s.ch
+ /* ---------- sections ---------- */
+ var SECTIONS = [], BROKEN = {};
+ function section(panel, init, collect){ SECTIONS.push({panel: panel, init: init, collect: collect}); }
+-var SWITCHES = {ddns_enable_x: 1, ddns_wildcard_x: 1, ddns_regular_check: 1, ddns_ipv6_update: 0, reaper_ledns_enable: 1};
++var SWITCHES = {ddns_enable_x: 1, ddns_wildcard_x: 1, ddns_regular_check: 1, ddns_ipv6_update: 0, reaper_ledns_enable: 1, reaper_realip: 1};
+ 
+ section('p_ddns', function(){
+   var sel = q('s_server'), h = '<option value="">' + rp.esc(`<#Select_menu_default#>`) + '</option>';
+@@ -208,11 +217,13 @@ section('p_ddns', function(){
+   q('t_wild').checked = NV.ddns_wildcard_x === '1';
+   q('t_v6').checked = NV.ddns_ipv6_update !== '0';
+   q('t_check').checked = NV.ddns_regular_check === '1';
++  q('t_realip').checked = NV.reaper_realip === '1';
+   q('i_period').value = NV.ddns_regular_period; q('i_refresh').value = NV.ddns_refresh_x;
+   note('asusnote', ASUS_SAVED ? `<#RDDN_18#>` : '');
+ }, function(c){
+   var R = rules(), v = server();
+   c.ddns_enable_x = chk('t_ddns');
++  c.reaper_realip = chk('t_realip');   /* also read by UPnP: saved whether or not DDNS is on */
+   if (!q('t_ddns').checked) return;
+   if (R.wanunit) c.ddns_wan_unit = q('s_wanunit').value;
+   /* nothing chosen while the stored provider is not offered (asuscomm, or a value this page does not know):
+@@ -275,6 +286,7 @@ function sync(){
+   show('r_wanunit', R.wanunit); show('r_server', R.server); show('r_host', R.host); show('r_hostv', R.hostv);
+   show('r_user', R.user); show('r_pass', R.pass); show('r_wild', R.wild); show('r_v6', R.v6);
+   show('r_check', R.check); show('r_period', R.period); show('r_refresh', R.refresh);
++  show('h_realip', q('t_ddns').checked && !q('t_realip').checked && ddnsWanPrivate());
+   /* per-provider labels, as stock */
+   q('l_user').textContent = v === 'WWW.NAMECHEAP.COM' ? `<#RDDN_19#>` : v === 'FREEDNS.AFRAID.ORG' ? `<#RDDN_20#>` : v === 'WWW.TUNNELBROKER.NET' ? `<#RDDN_21#>` : `<#LANHostConfig_x_DDNSUserName_itemname#>`;
+   q('l_pass').textContent = v === 'WWW.TUNNELBROKER.NET' ? `<#RDDN_22#>` : `<#LANHostConfig_x_DDNSPassword_itemname#>`;
+@@ -496,6 +508,7 @@ function validate(c, changed){
+ function plan(changed){
+   var ddns = false, ld = false, k, S = [], wait = 5;
+   for (k in changed) if (/^ddns_/.test(k)) ddns = true;
++  if (changed.reaper_realip !== undefined) ddns = true;   /* the DDNS start reads it (asks now, or drops a stored answer) */
+   for (k in changed) if (/^reaper_ledns_/.test(k)) ld = true;
+   var cert = changed.le_enable !== undefined || UPLOADED, le = (changed.le_enable !== undefined ? changed.le_enable : NV.le_enable) === '1';
+   var on = q('t_ddns').checked;
+@@ -564,7 +577,7 @@ function boot(){
+   });
+   on('applybtn', 'click', applyAll);
+   on('discardbtn', 'click', function(){ location.reload(); });
+-  ['t_ddns', 's_server', 't_check', 's_cert'].forEach(function(id){ on(id, 'change', sync); });
++  ['t_ddns', 's_server', 't_check', 's_cert', 't_realip'].forEach(function(id){ on(id, 'change', sync); });
+   on('b_update', 'click', updateNow);
+   on('b_upload', 'click', upload);
+   on('b_exp_srv', 'click', function(){ location.href = 'cert_key.tar'; });
+diff --git a/release/src/router/www/Reaper_Devices.asp b/release/src/router/www/Reaper_Devices.asp
+index 9d964b77739..1fad3d059aa 100644
+--- a/release/src/router/www/Reaper_Devices.asp
++++ b/release/src/router/www/Reaper_Devices.asp
+@@ -123,7 +123,7 @@ td.ip{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--b
+ td.ip .ip6{display:block;font-size:10.5px;color:var(--steel);word-break:break-all;margin-top:2px}
+ .chip.v6{color:#7EA6C9;border-color:rgba(126,166,201,.4)}
+ .conn{font-size:10.5px;font-weight:600;letter-spacing:.06em;border-radius:5px;padding:2px 8px;border:1px solid var(--line-soft);color:var(--bone-dim)}
+-select.acc{background:var(--panel-2);border:1px solid var(--line-soft);border-radius:7px;color:var(--bone-dim);font-family:var(--body);font-size:11.5px;padding:4px 8px}
++select.acc{width:var(--selw-acc,auto);background:var(--panel-2);border:1px solid var(--line-soft);border-radius:7px;color:var(--bone-dim);font-family:var(--body);font-size:11.5px;padding:4px 8px}
+ .tlink{color:var(--bone-dim);text-decoration:none;font-size:11.5px;border:1px solid var(--line-soft);border-radius:6px;padding:3px 9px}
+ .tlink:hover{color:var(--bone);border-color:rgba(255,255,255,.3)}
+ .lastseen{color:var(--steel);font-size:11.5px}
+@@ -744,6 +744,9 @@ function renderRows(){
+   if(window.reaperTips) window.reaperTips(document.getElementById('rows'));
+ }
+ 
++/* every row's access menu is as wide as the longest entry any row can have */
++rp.selWidth('acc', ['RDEV_30', 'RDEV_31', 'RDEV_32', 'RDEV_33', 'RDEV_91'].map(function(k){ return T(k); }));
++
+ function wireRows(){
+   Array.prototype.forEach.call(document.querySelectorAll('#rows .dname'), function(n){
+     n.onclick = function(){ editName(+n.getAttribute('data-i'), n); };
+diff --git a/release/src/router/www/Reaper_Firewall.asp b/release/src/router/www/Reaper_Firewall.asp
+index ed8e4b7a59b..b303eaa5959 100644
+--- a/release/src/router/www/Reaper_Firewall.asp
++++ b/release/src/router/www/Reaper_Firewall.asp
+@@ -149,6 +149,14 @@ select.fld.s{max-width:180px}
+ .alev{display:flex;align-items:center;gap:10px;margin:7px 0}
+ .alev .suffix{font-size:13px;color:var(--bone-dim)}
+ .alnosrc{margin:-2px 0 8px 46px}
++/* REAPER-ALERT-WOEXCL (2026-12-22): the devices left out of the Warden outbound alert, under its switch */
++.alxo{margin:-2px 0 12px 46px}
++.alxo b{font-size:12px;color:var(--bone-dim)}
++.alxo .xrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:5px 0;font-size:12.5px;color:var(--bone)}
++.alxo .xrow .mono{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--steel)}
++.alxo .xadd{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
++.alxo .xadd select{flex:1 1 220px;min-width:0;width:auto;max-width:320px}
++.alxo .xadd input{flex:0 1 190px;min-width:0;width:auto}
+ .note.warn{color:var(--amber)}
+ .saved{font-size:12px;color:var(--jade);margin-left:10px}
+ /* v3.0.5: never let a long translation stretch the button row - clip to one
+@@ -1857,6 +1865,47 @@ function alEdSw(ch,name){
+   tg.addEventListener('keydown',function(ev){if(ev.key===' '||ev.key==='Enter'){ev.preventDefault();flip();}});
+   return wrap;
+ }
++/* REAPER-ALERT-WOEXCL (review 2026-12-20 O4): devices left out of the Warden outbound alert. alXo = the list as edited
++   (capitals); nothing is sent before Save. */
++var alXo=[];
++function alXoBuild(){
++  var bx=alEl('div','alxo'),add=alEl('div','xadd'),sel=alEl('select','fld'),inp=alEl('input','fld mono'),b=alEl('button','btn ghost sm',`<#RDWT_73#>`);
++  bx.appendChild(alEl('b','',`<#RALR_99#>`));bx.appendChild(alEl('p','note',`<#RALR_100#>`));
++  var ls=alEl('div');ls.id='al_xo';bx.appendChild(ls);
++  sel.id='al_xosel';sel.setAttribute('aria-label',`<#RDWT_75#>`);
++  inp.id='al_xomac';inp.type='text';inp.maxLength=17;inp.placeholder='AA:BB:CC:DD:EE:FF';inp.autocomplete='off';inp.spellcheck=false;inp.setAttribute('aria-label',`<#MAC_Address#>`);
++  alGuard(inp);
++  b.type='button';
++  sel.onchange=function(){if(sel.value)alVal(inp,sel.value);};
++  inp.addEventListener('input',function(){alTyped(inp);});
++  b.onclick=function(){
++    var m=inp.value.replace(/^\s+|\s+$/g,'').toUpperCase().replace(/-/g,':');
++    if(!/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(m)){alert(`<#RDWT_76#>`);return;}
++    if(alXo.indexOf(m)<0){if(alXo.length>=16){alert(`<#RDWT_77#>`);return;}alXo.push(m);alMark();}
++    alVal(inp,'');sel.value='';alXoPaint();
++  };
++  add.appendChild(sel);add.appendChild(inp);add.appendChild(b);bx.appendChild(add);
++  ReaperNames.refresh('<% nvram_char_to_ascii("", "custom_clientlist"); %>',alXoPaint);
++  return bx;
++}
++function alXoPaint(){
++  var ls=$('al_xo'),sel=$('al_xosel'),cur,o;
++  if(!ls||!sel)return;
++  ls.textContent='';
++  if(!alXo.length)ls.appendChild(alEl('p','note',`<#RALR_101#>`));
++  alXo.forEach(function(m){
++    var r=alEl('div','xrow'),b=alEl('button','btn ghost sm',`<#btn_remove#>`);
++    r.appendChild(alEl('span','',ReaperNames.byMac(m.toLowerCase(),'\u2014')));r.appendChild(alEl('span','mono',m));
++    b.type='button';b.onclick=function(){alXo=alXo.filter(function(x){return x!==m;});alMark();alXoPaint();};
++    r.appendChild(b);ls.appendChild(r);
++  });
++  cur=sel.value;sel.textContent='';o=alEl('option','',`<#RDWT_75#>`);o.value='';sel.appendChild(o);
++  ReaperNames.macs().map(function(m){return {m:m.toUpperCase(),l:ReaperNames.byMac(m,m.toUpperCase())};})
++    .filter(function(d){return alXo.indexOf(d.m)<0;})
++    .sort(function(a,b){var x=a.l.toLowerCase(),y=b.l.toLowerCase();return x<y?-1:x>y?1:0;})
++    .forEach(function(d){var p=alEl('option','',d.l+' ('+d.m+')');p.value=d.m;sel.appendChild(p);});
++  sel.value=cur;if(sel.selectedIndex<0)sel.selectedIndex=0;
++}
+ function alBuild(){
+   if(alBuilt)return;
+   alBuilt=true;
+@@ -1910,6 +1959,7 @@ function alBuild(){
+     if(ev.g){eb.appendChild(alEl('div','algrp',ev.g));return;}
+     row=alEl('div','alev');sw=alSw('al_ev_'+ev.id,ev.l);sw.appendChild(alEl('span','suffix',ev.l));row.appendChild(sw);eb.appendChild(row);
+     if(alNoSrc(ev.id))eb.appendChild(alEl('p','note alnosrc',alNoSrc(ev.id)));
++    if(ev.id==='warden-out')eb.appendChild(alXoBuild());
+     if(ev.id==='dread-block')eb.appendChild(alEl('p','note alnosrc',`<#RALR_97#>`));
+   });
+   alWire($('al_en'));alWire($('al_detail'));
+@@ -1954,6 +2004,7 @@ function alFill(j){
+     });
+   });
+   AL_EVS.forEach(function(e2){if(e2.id)alTg($('al_ev_'+e2.id),!!on[e2.ids[0]]);});
++  alXo=(j.xo?j.xo.toUpperCase().split(','):[]);alXoPaint();
+   alDirty=false;alSub();
+ }
+ function alStatus(j){
+@@ -2025,7 +2076,7 @@ function alSave(){
+   var c=alCollect(),m=$('al_msg');
+   AL_CH.forEach(function(x){if(alSaveAt[x.ch])alResHide(x.ch);});	/* the last Save's refusal goes with this Save */
+   if(c.bad){alSaveErr(c.badch,alFmt(AL_T.notsaved,AL_T.ebad+' ('+c.bad+')'));return;}
+-  alpost('action=save&enable='+c.enable+'&detail='+c.detail+'&ev='+encodeURIComponent(c.ev)+'&ch='+encodeURIComponent(c.ch)+'&d='+encodeURIComponent(c.d),function(j){
++  alpost('action=save&enable='+c.enable+'&detail='+c.detail+'&ev='+encodeURIComponent(c.ev)+'&ch='+encodeURIComponent(c.ch)+'&xo='+encodeURIComponent(alXo.join(','))+'&d='+encodeURIComponent(c.d),function(j){
+     var why=AL_T.ewrite;
+     if(j&&j.ok){
+       /* REAPER-ALERT-FIRST (2026-12-14): alerts were just switched on while the Security Review is on - it will
+@@ -2113,6 +2164,8 @@ function alGen(){
+    the whole inventory, so the operator sees what Accept will record. */
+ var rvBusy=false,rvEn=false;	/* 2026-12-14: the review's refresh rides the Alerts tab's one timer (alTick) */
+ var RV_T={S:`<#RFW_343#>`,K:`<#RFW_344#>`,A:`<#RFW_345#>`,E:`<#RFW_366#>`,C:`<#RFW_346#>`,N:`<#RFW_347#>`,L:`<#RFW_437#>`,P:`<#RFW_438#>`};
++/* review 2026-12-20 (O3, field report): a watched file in /jffs/rwarden is a Warden / Dreadwatch list, not a script */
++function rvType(it){ return (it.t==='S'||it.t==='A')&&/^\/jffs\/rwarden\//.test(it.k||'')?`<#RFW_444#>`:(RV_T[it.t]||it.t); }
+ var RV_S={added:`<#RFW_348#>`,changed:`<#RFW_349#>`,removed:`<#RFW_350#>`,baseline:`<#RFW_351#>`,'new':`<#RFW_352#>`,rule:`<#RFW_367#>`};
+ var RV_EK={RFW_338:`<#RFW_338#>`,RFW_355:`<#RFW_355#>`,RFW_356:`<#RFW_356#>`,RFW_357:`<#RFW_357#>`,RFW_369:`<#RFW_369#>`,RFW_394:`<#RFW_394#>`,
+   RFW_430:`<#RFW_430#>`};	/* 2026-11-21: the seal does not hold */
+@@ -2179,7 +2232,7 @@ function rvRender0(j){
+     c0.className='rvsel';cb.type='checkbox';cb.checked=!!rvSel[rvKey(it)];cb.setAttribute('aria-label',it.k);
+     cb.onchange=function(){if(cb.checked)rvSel[rvKey(it)]=1;else delete rvSel[rvKey(it)];rvBulkSync();};
+     c0.appendChild(cb);r.appendChild(c0);
+-    [RV_T[it.t]||it.t,it.k,RV_S[it.st]||it.st,rvLive(it)?rvLiveText(it.v):(it.v||(it.t==='N'?`<#RFW_436#>`:''))].forEach(function(v,i){var td=document.createElement('td');td.textContent=v;if(i===3)td.className='rvmono';r.appendChild(td);});
++    [rvType(it),it.k,RV_S[it.st]||it.st,rvLive(it)?rvLiveText(it.v):(it.v||(it.t==='N'?`<#RFW_436#>`:''))].forEach(function(v,i){var td=document.createElement('td');td.textContent=v;if(i===3)td.className='rvmono';r.appendChild(td);});
+     body.appendChild(r);
+   });
+   if(items.length)tbl.classList.remove('hidden');
+diff --git a/release/src/router/www/Reaper_Internet.asp b/release/src/router/www/Reaper_Internet.asp
+index 412b4fc8cc9..0f41005286b 100644
+--- a/release/src/router/www/Reaper_Internet.asp
++++ b/release/src/router/www/Reaper_Internet.asp
+@@ -160,6 +160,12 @@
+     <div class="frow" id="r_ttlinc"><div class="fl"><#Extend_TTL_Value#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_ttlinc"><span class="track"></span></label></div><div class="fh"><#RINT_25#></div></div>
+     <div class="frow" id="r_ttlspoof"><div class="fl"><#Spoof_TTL_Value#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_ttlspoof"><span class="track"></span></label></div><div class="fh"><#RINT_26#></div></div>
+   </div>
++  <!-- review 2026-12-20 (F-2 / E-6, plan X19 / X24): the two checks that would contact an outside host; off at factory -->
++  <div class="panel" id="p_chk">
++    <h2><#RINT_93#></h2>
++    <div class="frow" id="r_wbping"><div class="fl"><#RINT_94#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_wbping"><span class="track"></span></label></div><div class="fh"><#RINT_95#></div></div>
++    <div class="frow" id="r_v6probe"><div class="fl"><#RINT_96#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_v6probe"><span class="track"></span></label></div><div class="fh"><#RINT_97#></div></div>
++  </div>
+ </div>
+ 
+ <!-- ================= VLAN ================= -->
+@@ -285,6 +291,7 @@ var NVG = {
+   wan_ifname_x: U('<% nvram_char_to_ascii("","wan_ifname_x"); %>'), wans_extwan: U('<% nvram_char_to_ascii("","wans_extwan"); %>'), switch_wantag: U('<% nvram_char_to_ascii("","switch_wantag"); %>'),
+   switch_stb_x: U('<% nvram_char_to_ascii("","switch_stb_x"); %>'), bond_wan: U('<% nvram_char_to_ascii("","bond_wan"); %>'), fw_pt_pppoerelay: U('<% nvram_char_to_ascii("","fw_pt_pppoerelay"); %>'),
+   dns_delay_round: U('<% nvram_char_to_ascii("","dns_delay_round"); %>'), ipv6_s46_aftr: U('<% nvram_char_to_ascii("","ipv6_s46_aftr"); %>'), ipv6_s46_b4addr: U('<% nvram_char_to_ascii("","ipv6_s46_b4addr"); %>'),
++  reaper_wanbounce_ping: U('<% nvram_char_to_ascii("","reaper_wanbounce_ping"); %>'), reaper_v6probe: U('<% nvram_char_to_ascii("","reaper_v6probe"); %>'),
+   ttl_inc_enable: U('<% nvram_char_to_ascii("","ttl_inc_enable"); %>'), ttl_spoof_enable: U('<% nvram_char_to_ascii("","ttl_spoof_enable"); %>'), upnp_pinhole_enable: U('<% nvram_char_to_ascii("","upnp_pinhole_enable"); %>'),
+   upnp_secure: U('<% nvram_char_to_ascii("","upnp_secure"); %>'), upnp_protect_svc: U('<% nvram_char_to_ascii("","upnp_protect_svc"); %>'), upnp_min_port_int: U('<% nvram_char_to_ascii("","upnp_min_port_int"); %>'),
+   upnp_max_port_int: U('<% nvram_char_to_ascii("","upnp_max_port_int"); %>'), upnp_min_port_ext: U('<% nvram_char_to_ascii("","upnp_min_port_ext"); %>'), upnp_max_port_ext: U('<% nvram_char_to_ascii("","upnp_max_port_ext"); %>'),
+@@ -469,6 +476,7 @@ function loadGlobals(){
+   q('i_dnsround').value = NVG.dns_delay_round;
+   q('i_aftr').value = NVG.ipv6_s46_aftr; pick(q('s_b4'), NVG.ipv6_s46_b4addr) || pick(q('s_b4'), '192.0.0.2');
+   setChk('t_ttlinc', NVG.ttl_inc_enable === '1'); setChk('t_ttlspoof', NVG.ttl_spoof_enable === '1');
++  setChk('t_wbping', NVG.reaper_wanbounce_ping === '1'); setChk('t_v6probe', NVG.reaper_v6probe === '1');   /* F-2 / E-6 */
+   setChk('t_bond', NVG.bond_wan === '1');
+   setChk('t_pinhole', NVG.upnp_pinhole_enable === '1'); setChk('t_secure', NVG.upnp_secure !== '0'); setChk('t_protect', NVG.upnp_protect_svc !== '0');
+   q('i_intmin').value = NVG.upnp_min_port_int; q('i_intmax').value = NVG.upnp_max_port_int;
+@@ -657,6 +665,8 @@ function collectModem(c){
+ }
+ function collectGlobal(c){
+   put(c, 'ttl_inc_enable', 't_ttlinc', chk('t_ttlinc')); put(c, 'ttl_spoof_enable', 't_ttlspoof', chk('t_ttlspoof'));
++  /* review 2026-12-20 (F-2 / E-6): read by the watcher at every check - saved only, nothing restarts */
++  put(c, 'reaper_wanbounce_ping', 't_wbping', chk('t_wbping')); put(c, 'reaper_v6probe', 't_v6probe', chk('t_v6probe'));
+   if (!isUsb(UNIT) && !isProf(UNIT) && q('t_upnp').checked){
+     if (sup('igd2')) put(c, 'upnp_pinhole_enable', 't_pinhole', chk('t_pinhole'));
+     put(c, 'upnp_secure', 't_secure', chk('t_secure')); put(c, 'upnp_protect_svc', 't_protect', chk('t_protect'));
+diff --git a/release/src/router/www/Reaper_Leases.asp b/release/src/router/www/Reaper_Leases.asp
+index 646ee4d4eb9..7035bf0891c 100644
+--- a/release/src/router/www/Reaper_Leases.asp
++++ b/release/src/router/www/Reaper_Leases.asp
+@@ -63,8 +63,14 @@ var leasearray = [];
+ <% get_leases_array(); %>
+ var ipv6clientarray = [[]];
+ <% get_ipv6net_array("clients"); %>
+-var V6 = {};	/* REAPER-LEASE-V6: MAC (lower case) -> "addr, addr" */
+-(ipv6clientarray || []).forEach(function(r){ if (r && r.length >= 3 && r[1]) V6[String(r[1]).toLowerCase()] = String(r[2] || ''); });
++/* REAPER-LEASE-V6: "network|MAC (lower case)" -> "addr, addr".
++   REAPER-LEASE-V6NET (review 2026-12-20, B-B1): the join was by MAC alone and the later row won, so the same MAC seen on
++   a second network (a guest can send it) put that network's addresses under the main-network device. A row carries
++   its network now - the VLAN number of the lease rows, 0 = the main network - and a lease takes only the addresses
++   seen on its own network. A row without that field (older firmware's array) joins nothing. */
++var V6 = {};
++function v6key(net, mac){ return String(net === '' || net === undefined ? '0' : net) + '|' + String(mac || '').toLowerCase(); }
++(ipv6clientarray || []).forEach(function(r){ if (r && r.length >= 4 && r[1] && r[3] !== '-1') V6[v6key(r[3], r[1])] = String(r[2] || ''); });
+ function v6lines(s){
+   return String(s || '').split(',').map(function(a){ return a.trim(); }).filter(Boolean).map(function(a){
+     return '<span class="sub2">' + hx(a) + '</span>'; }).join('');
+@@ -82,7 +88,7 @@ function rows(){
+   return (leasearray || []).filter(function(r){ return r && r.length >= 5; }).map(function(r){
+     var multi = r.length >= 6;
+     return {left: r[0], mac: r[1], ip: r[2], host: r[3] === '*' ? '' : r[3], vlan: multi ? r[4] : '', dev: r[r.length - 1],
+-      ip6: V6[String(r[1] || '').toLowerCase()] || ''};
++      ip6: V6[v6key(multi ? r[4] : '0', r[1])] || ''};
+   });
+ }
+ /* 2026-11-15: -1 = a device active on a DHCP network with no lease: its address is set on the device itself (leases
+diff --git a/release/src/router/www/Reaper_Log.asp b/release/src/router/www/Reaper_Log.asp
+index 5a461bca2ea..5e4d4b89a03 100644
+--- a/release/src/router/www/Reaper_Log.asp
++++ b/release/src/router/www/Reaper_Log.asp
+@@ -322,6 +322,11 @@ function lfAdd(){
+ var LPC = (function(){
+   var MON = {jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11};
+   var MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR, CUT = 1024, BUDGET = 300;
++  /* REAPER-LOGPRESETS-WHO (review 2026-12-20, B-3): the start of the router and syslogd's note about held-back repeats
++     were found by words anywhere in a line, so one line an outsider could cause (a name in a DNS line) moved "since the
++     last start" or added any count. Both are now known by the program tag right after the time stamp ("Dec 31 19:00:44
++     kernel: Booting Linux on physical CPU ...", read on a router): a program cannot write another one's tag. */
++  var BOOT = /^[A-Za-z]{3} +\d+ [\d:]{8} kernel: (?:\[[ \d.]+\] )?Booting Linux on physical CPU/;
+ 
+   /* the file's lines (httpd/web.c, REAPER-LOGPRESETS) -> {own: [...], hide: {id: 1}}; a line that does not fit is skipped */
+   function parse(text){
+@@ -329,38 +334,54 @@ var LPC = (function(){
+     String(text || '').split('\n').forEach(function(l){
+       var f = l.split('\t'), p;
+       if (f[0] === 'hide'){ f.slice(1).forEach(function(i){ if (i) out.hide[i] = 1; }); return; }
+-      if (f[0] !== 'v1' || f.length < 9) return;
+-      p = {id: f[1], name: f[2], type: f[3], log: f[4], win: f[5], thr: +f[6] || 1, pat: f[7] === 'p', any: [], all: [], not: []};
++      if (f[0] !== 'v1' || f.length < 9 || !/^[-p]b?[0-7o]?$/.test(f[7])) return;
++      p = {id: f[1], name: f[2], type: f[3], log: f[4], win: f[5], thr: +f[6] || 1, pat: f[7].charAt(0) === 'p', any: [], all: [], not: []};
++      /* REAPER-LOGPRESETS-FLAGS (review 2026-12-20, B-B2): a copy of a shipped preset lost what the preset knew - "b" =
++         leave out what a start writes before the clock is set, then the level of its lines (0-7, or "o" = the router's
++         own messages, which follow a setting). Firmware before this drops a line with these flags at its next save. */
++      if (f[7].indexOf('b') > 0) p.noboot = true;
++      if (/[0-7o]$/.test(f[7].slice(1))) p.lvk = f[7].slice(-1);
+       f.slice(8).forEach(function(e){ var to = {'+': p.any, '&': p.all, '-': p.not}[e.charAt(0)]; if (to) to.push(e.slice(1)); });
+       out.own.push(p);
+     });
+     return out;
+   }
+   function ser(p){
+-    return ['v1', p.id, p.name, p.type, p.log, p.win, String(p.thr), p.pat ? 'p' : '-']
++    return ['v1', p.id, p.name, p.type, p.log, p.win, String(p.thr), (p.pat ? 'p' : '-') + (p.noboot ? 'b' : '') + (p.lvk || '')]
+       .concat(p.any.map(function(e){ return '+' + e; }), p.all.map(function(e){ return '&' + e; }), p.not.map(function(e){ return '-' + e; })).join('\t');
+   }
+ 
+   /* A pattern runs in the page's own thread and cannot be stopped in the middle of a line, so one that could take for
+-     ever is refused: no back reference, at most two open repeats, and no repeat or choice inside a repeated group. */
++     ever is refused: no back reference, at most two open repeats, and no repeat or choice inside a repeated group.
++     REAPER-LOGPRESETS-SAFE (review 2026-12-20, B-2): three shapes passed this test and never finished on one line - a
++     run of optional parts (.?.?.?...), many groups that each hold a choice ((a|a)(a|a)...), and wide counted repeats
++     (a{0,999}a{0,999}...). Now also refused: more than three optional parts (a "?" after "*", "+", "?" or "}" only
++     makes that repeat lazy and is not counted), more than three groups that hold a choice, a counted repeat above 20,
++     and too many of these together - the ways to read a line they give (the widths of the counted repeats multiplied,
++     doubled for each optional part and each choice group) may be 64000 without an open repeat, 256 with one, 4 with
++     two. An optional part inside a repeated group is refused like a repeat there. This is a reading of the pattern,
++     not a proof: run() looks at its time budget on every line, and the page can be opened without the pattern
++     presets (lpBoot). */
+   function safe(e){
+-    var s = e, i, c, st = [], open = 0, g;
++    var s = e, i, c, st = [], open = 0, g, opt = 0, alt = 0, wide = 1, m;
+     if (/\\[1-9]|\\k</.test(s)) return false;
+     s = s.replace(/\\./g, 'x').replace(/\[(?:\^)?\]?[^\]]*\]/g, 'x');
+     for (i = 0; i < s.length; i++){
+       c = s.charAt(i);
+-      if (c === '('){ st.push({bad: false}); if (s.charAt(i + 1) === '?') i++; continue; }
+-      if (c === '|'){ if (st.length) st[st.length - 1].bad = true; continue; }
++      if (c === '('){ st.push({bad: false, alt: false}); if (s.charAt(i + 1) === '?') i++; continue; }
++      if (c === '|'){ if (st.length){ g = st[st.length - 1]; g.bad = true; if (!g.alt){ g.alt = true; alt++; } } continue; }
+       if (c === ')'){
+         g = st.pop(); if (!g) return false;
+         if (/^(?:[*+]|\{)/.test(s.slice(i + 1)) && g.bad) return false;
+         if (st.length && g.bad) st[st.length - 1].bad = true;
+         continue;
+       }
++      if (c === '?'){ if (i && '*+?}'.indexOf(s.charAt(i - 1)) < 0){ opt++; if (st.length) st[st.length - 1].bad = true; } continue; }
++      if (c === '{' && (m = /^\{(\d+),(\d+)\}/.exec(s.slice(i)))){ if (+m[2] > 20) return false; wide *= Math.max(1, +m[2] - +m[1] + 1); }
+       if (c === '*' || c === '+' || /^\{\d+,\}/.test(s.slice(i))) open++;
+       if (c === '*' || c === '+' || c === '{'){ if (st.length) st[st.length - 1].bad = true; }
+     }
+-    return open <= 2;
++    return open <= 2 && opt <= 3 && alt <= 3 && wide <= 1000 && wide * Math.pow(2, opt + alt) <= [64000, 256, 4][open];
+   }
+   /* -> a function (line, lower-case line) -> matches?; null = a pattern is not valid or not safe */
+   function compile(p){
+@@ -405,7 +426,7 @@ var LPC = (function(){
+       o.low.push(o.lines[i].slice(0, CUT).toLowerCase());
+       s = stamp(o.lines[i], now);
+       if (kind === 'sys'){
+-        if (o.low[i].indexOf('booting linux on physical cpu') >= 0){ o.boot = i; off = true; }
++        if (o.low[i].indexOf('booting linux on physical cpu') >= 0 && BOOT.test(o.lines[i])){ o.boot = i; off = true; }
+         else if (off && o.low[i].indexOf('initial clock set') >= 0) off = false;
+         if (off && s !== null && (last !== null ? s >= last : boot !== null && s >= boot - MIN)) off = false;
+         if (off) s = null;
+@@ -421,7 +442,7 @@ var LPC = (function(){
+   }
+ 
+   /* syslogd's own note about repeats it held back (REAPER-LOGCAP): how many, and the start of such a line */
+-  var HELD = /syslogd: (\d+) line\(s\) not logged - .*? times a second: (.*?)(?:\.\.\.)?$/;
++  var HELD = /^[A-Za-z]{3} +\d+ [\d:]{8} syslogd: (\d+) line\(s\) not logged - .*? times a second: (.*?)(?:\.\.\.)?$/;
+ 
+   /* One preset on one prepared log. env: now, boot (ms or null), level (the page's "Log only messages more urgent than"),
+      clock() in ms. -> st, n = lines, least = the log holds back some more, hits = line numbers, last = the last of them.
+@@ -441,7 +462,7 @@ var LPC = (function(){
+     }
+     t0 = env.clock();
+     for (i = from; i < log.lines.length; i++){
+-      if (p.pat && i % 16 === 0 && env.clock() - t0 > BUDGET){ r.st = 'slow'; return r; }
++      if (p.pat && env.clock() - t0 > BUDGET){ r.st = 'slow'; return r; }   /* every line (B-2): it was every 16th */
+       if (since !== null && (log.t[i] === null || log.t[i] < since)) continue;
+       if (p.noboot && log.pre[i]) continue;   /* the preset leaves out what a start writes before the clock */
+       if (log.low[i].indexOf('not logged - ') >= 0 && (m = HELD.exec(log.lines[i]))){
+@@ -468,7 +489,9 @@ var LPC = (function(){
+         !(p.thr >= 1 && p.thr <= 9999 && p.thr === Math.floor(p.thr)) || !e.every(function(s){ return ok(s, lim.len); })) return 'shape';
+     return compile(p) ? '' : 'pattern';
+   }
+-  return {parse: parse, ser: ser, safe: safe, compile: compile, stamp: stamp, prep: prep, run: run, check: check};
++  /* the stored level key -> the number run() compares with the log level; own = the level of the router's own messages */
++  function level(k, own){ return k === 'o' ? own : k ? +k : undefined; }
++  return {parse: parse, ser: ser, safe: safe, compile: compile, stamp: stamp, prep: prep, run: run, check: check, level: level};
+ })();
+ /* REAPER-LOGPRESETS-CORE-END */
+ 
+@@ -507,19 +530,34 @@ var LPST = {found: [`<#RLOG_118#>`, 'warn'], clear: [`<#RLOG_119#>`, 'good'], ra
+ function lpAll(){
+   return STARTERS.filter(function(p){ return !LP.hide[p.id]; }).map(function(p){
+     return {id: p.id, name: p.name, type: p.type, log: p.log, win: p.win, thr: 1, pat: false, any: p.any, all: p.all, not: [], ship: 1, noboot: !!p.noboot,
+-            lv: p.lv === 'own' ? +NV.message_loglevel : p.lv};
+-  }).concat(LP.own);
++            lv: p.lv === 'own' ? +NV.message_loglevel : p.lv, lvk: p.lv === 'own' ? 'o' : p.lv === undefined ? '' : String(p.lv)};
++  }).concat(LP.own.map(function(p){ p.lv = LPC.level(p.lvk, +NV.message_loglevel); return p; }));
+ }
+ function lpGet(id){ return lpAll().filter(function(p){ return p.id === id; })[0] || null; }
+ /* every preset of one log, on the text just read */
+ function lpEval(v){
+   if (lastText[v] === null) return;
+   var boot = LP.now !== null && LP.up >= 0 ? LP.now - LP.up * 1000 : null, log = LP.prep[v] = LPC.prep(lastText[v], v, LP.now, boot);
++  /* REAPER-LOGPRESETS-NOPAT (review 2026-12-20, B-2): a pattern that never finishes froze this page at every opening,
++     before its Delete button could be reached. While patterns run a mark stands in the browser's store; an opening
++     that finds the mark (the last one did not finish), or the address with ?nopat=1, runs no pattern preset - they
++     show as not valid and can be changed or deleted. */
++  var pats = !LP.nopat && lpAll().some(function(p){ return p.pat && LPVIEW[p.log] === v; });
++  if (pats) lpMark(1);
+   lpAll().forEach(function(p){
+-    if (LPVIEW[p.log] === v) LP.res[p.id] = LPC.run(p, log, {now: LP.now, boot: boot, level: +NV.log_level, clock: Date.now});
++    if (LPVIEW[p.log] !== v) return;
++    LP.res[p.id] = LP.nopat && p.pat ? {st: 'slow', n: 0, least: false, hits: [], last: -1}
++                                     : LPC.run(p, log, {now: LP.now, boot: boot, level: +NV.log_level, clock: Date.now});
+   });
++  if (pats) lpMark(0);
+   lpPaint();
+ }
++function lpMark(set){
++  try {
++    if (set === 1) localStorage.setItem('reaper_log_patrun', '1'); else if (set === 0) localStorage.removeItem('reaper_log_patrun');
++    return localStorage.getItem('reaper_log_patrun') === '1';
++  } catch (e) { return false; }
++}
+ /* the lines of the preset that is picked, or null */
+ function lpLines(){
+   var p = LP.act ? lpGet(LP.act) : null, r = p && LP.res[p.id], log = LP.prep[view];
+@@ -593,13 +631,15 @@ function lpWins(cur){
+ function lpOpen(p, copy){
+   var b = p || {id: '', name: '', type: 'f', log: {sys: 's', login: 'l', fw: 'f'}[view], win: 'all', thr: 1, pat: false, any: [], all: [], not: []};
+   LP.edit = p && !copy ? p.id : '';
++  /* REAPER-LOGPRESETS-FLAGS: what the preset this one starts from knew - kept at Save (lpSave) */
++  LP.src = p ? {noboot: !!p.noboot, lvk: p.lvk || '', words: JSON.stringify([b.any, b.all])} : null;
+   q('lp_name').value = b.name; q('lp_type').value = b.type; q('lp_log').value = b.log; lpWins(b.win); q('lp_thr').value = b.thr;
+   q('lp_any').value = b.any.join('\n'); q('lp_all').value = b.all.join('\n'); q('lp_not').value = b.not.join('\n'); q('lp_pat').checked = b.pat;
+   q('b_lpdel').style.display = LP.edit ? '' : 'none'; msg('lpmsg', ''); lpType();
+   q('p_lp').style.display = ''; q('p_lp').scrollIntoView({block: 'nearest'}); q('lp_name').focus();
+ }
+ function lpType(){ q('lp_thrrow').style.display = q('lp_type').value === 'w' ? '' : 'none'; }
+-function lpClose(){ LP.edit = null; q('p_lp').style.display = 'none'; }
++function lpClose(){ LP.edit = null; LP.src = null; q('p_lp').style.display = 'none'; }
+ function lpFail(j){
+   msg('lpmsg', j && j.ek === 'RLOG_151' ? `<#RLOG_151#>`.replace('%1', LP.lim.max).replace('%2', LP.lim.ent).replace('%3', LP.lim.len)
+              : j && /^RDEVE_1/.test(j.ek || '') ? `<#RDEVE_1#>` : `<#RLOG_99#>`);
+@@ -608,6 +648,9 @@ function lpSave(){
+   var n = 1, p = {id: LP.edit, name: q('lp_name').value.trim(), type: q('lp_type').value, log: q('lp_log').value, win: q('lp_win').value,
+     thr: q('lp_type').value === 'w' ? +q('lp_thr').value : 1, pat: q('lp_pat').checked,
+     any: lfList(q('lp_any').value), all: lfList(q('lp_all').value), not: lfList(q('lp_not').value)}, bad = LPC.check(p, LP.lim);
++  /* the start-up rule stays with a changed or copied preset; the level only while its words are the same (other words
++     may be lines of another level, and "not kept in the log" would then be a wrong answer) */
++  if (LP.src){ if (LP.src.noboot) p.noboot = true; if (LP.src.lvk && JSON.stringify([p.any, p.all]) === LP.src.words) p.lvk = LP.src.lvk; }
+   if (bad === 'pattern'){ msg('lpmsg', `<#RLOG_130#>`); return; }
+   if (bad || (!p.id && LP.own.length >= LP.lim.max)){ lpFail({ek: 'RLOG_151'}); return; }
+   if (!p.id){ while (LP.own.some(function(x){ return x.id === 'u' + n; })) n++; p.id = 'u' + n; }
+@@ -645,6 +688,9 @@ function lpLoad(pick){
+ }
+ function lpBoot(){
+   var m = /[?&]preset=([a-z0-9]{1,16})(?:&|$)/.exec(location.search);
++  /* REAPER-LOGPRESETS-NOPAT: no pattern preset this time - asked for, or the last opening did not finish them */
++  LP.nopat = /[?&]nopat=1(?:&|$)/.test(location.search) || lpMark();
++  if (LP.nopat){ lpMark(0); msg('logmsg', `<#RLOG_165#>`); }
+   on('lp_type', 'change', lpType);
+   on('b_lpsave', 'click', lpSave); on('b_lpdel', 'click', lpDelete); on('b_lpcancel', 'click', lpClose);
+   /* what is in Find / Exclude becomes a new preset */
+diff --git a/release/src/router/www/Reaper_Speed.asp b/release/src/router/www/Reaper_Speed.asp
+index aad4e7fa9d5..476beab5cfc 100644
+--- a/release/src/router/www/Reaper_Speed.asp
++++ b/release/src/router/www/Reaper_Speed.asp
+@@ -33,7 +33,7 @@
+ /* page-specific rules only; the Reaper look comes from /reaper/rp.css */
+ .off{display:none!important}
+ .msg{font-size:12.5px;color:var(--amber);display:none}
+-.testgrid{display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:18px;align-items:start}
++.testgrid{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:18px;align-items:start}
+ @media (max-width:760px){.testgrid{grid-template-columns:1fr}}
+ .gobox{display:flex;flex-direction:column;align-items:center;gap:12px;padding:10px 0}
+ .gobtn{width:132px;height:132px;border-radius:50%;border:2px solid var(--jade);background:transparent;color:var(--bone);
+@@ -52,7 +52,10 @@
+ .tile .u{font-size:11.5px;color:var(--steel)}
+ .srvrow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+ .srvrow .lab{font-size:12px;color:var(--steel)}
+-.srvrow select{min-width:200px;max-width:100%}
++/* a fixed length: the server names arrive after the page is drawn and must not stretch the box (the name in full is in the line below it) */
++.srvrow select{flex:0 1 420px;width:100%;min-width:0;max-width:420px;text-overflow:ellipsis;
++  background:#000;border:1px solid var(--line-soft);border-radius:8px;color:var(--bone);font-family:var(--body);font-size:13px;padding:8px 10px;outline:none}
++.srvrow select:focus{border-color:var(--line)}
+ .srvnow{font-size:12.5px;color:var(--bone-dim);margin-top:8px;min-height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .level{display:inline-flex;align-items:center;gap:8px;margin-top:12px;padding:6px 12px;border-radius:999px;border:1px solid var(--line2);
+   background:transparent;color:var(--bone-dim);font-size:12.5px;cursor:pointer}
+diff --git a/release/src/router/www/Reaper_System.asp b/release/src/router/www/Reaper_System.asp
+index c204e8bbba8..0ccdaf67164 100644
+--- a/release/src/router/www/Reaper_System.asp
++++ b/release/src/router/www/Reaper_System.asp
+@@ -143,7 +143,7 @@ input.hue::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:
+     <div class="cred" id="credbox">
+       <div class="frow" id="r_curpw"><div class="fl"><#Current_Login_Password#></div><div class="fc"><input type="password" class="mid" id="c_cur" autocomplete="current-password"></div></div>
+       <div class="frow"><div class="fl"><#RADM_05#></div><div class="fc"><input type="text" class="mid" id="c_user" maxlength="32" autocomplete="username"></div><div class="fh"><#RADM_06#></div></div>
+-      <div class="frow"><div class="fl"><#PASS_new#></div><div class="fc"><input type="password" class="mid" id="c_pw1" maxlength="32" autocomplete="new-password"></div><div class="fh"><#RADM_07#></div></div>
++      <div class="frow"><div class="fl"><#PASS_new#></div><div class="fc"><input type="password" class="mid" id="c_pw1" maxlength="32" autocomplete="new-password"></div><div class="fh"><#RWFS_14#></div></div>
+       <div class="frow"><div class="fl"><#Confirmpassword#></div><div class="fc"><input type="password" class="mid" id="c_pw2" maxlength="32" autocomplete="new-password"></div></div>
+       <div class="btns"><button type="button" class="btn primary small" id="credapply"><#CTL_apply#></button><button type="button" class="btn ghost small" id="credclose"><#CTL_Cancel#></button></div>
+       <div class="msg" id="credmsg" style="margin-top:8px"></div>
+@@ -158,6 +158,8 @@ input.hue::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:
+     <div class="frow" id="r_http_lanport"><div class="fl"><#RADM_10#></div><div class="fc"><input type="text" class="short mono" id="i_http_lanport" maxlength="5"></div></div>
+     <div class="frow" id="r_https_lanport"><div class="fl"><#System_HTTPS_LAN_Port#></div><div class="fc"><input type="text" class="short mono" id="i_https_lanport" maxlength="5"><a class="link mono" id="https_link" target="_top"></a></div></div>
+     <div class="frow"><div class="fl"><#System_AutoLogout#></div><div class="fc"><input type="text" class="short mono" id="i_http_autologout" maxlength="3"><span class="unit">min</span></div><div class="fh"><#RADM_12#></div></div>
++    <!-- review 2026-12-20 (R1): other names this router is reached by; the web server's host-name note leaves them out -->
++    <div class="frow"><div class="fl"><#RADM_106#></div><div class="fc"><input type="text" class="mid mono" id="i_reaper_host_names" maxlength="511" spellcheck="false" autocomplete="off"></div><div class="fh"><#RADM_107#></div></div>
+   </div>
+ 
+   <div class="panel" id="p_cert">
+@@ -392,6 +394,7 @@ var DEFAULT_PW_MD5 = '<% reaper_default_pw_md5(); %>';
+ var NV = {
+   http_enable: <% nvram_get_js("http_enable"); %>, http_lanport: <% nvram_get_js("http_lanport"); %>, https_lanport: <% nvram_get_js("https_lanport"); %>,
+   http_autologout: <% nvram_get_js("http_autologout"); %>,
++  reaper_host_names: <% nvram_get_js("reaper_host_names"); %>,
+   misc_http_x: <% nvram_get_js("misc_http_x"); %>, misc_httpport_x: <% nvram_get_js("misc_httpport_x"); %>, misc_httpsport_x: <% nvram_get_js("misc_httpsport_x"); %>,
+   enable_acc_restriction: <% nvram_get_js("enable_acc_restriction"); %>, http_client: <% nvram_get_js("http_client"); %>,
+   http_clientlist: U('<% nvram_char_to_ascii("","http_clientlist"); %>'), restrict_rulelist: U('<% nvram_char_to_ascii("","restrict_rulelist"); %>'),
+@@ -561,12 +564,18 @@ section('p_account', 'access', function(){
+ section('p_local', 'access', function(){
+   q('s_http_enable').value = NV.http_enable; q('i_http_lanport').value = NV.http_lanport; q('i_https_lanport').value = NV.https_lanport;
+   q('i_http_autologout').value = NV.http_autologout;
++  q('i_reaper_host_names').value = NV.reaper_host_names;
+   if (!sup('HTTPS')){ q('s_http_enable').value = '0'; q('s_http_enable').disabled = true; }
+   localSync();
+ }, function(c){
+   c.http_enable = q('s_http_enable').value; c.http_lanport = q('i_http_lanport').value.trim(); c.https_lanport = q('i_https_lanport').value.trim();
+   c.http_autologout = q('i_http_autologout').value.trim();
++  c.reaper_host_names = hostNames(q('i_reaper_host_names').value);
+ });
++/* review 2026-12-20 (R1): the router's other names, one space between them, any trailing dot dropped */
++function hostNames(v){
++  return String(v).split(/[\s,]+/).map(function(n){ return n.replace(/\.$/, ''); }).filter(function(n){ return n; }).join(' ');
++}
+ function localSync(){
+   var he = q('s_http_enable').value;
+   show('r_https_lanport', he !== '0'); show('r_http_lanport', he !== '1');
+@@ -1175,6 +1184,10 @@ function validate(c){
+   if (c.http_enable !== '0' && !rp.v.port(c.https_lanport)) return bad('i_https_lanport', `<#RADM_64#>`);
+   if (c.http_enable === '2' && c.http_lanport === c.https_lanport) return bad('i_https_lanport', `<#RADM_34#>`);
+   if (!rp.v.int(c.http_autologout, 0, 999) || (parseInt(c.http_autologout, 10) > 0 && parseInt(c.http_autologout, 10) < 10)) return bad('i_http_autologout', `<#RADM_67#>`);
++  if (c.reaper_host_names){   /* review 2026-12-20 (R1): up to 8 host names of up to 63 characters each */
++    var hn = c.reaper_host_names.split(' ');
++    if (hn.length > 8 || hn.some(function(n){ return n.length > 63 || !rp.v.hostname(n) || /^[0-9.]+$/.test(n); })) return bad('i_reaper_host_names', `<#RADM_108#>`);
++  }
+   if (ROUTER && c.misc_http_x === '1'){
+     if (sup('HTTPS')){ if (!rp.v.int(c.misc_httpsport_x, 1024, 65535)) return bad('i_misc_httpsport_x', `<#RADM_64#>`);
+       /* 2026-10-24 (page review): stock refused a WAN HTTPS port equal to the SSH port (Advanced_System_Content.asp:1035) */
+@@ -1309,8 +1322,10 @@ function credApply(){
+   var cur = q('c_cur').value, user = q('c_user').value.trim(), p1 = q('c_pw1').value, p2 = q('c_pw2').value;
+   if (!IS_DEFAULT_PW && !cur){ credFail(`<#RADM_70#>`); q('c_cur').focus(); return; }
+   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,31}$/.test(user) || /^(root|guest|anonymous)$/i.test(user)){ credFail(`<#RADM_06#>`); q('c_user').focus(); return; }
+-  /* RADM_07 promises "not the factory default": compared by its MD5 (DEFAULT_PW_MD5, from httpd) */
+-  if (!pwOk(p1, sup('secure_default')) || p1 === user || (DEFAULT_PW_MD5 && rp.md5(p1) === DEFAULT_PW_MD5)){ credFail(`<#RADM_07#>`); q('c_pw1').focus(); return; }
++  /* REAPER-PW-STRICT (review 2026-12-20 G-3): the stricter rule on every model, each refusal with its own text. The
++     factory password is compared by its MD5 (DEFAULT_PW_MD5, from httpd) */
++  var bad = !pwOk(p1, true) ? `<#RWFS_14#>` : p1 === user ? `<#JS_validLoginPWD_same#>` : (DEFAULT_PW_MD5 && rp.md5(p1) === DEFAULT_PW_MD5) ? `<#QIS_adminpass_confirm0#>` : '';
++  if (bad){ credFail(bad); q('c_pw1').focus(); return; }
+   if (p1 !== p2){ credFail(`<#RADM_08#>`); q('c_pw2').focus(); return; }
+   credBusy = true;
+   /* 1. the stock apply first, as Main_Password.asp does (saveNvram;restart_chpass propagates the
+diff --git a/release/src/router/www/Reaper_Tweaks.asp b/release/src/router/www/Reaper_Tweaks.asp
+index 0c36c9d51f5..a5fa8cb6f1f 100644
+--- a/release/src/router/www/Reaper_Tweaks.asp
++++ b/release/src/router/www/Reaper_Tweaks.asp
+@@ -75,7 +75,7 @@
+ <div class="panel" id="p_adv">
+   <h2><#RTWK_22#></h2>
+   <div class="secerr"><#RADM_78#></div>
+-  <div class="frow"><div class="fl"><#RTWK_23#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_http_dut_redir"><span class="track"></span></label></div><div class="fh"><#RTWK_24#> <span class="mono"><#Web_DOMAIN_NAME#></span></div></div>
++  <div class="frow"><div class="fl"><#RTWK_23#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_http_dut_redir"><span class="track"></span></label></div><div class="fh"><#RTWK_24#> <span class="mono"><#Web_DOMAIN_NAME#></span><br><#RTWK_58#></div></div>
+   <div class="frow off" id="r_dut_redir_to"><div class="fl"><#RTWK_49#></div><div class="fc"><select id="s_dut_proto" aria-label="<#RTWK_49#>"><option value="https">https</option></select><span class="unit">://</span><input type="text" class="mid mono" id="i_dut_host" maxlength="57" placeholder="<#Web_DOMAIN_NAME#>" autocomplete="off" spellcheck="false"><span class="unit">:</span><input type="text" class="short mono" id="i_dut_port" maxlength="5" autocomplete="off"></div><div class="fh"><#RTWK_50#></div></div>
+   <div class="frow"><div class="fl"><#RTWK_25#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_ipv6_ns_drop"><span class="track"></span></label></div><div class="fh"><#RTWK_26#></div></div>
+   <div class="frow"><div class="fl"><#RTWK_27#></div><div class="fc"><label class="tswitch"><input type="checkbox" id="t_dhcpd_send_wpad"><span class="track"></span></label></div><div class="fh"><#RTWK_28#></div></div>
+diff --git a/release/src/router/www/Reaper_VPNStatus.asp b/release/src/router/www/Reaper_VPNStatus.asp
+index 02bb52fccd9..dc18a66b4be 100644
+--- a/release/src/router/www/Reaper_VPNStatus.asp
++++ b/release/src/router/www/Reaper_VPNStatus.asp
+@@ -382,7 +382,8 @@ function drawOvpnClients(){
+     if (s[0] === 'on'){
+       var lip = LIVE.st['vpn_client' + u + '_ip'];
+       if (lip && lip !== '0.0.0.0') rows.push([`<#RVST_46#>`, lip]);
+-      if (NV[p + 'rip']) rows.push([`<#RVST_47#>`, NV[p + 'rip']]);
++      /* review 2026-12-20 (F-B1 / F-3): the address is looked up only when Refresh is pressed - say so until then */
++      rows.push([`<#RVST_47#>`, NV[p + 'rip'] || (lip && lip !== '0.0.0.0' ? `<#RVST_52#>` : '')]);
+       st.stats.forEach(function(x){ rows.push([x[0], /bytes/i.test(x[0]) ? fmtBytes(x[1]) : x[1]]); });
+       if (st.updated) rows.push([`<#RVST_48#>`, st.updated]);
+     }
+@@ -401,7 +402,8 @@ function drawWgClients(){
+     if (en){
+       var lip = LIVE.st['wgc' + u + '_ip'];
+       if (lip && lip !== '0.0.0.0') rows.push([`<#RVST_46#>`, lip]);
+-      if (NV[p + 'rip']) rows.push([`<#RVST_47#>`, NV[p + 'rip']]);
++      /* review 2026-12-20 (F-B1 / F-3): the address is looked up only when Refresh is pressed - say so until then */
++      rows.push([`<#RVST_47#>`, NV[p + 'rip'] || (lip && lip !== '0.0.0.0' ? `<#RVST_52#>` : '')]);
+       var w = LIVE.wgc[u];
+       if (w && w.peers.length){ var pr = w.peers[0];
+         rows.push([`<#RVST_35#>`, pr.endpoint || ''], [`<#vpnc_ip_allowed#>`, pr['allowed ips'] || ''], [`<#RVST_36#>`, pr['latest handshake'] || `<#RVST_33#>`], [`<#RVST_37#>`, pr.transfer || ''], [`<#RVST_50#>`, pr['persistent keepalive'] || '']);
+@@ -434,6 +436,7 @@ function drawAll(){
+ }
+ 
+ /* ---------- the poll ---------- */
++var LOOKUP = false;   /* review 2026-12-20 (F-B1 / F-3): set by Refresh for one poll */
+ var POLL_KEYS = ['vpn_server1_state', 'vpn_server1_errno', 'vpn_server2_state', 'vpn_server2_errno', 'vpn_clientx_eas', 'wgs1_enable', 'ipsec_server_enable', 'pptpd_enable'];
+ /* review 2026-10-24 (Q-C1-3): the poll refreshes STATE only (state, errno, the enables, the remote address check);
+    descriptions, addresses, ports, protocols and the routing mode are settings, read once with the page */
+@@ -471,7 +474,8 @@ function poll(){
+   if (BUSY || !ROUTING) return; BUSY = 1;
+   var pending = 1, ok = true;
+   function done(good){ if (good === false) ok = false; if (--pending === 0){ BUSY = 0; LIVE.when = Date.now(); LIVE.err = ok ? '' : `<#RVST_51#>`; drawAll(); } }
+-  pending++; get('/ajax_vpn_status.asp', function(t){ if (t !== null) LIVE.st = parseKV(t); done(t !== null); });
++  pending++; get('/ajax_vpn_status.asp' + (LOOKUP ? '?rp_lookup=1' : ''), function(t){ if (t !== null) LIVE.st = parseKV(t); done(t !== null); });
++  LOOKUP = false;
+   pending++; pollNvram(function(good){
+     /* the enables decide which detail fetches are worth making */
+     if (sup('wireguard')){ pending++; pollWg(function(){ done(); }); }
+@@ -504,7 +508,8 @@ function boot(){
+   show('p_ipsec', sup('ipsec_srv')); show('p_pptp', sup('pptpd')); show('p_vpnc', sup('vpnc'));
+   TABS.forEach(function(t){ if (!TAB_ON[t]) wins().forEach(function(w){ if (w.getAttribute('data-t') === t) w.classList.add('gone'); }); });
+   wins().forEach(function(w){ w.addEventListener('click', function(){ showTab(w.getAttribute('data-t')); }); });
+-  on('refreshbtn', 'click', function(){ poll(); });
++  /* review 2026-12-20 (F-B1 / F-3): only Refresh asks the router to look up the tunnels' public addresses */
++  on('refreshbtn', 'click', function(){ LOOKUP = true; poll(); });
+   document.addEventListener('visibilitychange', function(){ schedule(); if (!document.hidden) poll(); drawAll(); });
+   showTab(firstTab());
+   if (!ROUTING){ show('modehint', true); q('refreshbtn').disabled = true; }
+diff --git a/release/src/router/www/Reaper_WiFiSetup.asp b/release/src/router/www/Reaper_WiFiSetup.asp
+index c027f20169b..4e412226a46 100644
+--- a/release/src/router/www/Reaper_WiFiSetup.asp
++++ b/release/src/router/www/Reaper_WiFiSetup.asp
+@@ -284,7 +284,7 @@ var defaultPass = ("<% check_pw(); %>" == "1");
+    does), never printed into the page: on a model with a label password it is the unit's own. md5.js is loaded
+    above - httpApi.chpass needs its hexMD5() too when the current password is sent */
+ var DEFAULT_PW_MD5 = '<% reaper_default_pw_md5(); %>';
+-var secure_default = isSupport("secure_default");
++var secure_default = true;	/* REAPER-PW-STRICT (review 2026-12-20 G-3): the stricter password rule on every model */
+ function isSupport(_ptn){
+ 	var ui_support = [<% get_ui_support(); %>][0];
+ 	return (ui_support[_ptn]) ? ui_support[_ptn] : 0;
+diff --git a/release/src/router/www/SL.dict b/release/src/router/www/SL.dict
+index 6580ac663d7..a1ae310cd74 100644
+--- a/release/src/router/www/SL.dict
++++ b/release/src/router/www/SL.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Zadrži celotna WAN vrata pri zgornji vrednosti nalaganja, tako da skupn
+ RQOS_13=Zajamčeni minimumi
+ RQOS_14=Uveljavi stolpec Min % kot zavezano hitrost na razred. Jamstva štejejo le ob tekmovanju; njihova vsota mora biti 85% ali manj.
+ RQOS_15=Zaupaj označbi DSCP
+-RQOS_16=Preslika standardne razrede DiffServ z LAN naprav (EF/CS5+ v Q1, AF4x v Q2, AF3x v Q3, CS1 scavenger v Q5) pred privzeti razred. Vaša izrecna pravila vedno zmagajo. Privzeto izklopljeno: ob vklopu lahko vsak LAN gostitelj vpliva na lastno prioriteto.
++RQOS_16=Preslika standardne razrede DiffServ z LAN naprav (EF/CS5+ v Q1, AF4x v Q2, AF3x v Q3, CS1 scavenger v Q4) pred privzeti razred. Vaša izrecna pravila vedno zmagajo. Privzeto izklopljeno: ob vklopu lahko vsak LAN gostitelj vpliva na lastno prioriteto.
+ RQOS_20=Vrstni red
+ RQOS_21=Ime razreda
+ RQOS_22=Vrsta
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: naprava je poskusila doseči blokiran naslov
+ RALR_94=Dreadwatch: naprava je iskala blokirano ime
+ RALR_95=Od tod zdaj ne more priti nobeno opozorilo: %1 je izklopljeno.
+ RALR_96=Od tod zdaj ne more priti nobeno opozorilo: Warden ne blokira odhodnih povezav.
+-RALR_97=Blokade Warden in Dreadwatch: prva se sporoči takoj, nato največ eno opozorilo na uro za vsako vrsto.
++RALR_97=Blokade Warden in Dreadwatch: prva se sporoči v petih minutah, nato največ eno opozorilo na uro za vsako vrsto.
+ RALR_98=Novo vozlišče AiMesh se je pridružilo omrežju mesh
+ RDSH_131=Ni posredovanja vrat
+ RDSH_132=Posredovanja: %1, vsako omejeno na vir
+@@ -9610,3 +9610,29 @@ RFW_440=zdaj ni dejavno
+ RFW_441=Navedena so tudi odprta vrata in delujoči programi, ki niso del strojne programske opreme, vrata šele, ko so bila odprta pri dveh zaporednih preverjanjih. WAN, LAN ali * pove, kje vrata poslušajo, ne da so dosegljiva iz interneta; auto pomeni številko vrat, ki se spremeni ob vsakem zagonu. Ustavitev ni sprememba. Skript ni prikazan kot program.
+ RFW_442=Za odprta vrata uporabite listen:, za program pa prog:, oboje samo z načinom %1, na primer listen:tcp LAN:8080 * ali prog:/opt/*.
+ RFW_443=Ni uporabljeno: za odprta vrata ali program je mogoče izbrati samo %1.
++RDDN_60=Poizvedba zunanjega naslova
++RDDN_61=Ob vsaki povezavi z internetom vpraša javni strežnik STUN (Cloudflare, Google) za zunanji naslov tega usmerjevalnika. Potrebno le za DDNS ali UPnP, kadar je ta usmerjevalnik za drugim usmerjevalnikom. Izklopljeno: usmerjevalnik se ne poveže z nobenim takim strežnikom.
++RDDN_62=Internetni naslov tega usmerjevalnika je zaseben (je za drugim usmerjevalnikom) in Poizvedba zunanjega naslova je izklopljena, zato DDNS registrira zasebni naslov. Vklopite poizvedbo, če mora ime kazati na zunanji naslov.
++RADM_106=Druga imena tega usmerjevalnika
++RADM_107=Imena, prek katerih je ta usmerjevalnik tudi dosegljiv, ločena s presledki (do 8), na primer ime v vaši lastni domeni. Zahteva za eno od njih se ne beleži kot zahteva za tuje ime. Ime naprave, domena LAN in imena v potrdilu HTTPS so že znana.
++RADM_108=Vnesite do 8 imen gostiteljev (črke, števke, pike, vezaji), vsako do 63 znakov, ločena s presledki.
++RFW_444=Datoteka seznama
++RINT_93=Preverjanja povezave
++RINT_94=Potrdi ponovno klicanje PPPoE s pingom
++RINT_95=Enkrat po zagonu usmerjevalnik ponovno pokliče povezavo PPPoE, ki ostane povezana, a ne prejme ničesar (stara seja, ki je ponudnik ni zaprl). Vklopljeno: najprej pošlje ping na 1.1.1.1, 8.8.8.8 in cilj nadzora omrežja ter ponovno pokliče le, če nobeden ne odgovori. Izklopljeno: noben zunanji gostitelj ni kontaktiran.
++RINT_96=Preveri internet IPv6 s pingom
++RINT_97=Vklopljeno: ob vsakem preverjanju usmerjevalnik pošlje ping dvema javnima razreševalnikoma IPv6 (Cloudflare, Google) in sporoči, da internet IPv6 ne deluje, če nobeden ne odgovori. Izklopljeno: presoja po privzeti poti IPv6, noben zunanji gostitelj ni kontaktiran.
++RWDN_125=Razreševalnik DNS v omrežju
++RWDN_126=Naslov razreševalnika v glavnem omrežju, ki sam sprašuje imenske strežnike (na primer Unbound). Njegove poizvedbe DNS (vrata 53) gredo mimo odhodnih pravil za države, zato se imena, ki jih streže blokirana država, še vedno razrešijo. Viri groženj še vedno veljajo. Prazno: nobenega.
++RWDN_127=Razreševalnik DNS mora biti en naslov IPv4, na primer 192.168.50.53.
++RLOG_165=Prednastavitve z vzorci se tokrat niso izvedle: stran jih ob zadnjem odpiranju ni dokončala ali pa je bila odprta z nopat=1. Spremenite ali izbrišite prepočasen vzorec in znova odprite stran.
++RVST_52=Ni poizvedeno. Pritisnite Osveži, da prek tunela vprašate zunanji strežnik.
++RGK_62=Dovoli storitve usmerjevalnika
++RGK_63=Zavrni storitve usmerjevalnika
++RGK_64=storitve usmerjevalnika
++RGK_65=Naprave s samo internetom ali gostujočo prepustnico od samega usmerjevalnika dobijo le osnovno: naslov, razreševanje imen in čas. Souporabe USB, medijski strežnik in samodejno odpiranje vrat so zavrnjeni; prijavna stran ostane dosegljiva. Če jih želite dovoliti eni napravi, na njenem seznamu izberite Dovoli storitve usmerjevalnika.
++RVR_115=Samo IPv4: promet IPv6 te naprave ne sledi pravilu. Rezervirajte naslov v DHCP ali uporabite pravilo MAC.
++RALR_99=Naprave, izvzete iz tega opozorila
++RALR_100=Blokirane povezave teh naprav nikoli ne sprožijo zgornjega opozorila. Warden jih še vedno blokira, beleži in šteje. Uporabite za napravo, ki ves dan dostopa do blokiranih naslovov, na primer odjemalca torrent. Naprava se prepozna po naslovu MAC.
++RALR_101=Nobena naprava ni izvzeta.
++RTWK_58=Brskalnik preklopi le, če zaupa potrdilu HTTPS usmerjevalnika za to ime. Sicer ostane na vnesenem naslovu.
+diff --git a/release/src/router/www/SV.dict b/release/src/router/www/SV.dict
+index 5fba3510a45..323ebbd2339 100644
+--- a/release/src/router/www/SV.dict
++++ b/release/src/router/www/SV.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Håller hela WAN-porten vid uppladdningsvärdet ovan, så att kombinerad
+ RQOS_13=Garanterade miniminivåer
+ RQOS_14=Framtvingar Min %-kolumnen som en åtagen hastighet per klass. Garantier spelar bara roll under konkurrens; de måste totalt vara 85% eller mindre.
+ RQOS_15=Lita på DSCP-markering
+-RQOS_16=Mappar standard-DiffServ-klasser från LAN-enheter (EF/CS5+ till Q1, AF4x till Q2, AF3x till Q3, CS1 scavenger till Q5) före standardklassen. Dina uttryckliga regler vinner alltid. Av som standard: valfri LAN-värd kan påverka sin egen prioritet när detta är på.
++RQOS_16=Mappar standard-DiffServ-klasser från LAN-enheter (EF/CS5+ till Q1, AF4x till Q2, AF3x till Q3, CS1 scavenger till Q4) före standardklassen. Dina uttryckliga regler vinner alltid. Av som standard: valfri LAN-värd kan påverka sin egen prioritet när detta är på.
+ RQOS_20=Ordning
+ RQOS_21=Klassnamn
+ RQOS_22=Kö
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: en enhet försökte nå en blockerad adress
+ RALR_94=Dreadwatch: en enhet slog upp ett blockerat namn
+ RALR_95=Inget larm kan komma härifrån nu: %1 är av.
+ RALR_96=Inget larm kan komma härifrån nu: Warden blockerar inte utgående anslutningar.
+-RALR_97=Blockeringar från Warden och Dreadwatch: den första meddelas direkt, därefter högst ett larm i timmen för varje slag.
++RALR_97=Blockeringar från Warden och Dreadwatch: den första meddelas inom fem minuter, därefter högst ett larm i timmen för varje slag.
+ RALR_98=En ny AiMesh-nod har anslutit till mesh-nätverket
+ RDSH_131=Inga portvidarebefordringar
+ RDSH_132=%1 vidarebefordring(ar), var och en begränsad till en källa
+@@ -9610,3 +9610,29 @@ RFW_440=inte aktiv nu
+ RFW_441=Öppna portar och program som körs men inte ingår i den fasta programvaran visas också, en port när den har varit öppen vid två kontroller i rad. WAN, LAN eller * visar var en port lyssnar, inte att den kan nås från internet; auto står för ett portnummer som ändras vid varje start. Att något stoppas är ingen ändring. Ett skript ses inte som ett program.
+ RFW_442=Använd listen: för en öppen port och prog: för ett program, båda endast med %1, till exempel listen:tcp LAN:8080 * eller prog:/opt/*.
+ RFW_443=Används inte: en öppen port eller ett program kan bara ställas in på %1.
++RDDN_60=Uppslag av yttre adress
++RDDN_61=Frågar en offentlig STUN-server (Cloudflare, Google) efter den här routerns yttre adress varje gång den ansluter till Internet. Behövs bara för DDNS eller UPnP när den här routern står bakom en annan router. Av: ingen sådan server kontaktas.
++RDDN_62=Den här routerns Internetadress är privat (den står bakom en annan router) och Uppslag av yttre adress är av, så DDNS registrerar den privata adressen. Slå på uppslaget om namnet ska peka på den yttre adressen.
++RADM_106=Andra namn på den här routern
++RADM_107=Namn som routern också nås via, åtskilda med mellanslag (upp till 8), till exempel ett namn i din egen domän. En begäran till något av dem loggas inte som en begäran till ett främmande namn. Enhetsnamnet, LAN-domänen och namnen i HTTPS-certifikatet är redan kända.
++RADM_108=Ange upp till 8 värdnamn (bokstäver, siffror, punkter, bindestreck), vart och ett högst 63 tecken, åtskilda med mellanslag.
++RFW_444=Listfil
++RINT_93=Anslutningskontroller
++RINT_94=Bekräfta PPPoE-återuppringning med en ping
++RINT_95=En gång efter en start ringer routern upp en PPPoE-anslutning igen som förblir ansluten men inte tar emot något (en gammal session som leverantören inte har stängt). På: den pingar först 1.1.1.1, 8.8.8.8 och nätverksövervakningens mål och ringer upp igen bara om ingen svarar. Av: ingen extern värd kontaktas.
++RINT_96=Kontrollera IPv6-internet med en ping
++RINT_97=På: vid varje kontroll pingar routern två offentliga IPv6-resolvrar (Cloudflare, Google) och rapporterar IPv6-internet som nere om ingen svarar. Av: den bedömer utifrån IPv6-standardvägen, och ingen extern värd kontaktas.
++RWDN_125=DNS-resolver i nätverket
++RWDN_126=Adressen till en resolver i huvudnätverket som själv frågar namnservrar (till exempel Unbound). Dess DNS-frågor (port 53) passerar de utgående landsreglerna, så namn som levereras från ett blockerat land fortfarande slås upp. Hotflödena gäller fortfarande. Tomt: ingen.
++RWDN_127=DNS-resolvern måste vara en IPv4-adress, till exempel 192.168.50.53.
++RLOG_165=Förinställningar med mönster kördes inte den här gången: sidan blev inte klar med dem när den senast öppnades, eller så öppnades den med nopat=1. Ändra eller ta bort det mönster som är för långsamt och öppna sidan igen.
++RVST_52=Inte uppslagen. Tryck på Uppdatera för att fråga en extern server genom tunneln.
++RGK_62=Tillåt routerns tjänster
++RGK_63=Neka routerns tjänster
++RGK_64=routerns tjänster
++RGK_65=Enheter med endast internet eller gästpass får bara det nödvändigaste från själva routern: en adress, namnuppslag och tid. USB-delningar, medieservern och automatisk portöppning nekas; inloggningssidan går fortfarande att nå. Välj Tillåt routerns tjänster i en enhets lista för att tillåta dem för den enheten.
++RVR_115=Endast IPv4: enhetens IPv6-trafik följer inte regeln. Reservera adressen i DHCP eller använd en MAC-regel.
++RALR_99=Enheter som undantas från denna varning
++RALR_100=Blockerade anslutningar från dessa enheter utlöser aldrig varningen ovan. Warden blockerar, loggar och räknar dem fortfarande. Använd det för en enhet som söker blockerade adresser hela dagen, till exempel en torrentklient. En enhet känns igen på sin MAC-adress.
++RALR_101=Ingen enhet är undantagen.
++RTWK_58=Webbläsaren byter bara om den litar på routerns HTTPS-certifikat för det namnet. Annars stannar den på adressen du skrev.
+diff --git a/release/src/router/www/TH.dict b/release/src/router/www/TH.dict
+index 374a65f9c25..80ed0fb411a 100644
+--- a/release/src/router/www/TH.dict
++++ b/release/src/router/www/TH.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=จำกัดพอร์ต WAN ทั้งหมดที่ค่
+ RQOS_13=ค่าขั้นต่ำที่รับประกัน
+ RQOS_14=บังคับใช้คอลัมน์ Min % เป็นอัตราที่มุ่งมั่นต่อคลาส การรับประกันมีผลเฉพาะเมื่อมีการแย่งชิง และต้องรวมไม่เกิน 85%
+ RQOS_15=เชื่อถือการทำเครื่องหมาย DSCP
+-RQOS_16=แมปคลาส DiffServ มาตรฐานจากอุปกรณ์ LAN (EF/CS5+ ไป Q1, AF4x ไป Q2, AF3x ไป Q3, CS1 scavenger ไป Q5) ก่อนคลาสเริ่มต้น กฎที่คุณกำหนดชนะเสมอ ปิดโดยค่าเริ่มต้น: เมื่อเปิด โฮสต์ LAN ใดก็ได้สามารถกำหนดลำดับความสำคัญของตัวเอง
++RQOS_16=แมปคลาส DiffServ มาตรฐานจากอุปกรณ์ LAN (EF/CS5+ ไป Q1, AF4x ไป Q2, AF3x ไป Q3, CS1 scavenger ไป Q4) ก่อนคลาสเริ่มต้น กฎที่คุณกำหนดชนะเสมอ ปิดโดยค่าเริ่มต้น: เมื่อเปิด โฮสต์ LAN ใดก็ได้สามารถกำหนดลำดับความสำคัญของตัวเอง
+ RQOS_20=ลำดับ
+ RQOS_21=ชื่อคลาส
+ RQOS_22=คิว
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: อุปกรณ์พยายามติดต่อที
+ RALR_94=Dreadwatch: อุปกรณ์ค้นหาชื่อที่ถูกบล็อก
+ RALR_95=ขณะนี้จะไม่มีการแจ้งเตือนจากรายการนี้: %1 ปิดอยู่
+ RALR_96=ขณะนี้จะไม่มีการแจ้งเตือนจากรายการนี้: Warden ไม่ได้บล็อกการเชื่อมต่อขาออก
+-RALR_97=การบล็อกของ Warden และ Dreadwatch: ครั้งแรกแจ้งทันที หลังจากนั้นแจ้งไม่เกินหนึ่งครั้งต่อชั่วโมงในแต่ละชนิด
++RALR_97=การบล็อกของ Warden และ Dreadwatch: ครั้งแรกแจ้งภายในห้านาที หลังจากนั้นแจ้งไม่เกินหนึ่งครั้งต่อชั่วโมงในแต่ละชนิด
+ RALR_98=โหนด AiMesh ใหม่เข้าร่วมเครือข่าย mesh
+ RDSH_131=ไม่มีการส่งต่อพอร์ต
+ RDSH_132=ส่งต่อ %1 รายการ แต่ละรายการจำกัดต้นทาง
+@@ -9610,3 +9610,29 @@ RFW_440=ขณะนี้ไม่ได้ใช้งาน
+ RFW_441=แสดงพอร์ตที่เปิดและโปรแกรมที่กำลังทำงานซึ่งไม่ได้เป็นส่วนหนึ่งของเฟิร์มแวร์ด้วย โดยพอร์ตจะแสดงเมื่อเปิดอยู่ในการตรวจสอบสองครั้งติดต่อกัน WAN, LAN หรือ * บอกว่าพอร์ตรับฟังอยู่ที่ใด ไม่ได้หมายความว่าเข้าถึงได้จากอินเทอร์เน็ต ส่วน auto หมายถึงหมายเลขพอร์ตที่เปลี่ยนทุกครั้งที่เริ่มทำงาน การหยุดทำงานไม่ถือเป็นการเปลี่ยนแปลง สคริปต์จะไม่แสดงเป็นโปรแกรม
+ RFW_442=สำหรับพอร์ตที่เปิดให้ใช้ listen: และสำหรับโปรแกรมให้ใช้ prog: ทั้งสองใช้ได้กับ %1 เท่านั้น เช่น listen:tcp LAN:8080 * หรือ prog:/opt/*
+ RFW_443=ไม่ถูกใช้: พอร์ตที่เปิดหรือโปรแกรมตั้งได้เฉพาะ %1 เท่านั้น
++RDDN_60=การตรวจสอบที่อยู่ภายนอก
++RDDN_61=ถามเซิร์ฟเวอร์ STUN สาธารณะ (Cloudflare, Google) ถึงที่อยู่ภายนอกของเราเตอร์นี้ทุกครั้งที่เชื่อมต่ออินเทอร์เน็ต จำเป็นเฉพาะสำหรับ DDNS หรือ UPnP เมื่อเราเตอร์นี้อยู่หลังเราเตอร์อีกตัวหนึ่ง ปิด: จะไม่ติดต่อเซิร์ฟเวอร์ลักษณะนี้
++RDDN_62=ที่อยู่อินเทอร์เน็ตของเราเตอร์นี้เป็นที่อยู่ส่วนตัว (อยู่หลังเราเตอร์อีกตัวหนึ่ง) และการตรวจสอบที่อยู่ภายนอกปิดอยู่ DDNS จึงลงทะเบียนที่อยู่ส่วนตัว เปิดการตรวจสอบหากชื่อต้องชี้ไปยังที่อยู่ภายนอก
++RADM_106=ชื่ออื่นของเราเตอร์นี้
++RADM_107=ชื่อที่ใช้เข้าถึงเราเตอร์นี้ได้เช่นกัน คั่นด้วยช่องว่าง (สูงสุด 8 ชื่อ) เช่น ชื่อในโดเมนของคุณเอง คำขอไปยังชื่อเหล่านี้จะไม่ถูกบันทึกว่าเป็นคำขอไปยังชื่อแปลกปลอม ชื่ออุปกรณ์ โดเมน LAN และชื่อในใบรับรอง HTTPS เป็นที่รู้จักอยู่แล้ว
++RADM_108=ป้อนชื่อโฮสต์ได้สูงสุด 8 ชื่อ (ตัวอักษร ตัวเลข จุด ขีดกลาง) แต่ละชื่อยาวไม่เกิน 63 อักขระ คั่นด้วยช่องว่าง
++RFW_444=ไฟล์รายการ
++RINT_93=การตรวจสอบการเชื่อมต่อ
++RINT_94=ยืนยันการโทรออก PPPoE ใหม่ด้วย ping
++RINT_95=หนึ่งครั้งหลังการเริ่มทำงาน เราเตอร์จะโทรออกใหม่สำหรับการเชื่อมต่อ PPPoE ที่ยังเชื่อมต่ออยู่แต่ไม่ได้รับข้อมูลใดเลย (เซสชันเก่าที่ผู้ให้บริการไม่ได้ปิด) เปิด: จะ ping 1.1.1.1, 8.8.8.8 และเป้าหมายการตรวจสอบเครือข่ายก่อน และโทรออกใหม่เฉพาะเมื่อไม่มีปลายทางใดตอบ ปิด: ไม่มีการติดต่อโฮสต์ภายนอก
++RINT_96=ตรวจสอบอินเทอร์เน็ต IPv6 ด้วย ping
++RINT_97=เปิด: ทุกครั้งที่ตรวจสอบ เราเตอร์จะ ping ตัวแก้ไขชื่อ IPv6 สาธารณะสองตัว (Cloudflare, Google) และรายงานว่าอินเทอร์เน็ต IPv6 ใช้งานไม่ได้เมื่อไม่มีตัวใดตอบ ปิด: จะประเมินจากเส้นทาง IPv6 เริ่มต้น และไม่มีการติดต่อโฮสต์ภายนอก
++RWDN_125=ตัวแก้ไขชื่อ DNS ในเครือข่าย
++RWDN_126=ที่อยู่ของตัวแก้ไขชื่อในเครือข่ายหลักที่ถามเนมเซิร์ฟเวอร์ด้วยตัวเอง (เช่น Unbound) คำขอ DNS (พอร์ต 53) ของมันจะผ่านกฎประเทศขาออก ทำให้ชื่อที่ให้บริการจากประเทศที่ถูกบล็อกยังแก้ไขได้ ฟีดภัยคุกคามยังคงมีผล ว่าง: ไม่มี
++RWDN_127=ตัวแก้ไขชื่อ DNS ต้องเป็นที่อยู่ IPv4 หนึ่งที่อยู่ เช่น 192.168.50.53
++RLOG_165=ครั้งนี้ไม่ได้เรียกใช้พรีเซ็ตที่เป็นรูปแบบ: หน้านี้ทำงานกับพรีเซ็ตเหล่านั้นไม่เสร็จเมื่อเปิดครั้งล่าสุด หรือถูกเปิดด้วย nopat=1 ให้แก้ไขหรือลบรูปแบบที่ช้าเกินไป แล้วเปิดหน้านี้อีกครั้ง
++RVST_52=ยังไม่ได้ค้นหา กด รีเฟรช เพื่อถามเซิร์ฟเวอร์ภายนอกผ่านอุโมงค์
++RGK_62=อนุญาตบริการของเราเตอร์
++RGK_63=ปฏิเสธบริการของเราเตอร์
++RGK_64=บริการของเราเตอร์
++RGK_65=อุปกรณ์แบบอินเทอร์เน็ตเท่านั้นและบัตรผ่านแขกจะได้รับเพียงบริการพื้นฐานจากตัวเราเตอร์: ที่อยู่ การค้นหาชื่อ และเวลา การแชร์ USB เซิร์ฟเวอร์สื่อ และการเปิดพอร์ตอัตโนมัติจะถูกปฏิเสธ แต่ยังเข้าหน้าเข้าสู่ระบบได้ หากต้องการอนุญาตให้อุปกรณ์ใด ให้เลือก อนุญาตบริการของเราเตอร์ ในรายการของอุปกรณ์นั้น
++RVR_115=เฉพาะ IPv4: ทราฟฟิก IPv6 ของอุปกรณ์นี้ไม่เป็นไปตามกฎ โปรดจองที่อยู่ใน DHCP หรือใช้กฎ MAC
++RALR_99=อุปกรณ์ที่ยกเว้นจากการแจ้งเตือนนี้
++RALR_100=การเชื่อมต่อที่ถูกบล็อกของอุปกรณ์เหล่านี้จะไม่ทำให้เกิดการแจ้งเตือนด้านบน Warden ยังคงบล็อก บันทึก และนับอยู่ ใช้กับอุปกรณ์ที่พยายามเข้าถึงที่อยู่ที่ถูกบล็อกตลอดทั้งวัน เช่น ไคลเอนต์ทอร์เรนต์ ระบบจดจำอุปกรณ์จากที่อยู่ MAC
++RALR_101=ไม่มีอุปกรณ์ที่ยกเว้น
++RTWK_58=เบราว์เซอร์จะเปลี่ยนก็ต่อเมื่อเชื่อถือใบรับรอง HTTPS ของเราเตอร์สำหรับชื่อนั้นเท่านั้น มิฉะนั้นจะอยู่ที่ที่อยู่ที่คุณพิมพ์
+diff --git a/release/src/router/www/TR.dict b/release/src/router/www/TR.dict
+index 554870cd923..9a05f7f0aba 100644
+--- a/release/src/router/www/TR.dict
++++ b/release/src/router/www/TR.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Tüm WAN bağlantı noktasını yukarıdaki yükleme değerinde tutar, b
+ RQOS_13=Garantili alt sınırlar
+ RQOS_14=Min % sütununu sınıf başına taahhüt edilen hız olarak uygular. Garantiler yalnızca çekişme altında önemlidir; toplamda %85 veya daha az olmalıdır.
+ RQOS_15=DSCP işaretlemesine güven
+-RQOS_16=LAN cihazlarından standart DiffServ sınıflarını (EF/CS5+ için Q1, AF4x için Q2, AF3x için Q3, CS1 scavenger için Q5) varsayılan sınıfın önünde eşler. Açık kurallarınız her zaman kazanır. Varsayılan olarak kapalı: bu açıkken herhangi bir LAN ana bilgisayarı kendi önceliğini etkileyebilir.
++RQOS_16=LAN cihazlarından standart DiffServ sınıflarını (EF/CS5+ için Q1, AF4x için Q2, AF3x için Q3, CS1 scavenger için Q4) varsayılan sınıfın önünde eşler. Açık kurallarınız her zaman kazanır. Varsayılan olarak kapalı: bu açıkken herhangi bir LAN ana bilgisayarı kendi önceliğini etkileyebilir.
+ RQOS_20=Sıra
+ RQOS_21=Sınıf adı
+ RQOS_22=Kuyruk
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: bir cihaz engellenen bir adrese ulaşmaya çalıştı
+ RALR_94=Dreadwatch: bir cihaz engellenen bir adı sorguladı
+ RALR_95=Şu anda buradan uyarı gelemez: %1 kapalı.
+ RALR_96=Şu anda buradan uyarı gelemez: Warden giden bağlantıları engellemiyor.
+-RALR_97=Warden ve Dreadwatch engellemeleri: ilki hemen bildirilir, sonra her tür için saatte en fazla bir uyarı gönderilir.
++RALR_97=Warden ve Dreadwatch engellemeleri: ilki beş dakika içinde bildirilir, sonra her tür için saatte en fazla bir uyarı gönderilir.
+ RALR_98=Yeni bir AiMesh düğümü mesh ağına katıldı
+ RDSH_131=Port yönlendirme yok
+ RDSH_132=%1 yönlendirme, her biri bir kaynakla sınırlı
+@@ -9610,3 +9610,29 @@ RFW_440=şu anda etkin değil
+ RFW_441=Açık bağlantı noktaları ve ürün yazılımının parçası olmayan çalışan programlar da listelenir; bir bağlantı noktası art arda iki denetimde açıksa listelenir. WAN, LAN veya * bağlantı noktasının nerede dinlediğini gösterir, internetten erişilebildiğini değil; auto her başlatmada değişen bir bağlantı noktası numarası demektir. Durması bir değişiklik sayılmaz. Betikler program olarak görünmez.
+ RFW_442=Açık bağlantı noktası için listen:, program için prog: kullanın; ikisi de yalnızca %1 ile çalışır, örneğin listen:tcp LAN:8080 * veya prog:/opt/*.
+ RFW_443=Kullanılmıyor: açık bağlantı noktası veya program yalnızca %1 olarak ayarlanabilir.
++RDDN_60=Dış adres sorgusu
++RDDN_61=Her İnternet bağlantısında herkese açık bir STUN sunucusuna (Cloudflare, Google) bu yönlendiricinin dış adresini sorar. Yalnızca bu yönlendirici başka bir yönlendiricinin arkasındayken DDNS veya UPnP için gereklidir. Kapalı: böyle bir sunucuyla iletişim kurulmaz.
++RDDN_62=Bu yönlendiricinin İnternet adresi özel bir adrestir (başka bir yönlendiricinin arkasındadır) ve Dış adres sorgusu kapalıdır; bu nedenle DDNS özel adresi kaydeder. Adın dış adresi göstermesi gerekiyorsa sorguyu açın.
++RADM_106=Bu yönlendiricinin diğer adları
++RADM_107=Bu yönlendiriciye ayrıca erişilen adlar, boşlukla ayrılmış (en fazla 8), örneğin kendi alan adınızdaki bir ad. Bunlardan birine yapılan istek, yabancı bir ada yapılan istek olarak günlüğe yazılmaz. Cihaz adı, LAN alan adı ve HTTPS sertifikasındaki adlar zaten bilinmektedir.
++RADM_108=En fazla 8 ana bilgisayar adı girin (harf, rakam, nokta, kısa çizgi), her biri en fazla 63 karakter, boşlukla ayrılmış.
++RFW_444=Liste dosyası
++RINT_93=Bağlantı denetimleri
++RINT_94=PPPoE yeniden aramayı ping ile doğrula
++RINT_95=Bir başlatmadan sonra bir kez, yönlendirici bağlı kalan ancak hiçbir şey almayan bir PPPoE bağlantısını yeniden arar (sağlayıcının kapatmadığı eski bir oturum). Açık: önce 1.1.1.1, 8.8.8.8 ve ağ izleme hedefine ping atar ve yalnızca hiçbiri yanıt vermezse yeniden arar. Kapalı: hiçbir dış ana bilgisayarla iletişim kurulmaz.
++RINT_96=IPv6 internetini ping ile denetle
++RINT_97=Açık: her denetimde yönlendirici iki genel IPv6 çözümleyicisine (Cloudflare, Google) ping atar ve hiçbiri yanıt vermezse IPv6 internetini kapalı olarak bildirir. Kapalı: varsayılan IPv6 rotasına göre karar verir ve hiçbir dış ana bilgisayarla iletişim kurulmaz.
++RWDN_125=Ağdaki DNS çözümleyici
++RWDN_126=Ana ağda, ad sunucularını kendisi sorgulayan bir çözümleyicinin adresi (örneğin Unbound). DNS sorguları (bağlantı noktası 53) giden ülke kurallarından geçer; böylece engellenen bir ülkeden sunulan adlar çözümlenmeye devam eder. Tehdit beslemeleri geçerli olmaya devam eder. Boş: yok.
++RWDN_127=DNS çözümleyici tek bir IPv4 adresi olmalıdır, örneğin 192.168.50.53.
++RLOG_165=Desenli ön ayarlar bu kez çalıştırılmadı: sayfa son açılışında onları bitiremedi ya da nopat=1 ile açıldı. Çok yavaş olan deseni değiştirin veya silin, sonra sayfayı yeniden açın.
++RVST_52=Sorgulanmadı. Tünel üzerinden bir dış sunucuya sormak için Yenile'ye basın.
++RGK_62=Yönlendirici hizmetlerine izin ver
++RGK_63=Yönlendirici hizmetlerini reddet
++RGK_64=yönlendirici hizmetleri
++RGK_65=Yalnızca internet ve misafir izni olan cihazlar yönlendiricinin kendisinden yalnızca temel hizmetleri alır: adres, ad çözümleme ve saat. USB paylaşımları, medya sunucusu ve otomatik port açma reddedilir; oturum açma sayfasına erişilebilir. Bir cihaza izin vermek için listesinde Yönlendirici hizmetlerine izin ver seçeneğini seçin.
++RVR_115=Yalnızca IPv4: bu cihazın IPv6 trafiği kurala uymaz. Adresi DHCP'de ayırın veya bir MAC kuralı kullanın.
++RALR_99=Bu uyarının dışında tutulan cihazlar
++RALR_100=Bu cihazların engellenen bağlantıları yukarıdaki uyarıyı hiçbir zaman oluşturmaz. Warden onları engellemeye, günlüğe yazmaya ve saymaya devam eder. Torrent istemcisi gibi gün boyu engelli adreslere erişmeye çalışan bir cihaz için kullanın. Cihaz MAC adresinden tanınır.
++RALR_101=Dışında tutulan cihaz yok.
++RTWK_58=Tarayıcı yalnızca yönlendiricinin bu ad için HTTPS sertifikasına güveniyorsa geçer. Aksi halde yazdığınız adreste kalır.
+diff --git a/release/src/router/www/TW.dict b/release/src/router/www/TW.dict
+index eb033feca2e..39fe0896753 100644
+--- a/release/src/router/www/TW.dict
++++ b/release/src/router/www/TW.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=將整個 WAN 連接埠維持在上方上傳數值，使類別合計流
+ RQOS_13=保證最低值
+ RQOS_14=將最低 % 欄位強制為每類別的承諾速率。保證僅在爭用時有意義；其總和須為 85% 或以下。
+ RQOS_15=信任 DSCP 標記
+-RQOS_16=將 LAN 裝置的標準 DiffServ 類別（EF/CS5+ 對應 Q1、AF4x 對應 Q2、AF3x 對應 Q3、CS1 清除流量對應 Q5）置於預設類別之前。您的明確規則永遠優先。預設關閉：開啟時任何 LAN 主機皆可影響自身優先權。
++RQOS_16=將 LAN 裝置的標準 DiffServ 類別（EF/CS5+ 對應 Q1、AF4x 對應 Q2、AF3x 對應 Q3、CS1 清除流量對應 Q4）置於預設類別之前。您的明確規則永遠優先。預設關閉：開啟時任何 LAN 主機皆可影響自身優先權。
+ RQOS_20=順序
+ RQOS_21=類別名稱
+ RQOS_22=佇列
+@@ -9587,7 +9587,7 @@ RALR_93=Warden：有裝置嘗試連線到被封鎖的位址
+ RALR_94=Dreadwatch：有裝置查詢了被封鎖的名稱
+ RALR_95=目前不會有此類警示：%1 已關閉。
+ RALR_96=目前不會有此類警示：Warden 未封鎖對外連線。
+-RALR_97=Warden 和 Dreadwatch 的封鎖：第一次會立即通知，之後每種類型每小時最多一則警示。
++RALR_97=Warden 和 Dreadwatch 的封鎖：第一次會在五分鐘內通知，之後每種類型每小時最多一則警示。
+ RALR_98=新的 AiMesh 節點加入了 Mesh 網路
+ RDSH_131=沒有連接埠轉送
+ RDSH_132=%1 條轉送，均已限制來源
+@@ -9610,3 +9610,29 @@ RFW_440=目前未使用
+ RFW_441=不屬於韌體的執行中程式與開放的連接埠也會列出；連接埠需連續兩次檢查都為開放才會列出。WAN、LAN 或 * 表示連接埠在哪裡接聽，並不表示可從網際網路連入；auto 表示每次啟動都會改變的連接埠號碼。停止執行不算變更。指令碼不會被視為程式。
+ RFW_442=開放的連接埠請使用 listen:，程式請使用 prog:，兩者都只能搭配 %1，例如 listen:tcp LAN:8080 * 或 prog:/opt/*。
+ RFW_443=未使用：開放的連接埠或程式只能設為 %1。
++RDDN_60=外部位址查詢
++RDDN_61=每次連線到網際網路時，向公用 STUN 伺服器（Cloudflare、Google）詢問本路由器的外部位址。僅在本路由器位於另一台路由器之後並使用 DDNS 或 UPnP 時才需要。關閉時不會聯絡此類伺服器。
++RDDN_62=本路由器的網際網路位址是私人位址（它位於另一台路由器之後），且「外部位址查詢」已關閉，因此 DDNS 註冊的是私人位址。如果名稱必須指向外部位址，請開啟此查詢。
++RADM_106=此路由器的其他名稱
++RADM_107=也可用於連線到此路由器的名稱，以空格分隔（最多 8 個），例如您自己網域中的名稱。對這些名稱的請求不會被記錄為對外來名稱的請求。裝置名稱、LAN 網域以及 HTTPS 憑證中的名稱已被識別。
++RADM_108=請輸入最多 8 個主機名稱（字母、數字、點、連字號），每個不超過 63 個字元，以空格分隔。
++RFW_444=清單檔案
++RINT_93=連線檢查
++RINT_94=以 ping 確認 PPPoE 重新撥號
++RINT_95=啟動後，路由器會對保持連線但收不到任何資料的 PPPoE 連線（供應商未關閉的舊工作階段）重新撥號一次。開啟：先 ping 1.1.1.1、8.8.8.8 與網路監控目標，僅在都無回應時才重新撥號。關閉：不聯絡任何外部主機。
++RINT_96=以 ping 檢查 IPv6 網際網路
++RINT_97=開啟：每次檢查時，路由器會 ping 兩個公用 IPv6 解析器（Cloudflare、Google），兩者都無回應時回報 IPv6 網際網路中斷。關閉：依預設 IPv6 路由判斷，不聯絡任何外部主機。
++RWDN_125=網路中的 DNS 解析器
++RWDN_126=主網路中自行查詢名稱伺服器的解析器（例如 Unbound）的位址。其 DNS 查詢（連接埠 53）可通過外送國家規則，因此由被封鎖國家提供的名稱仍可解析。威脅來源仍然有效。留空：無。
++RWDN_127=DNS 解析器必須是一個 IPv4 位址，例如 192.168.50.53。
++RLOG_165=本次未執行模式預設：上次開啟此頁面時未能完成它們，或者頁面是以 nopat=1 開啟的。請變更或刪除過慢的模式，然後重新開啟頁面。
++RVST_52=尚未查詢。按「重新整理」可透過通道向外部伺服器查詢。
++RGK_62=允許使用路由器服務
++RGK_63=拒絕使用路由器服務
++RGK_64=路由器服務
++RGK_65=僅上網與訪客通行證裝置只能從路由器本身取得基本服務：位址、名稱解析與時間。USB 共用、媒體伺服器與自動開放連接埠會被拒絕；登入頁面仍可存取。若要讓某台裝置使用這些服務，請在其清單中選擇「允許使用路由器服務」。
++RVR_115=僅 IPv4:此裝置的 IPv6 流量不依循該規則。請在 DHCP 中保留該位址,或使用 MAC 規則。
++RALR_99=不觸發此警示的裝置
++RALR_100=這些裝置被封鎖的連線不會觸發上方的警示。Warden 仍會封鎖、記錄並統計它們。適用於整天存取被封鎖位址的裝置,例如 BT 用戶端。裝置以其 MAC 位址識別。
++RALR_101=沒有排除任何裝置。
++RTWK_58=僅當瀏覽器信任路由器針對該名稱的 HTTPS 憑證時才會切換，否則會停留在您輸入的位址。
+diff --git a/release/src/router/www/UK.dict b/release/src/router/www/UK.dict
+index 1c58e080f63..98ca67b1761 100644
+--- a/release/src/router/www/UK.dict
++++ b/release/src/router/www/UK.dict
+@@ -5492,7 +5492,7 @@ RQOS_12=Утримує весь порт WAN на заданому значен
+ RQOS_13=Гарантовані мінімуми
+ RQOS_14=Забезпечує стовпець Мін. % як гарантовану швидкість для кожного класу. Гарантії мають значення лише за суперництва; вони повинні складати 85% або менше.
+ RQOS_15=Довіряти маркуванню DSCP
+-RQOS_16=Відображає стандартні класи DiffServ від пристроїв LAN (EF/CS5+ у Q1, AF4x у Q2, AF3x у Q3, CS1 scavenger у Q5) попереду типового класу. Ваші явні правила завжди мають перевагу. Вимкнено за замовчуванням: коли увімкнено, будь-який хост LAN може впливати на власний пріоритет.
++RQOS_16=Відображає стандартні класи DiffServ від пристроїв LAN (EF/CS5+ у Q1, AF4x у Q2, AF3x у Q3, CS1 scavenger у Q4) попереду типового класу. Ваші явні правила завжди мають перевагу. Вимкнено за замовчуванням: коли увімкнено, будь-який хост LAN може впливати на власний пріоритет.
+ RQOS_20=Порядок
+ RQOS_21=Назва класу
+ RQOS_22=Черга
+@@ -9587,7 +9587,7 @@ RALR_93=Warden: пристрій намагався звернутися до з
+ RALR_94=Dreadwatch: пристрій запитав заблоковане ім'я
+ RALR_95=Зараз звідси не може надійти сповіщення: %1 - вимкнено.
+ RALR_96=Зараз звідси не може надійти сповіщення: Warden не блокує вихідні з'єднання.
+-RALR_97=Блокування Warden і Dreadwatch: про перше повідомляється одразу, потім не більше одного сповіщення на годину для кожного виду.
++RALR_97=Блокування Warden і Dreadwatch: про перше повідомляється протягом п'яти хвилин, потім не більше одного сповіщення на годину для кожного виду.
+ RALR_98=Новий вузол AiMesh приєднався до mesh-мережі
+ RDSH_131=Переспрямувань портів немає
+ RDSH_132=Переспрямувань: %1, кожне обмежене джерелом
+@@ -9610,3 +9610,29 @@ RFW_440=зараз не активно
+ RFW_441=Також показано відкриті порти та запущені програми, що не входять до прошивки; порт - після того, як він був відкритий під час двох перевірок поспіль. WAN, LAN або * показує, де порт приймає з'єднання, а не те, що він доступний з інтернету; auto означає номер порту, який змінюється під час кожного запуску. Зупинка не є зміною. Скрипт не показується як програма.
+ RFW_442=Для відкритого порту використовуйте listen:, для програми prog:, в обох випадках лише режим %1, наприклад listen:tcp LAN:8080 * або prog:/opt/*.
+ RFW_443=Не використовується: для відкритого порту або програми можна вибрати лише %1.
++RDDN_60=Запит зовнішньої адреси
++RDDN_61=Під час кожного підключення до Інтернету запитує у загальнодоступного STUN-сервера (Cloudflare, Google) зовнішню адресу цього роутера. Потрібно лише для DDNS або UPnP, коли цей роутер стоїть за іншим роутером. Вимкнено: роутер не звертається до таких серверів.
++RDDN_62=Інтернет-адреса цього роутера приватна (він стоїть за іншим роутером), а Запит зовнішньої адреси вимкнено, тому DDNS реєструє приватну адресу. Увімкніть запит, якщо ім'я має вказувати на зовнішню адресу.
++RADM_106=Інші імена цього роутера
++RADM_107=Імена, за якими цей роутер також доступний, через пробіл (до 8), наприклад ім'я у вашому власному домені. Запит до одного з них не записується до журналу як запит до чужого імені. Ім'я пристрою, домен LAN та імена в сертифікаті HTTPS уже відомі.
++RADM_108=Введіть до 8 імен хостів (літери, цифри, крапки, дефіси), кожне не довше 63 символів, через пробіл.
++RFW_444=Файл списку
++RINT_93=Перевірки з'єднання
++RINT_94=Підтверджувати повторне з'єднання PPPoE пінгом
++RINT_95=Один раз після запуску роутер повторно встановлює PPPoE-з'єднання, яке залишається підключеним, але нічого не отримує (стара сесія, яку провайдер не закрив). Увімк.: спершу пінгує 1.1.1.1, 8.8.8.8 і ціль моніторингу мережі та з'єднується повторно, лише якщо ніхто не відповідає. Вимк.: зовнішні вузли не опитуються.
++RINT_96=Перевіряти інтернет IPv6 пінгом
++RINT_97=Увімк.: під час кожної перевірки роутер пінгує два публічні IPv6-резолвери (Cloudflare, Google) і повідомляє, що інтернет IPv6 недоступний, якщо жоден не відповідає. Вимк.: оцінює за маршрутом IPv6 за замовчуванням, зовнішні вузли не опитуються.
++RWDN_125=DNS-резолвер у мережі
++RWDN_126=Адреса резолвера в основній мережі, який сам опитує сервери імен (наприклад, Unbound). Його DNS-запити (порт 53) проходять вихідні правила країн, тож імена, що обслуговуються із заблокованої країни, і далі розв'язуються. Списки загроз і далі діють. Порожньо: немає.
++RWDN_127=DNS-резолвер має бути однією адресою IPv4, наприклад 192.168.50.53.
++RLOG_165=Передустановки з шаблонами цього разу не виконувалися: сторінка не завершила їх під час останнього відкриття або була відкрита з nopat=1. Змініть або видаліть надто повільний шаблон і відкрийте сторінку знову.
++RVST_52=Не визначено. Натисніть Оновити, щоб запитати зовнішній сервер через тунель.
++RGK_62=Дозволити служби роутера
++RGK_63=Заборонити служби роутера
++RGK_64=служби роутера
++RGK_65=Пристрої з режимом лише інтернет або гостьовою перепусткою отримують від самого роутера тільки необхідне: адресу, розпізнавання імен і час. USB-ресурси, медіасервер і автоматичне відкриття портів заборонено; сторінка входу залишається доступною. Щоб дозволити їх одному пристрою, виберіть у його списку «Дозволити служби роутера».
++RVR_115=Лише IPv4: трафік IPv6 цього пристрою не підпадає під правило. Зарезервуйте адресу в DHCP або використайте правило за MAC.
++RALR_99=Пристрої, вилучені з цього сповіщення
++RALR_100=Заблоковані з'єднання цих пристроїв ніколи не викликають сповіщення вище. Warden і далі блокує, записує та рахує їх. Підходить для пристрою, який цілий день звертається до заблокованих адрес, наприклад торент-клієнта. Пристрій розпізнається за MAC-адресою.
++RALR_101=Вилучених пристроїв немає.
++RTWK_58=Браузер переходить, лише якщо довіряє HTTPS-сертифікату маршрутизатора для цього імені. Інакше він залишається на введеній адресі.
+diff --git a/release/src/router/www/reaper/rp.js b/release/src/router/www/reaper/rp.js
+index d5e0f8536ba..6b0c247d955 100644
+--- a/release/src/router/www/reaper/rp.js
++++ b/release/src/router/www/reaper/rp.js
+@@ -384,6 +384,22 @@
+     return o;
+   };
+ 
++  /* one width for all row menus of a class (Devices, Gatekeeper): a browser sizes a select by its own options, and the
++     rows do not all have the same ones, so a column of menus was ragged and a box changed its length with the row's
++     state. labels = every option text any row can have; the longest one sets --selw-<cls>, measured again when the web
++     font is in. The page's stylesheet uses width:var(--selw-<cls>,auto). */
++  rp.selWidth = function(cls, labels){
++    function measure(){
++      var s = document.createElement('select'), w;
++      s.className = cls; s.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;width:auto';
++      labels.forEach(function(t){ var o = document.createElement('option'); o.textContent = t; s.appendChild(o); });
++      document.body.appendChild(s); w = s.offsetWidth; s.remove();
++      if (w) document.documentElement.style.setProperty('--selw-' + cls, (w + 1) + 'px');
++    }
++    measure();
++    if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
++  };
++
+   /* ---- i18n overflow ---- */
+   rp.tips = function(root){
+     var els = (root || document).querySelectorAll('.rtip'), i, e;
+diff --git a/release/src/router/www/reaper_shell.asp b/release/src/router/www/reaper_shell.asp
+index 158d2d7a74d..f37d2810fe1 100644
+--- a/release/src/router/www/reaper_shell.asp
++++ b/release/src/router/www/reaper_shell.asp
+@@ -494,6 +494,11 @@ function frameUrl(page){
+      else lands on the dashboard so a hash fragment cannot steer the iframe. */
+   var m=/^([A-Za-z0-9_-]+\.asp)(\?[A-Za-z0-9_=&.%:-]*)?$/.exec(page);
+   if(!m || (m[2] && m[1].indexOf('Reaper_')!==0)) page = DEFAULT_PAGE;
++  /* REAPER-FRAME-LIST (review 2026-12-20 B-1): and only a page meant for the frame - Reaper's own, an add-on slot, one the
++     menu lists (an add-on's menu entry too), and the two stock addresses pages still link to: an add-on mounts its
++     page over the first, httpd answers the second with the stub to the Network page. The kept stock pages (setup
++     wizard, node pages, apply frames) are not framed from an address any more */
++  else if(!/^(Reaper_[A-Za-z0-9_-]+|user[0-9]+|Advanced_DHCP_Content|SDN)\.asp$/.test(m[1]) && !inMenu(m[1])) page = DEFAULT_PAGE;
+   return '/' + page;
+ }
+ 
+diff --git a/release/src/router/www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm b/release/src/router/www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm
+index 195128f357a..aa34b4b7b46 100644
+--- a/release/src/router/www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm
++++ b/release/src/router/www/sysdep/FUNCTION/QIS_V3/QIS_wizard.htm
+@@ -22,6 +22,8 @@
+ 		<script type="text/javascript" src="./mobile/js/login_state.js"></script>
+ 		<script type="text/javascript" src="./js/https_redirect/https_redirect.js"></script>
+ 		<script type="text/javascript" src="./md5.js"></script>
++		<!-- review 2026-12-20 (B-B3): the autofill guard every page with a password box loads (/reaper_util.js) -->
++		<script type="text/javascript" src="/reaper_util.js"></script>
+ 		<script type="text/javascript" src="./js/asus_policy.js?v=5&lang=<#selected_language#>"></script>
+ 		<script>
+ 			let theme = (function () {
+-- 
+2.25.1
+

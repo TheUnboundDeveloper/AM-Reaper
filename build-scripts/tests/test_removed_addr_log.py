@@ -112,8 +112,15 @@ def nocomment_c(text):
 rows_txt = nocomment_c(mh.group(1)) if mh else ""
 rows = re.findall(r'^\s*\{\s*"([^"]+)"\s*,', rows_txt, re.M)
 check("web.c: mime_handlers[] found", len(rows) > 200, len(rows))
-still = [t for t in table if t in rows]
-check("no address in the table still has a row in mime_handlers[]", not still, still)
+# REAPER-APPDATA (2026-12-28): update.cgi* has a row again, for a request with the app opt-in only. httpd.c passes over
+# that row for every other request (before match()), so such a request still ends in the no-handler branch below and
+# still leaves this line: the name stays in the table.
+APP_ONLY = ["update.cgi*"]
+still = [t for t in table if t in rows and t not in APP_ONLY]
+check("no address in the table still has a row in mime_handlers[] (but the app-only row)", not still, still)
+check("the app-only row is passed over without the opt-in, before match()",
+      all(t in rows for t in APP_ONLY)
+      and re.search(r"if \(!reaper_req_app && reaper_appdata_row\(handler->pattern\)\)[^\n]*\n\s*continue;\n\s*if \(match\(handler->pattern, url\)", hc) is not None)
 
 fm = re.search(r"static void reaper_removed_note\(const char \*u, const char \*client\)\n\{(.*?)\n\}\n", block, re.S)
 body = fm.group(1) if fm else ""

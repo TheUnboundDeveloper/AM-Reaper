@@ -1,0 +1,570 @@
+From 1f636a8d7b39ddc839778ce426c2a25ea79ff144 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:18 -0500
+Subject: [PATCH] firewall: one order for Reaper's address-translation rules;
+ an incomplete rule load is retried
+
+- The guest, Gatekeeper and rules-engine jumps keep one fixed order, whatever event ran last, and
+  are put back when the WAN-down redirect rules load.
+- A rule load that ends incomplete is found, retried and logged; the front-chain script runs once
+  per build.
+- A unit that does not route (AiMesh node, access point) switches reverse-path filtering on.
+- IPv6 Packet Too Big messages to the router itself are limited to one a second (kernel
+  CVE-2026-146023).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/firewall.c     |  74 ++++++++++++++++++
+ release/src/router/rc/qos.c          |  10 ++-
+ release/src/router/rc/reaper_fw.c    |   6 ++
+ release/src/router/rc/reaper_guest.c |  51 +++++++++++--
+ release/src/router/rc/reaper_hook.c  | 107 ++++++++++++++++++++++-----
+ release/src/router/rc/reaper_hook.h  |  61 ++++++++++++++-
+ 6 files changed, 277 insertions(+), 32 deletions(-)
+
+diff --git a/release/src/router/rc/firewall.c b/release/src/router/rc/firewall.c
+index ea9ef821d2a..c14bb89f4c0 100644
+--- a/release/src/router/rc/firewall.c
++++ b/release/src/router/rc/firewall.c
+@@ -9404,6 +9404,46 @@ write_porttrigger(FILE *fp, char *wan_if, int is_nat)
+ 	free(nv);
+ }
+ 
++/* REAPER-PTB6-LIMIT (2026-12-27, kernel CVE-2026-146023): ICMPv6 Packet Too Big messages addressed to the router
++ * itself are limited to one a second (burst 20); the rest are dropped.
++ *
++ * Why: each such message makes the kernel keep a path-MTU entry for the destination it quotes, and it needs no open
++ * connection for that. A flood of them with invented destinations takes the IPv6 route cache past its cleanup
++ * threshold (1024 entries), and in this 4.19 kernel every further entry then waits for the running cleanup with
++ * interrupts' bottom halves off: the CPUs stall for as long as the flood lasts. The fix is a kernel change; this
++ * keeps the cache below the threshold instead: an entry lives 600 s, so one a second holds at most about 620.
++ *
++ * Where: the INPUT chain of the IPv6 mangle table. It is passed before the filter table, so nothing that accepts
++ * ICMPv6 there comes first (the RELATED accept, the rules engine's protective head), and only packets for the router
++ * itself pass it: a Packet Too Big for a device behind the router is forwarded as before, without a limit.
++ * Loopback is left out. The router's own path-MTU discovery (a tunnel over IPv6, MAP-E) needs a message or two per
++ * destination; during a flood its messages compete for the one a second, which is the price of the limit.
++ *
++ * Called wherever the mangle table has just been rebuilt whole: start_firewall() and the three QoS paths that
++ * flush it (beside reaper_pbr_reassert()). With IPv6 off there is nothing to do: start_firewall() has flushed the
++ * IPv6 mangle table. No log line: the drop is counted by the chain's rule (ip6tables -t mangle -vnL REAPER_PTB6). */
++#define REAPER_PTB6_CHAIN	"REAPER_PTB6"
++void reaper_ptb6_limit(void)
++{
++#ifdef RTCONFIG_IPV6
++	char *n[] = { "ip6tables", "-t", "mangle", "-N", REAPER_PTB6_CHAIN, NULL };
++	char *f[] = { "ip6tables", "-t", "mangle", "-F", REAPER_PTB6_CHAIN, NULL };
++	char *c[] = { "ip6tables", "-t", "mangle", "-C", "INPUT", "!", "-i", "lo", "-p", "ipv6-icmp", "--icmpv6-type", "2",
++		      "-j", REAPER_PTB6_CHAIN, NULL };
++
++	if (!ipv6_enabled())
++		return;
++	_eval(n, ">/dev/null", 0, NULL);	/* "already exists" on every call after the first */
++	_eval(f, NULL, 0, NULL);
++	eval("ip6tables", "-t", "mangle", "-A", REAPER_PTB6_CHAIN, "-m", "limit", "--limit", "1/second", "--limit-burst", "20",
++	     "-j", "RETURN");
++	eval("ip6tables", "-t", "mangle", "-A", REAPER_PTB6_CHAIN, "-j", "DROP");
++	if (_eval(c, ">/dev/null", 0, NULL) != 0)
++		eval("ip6tables", "-t", "mangle", "-I", "INPUT", "!", "-i", "lo", "-p", "ipv6-icmp", "--icmpv6-type", "2",
++		     "-j", REAPER_PTB6_CHAIN);
++#endif
++}
++
+ void
+ mangle_setting(char *wan_if, char *wan_ip, char *lan_if, char *lan_ip, char *logaccept, char *logdrop)
+ {
+@@ -10192,6 +10232,33 @@ void add_mtppp_rules(char *logaccept, char *logdrop)
+ }
+ #endif
+ 
++/* REAPER-RPF-NONROUTING (review 2026-12-20, G-4): reverse-path filtering on a unit that does not route.
++ * The only place that switched it on is the loop in start_firewall() below - after the return for a unit that does
++ * not route. So an AiMesh node (and a router in access-point mode) ran with the kernel's default, 0, on every
++ * interface, with an empty INPUT chain: a device on a guest network of the NODE could address the node's own LAN
++ * address through the guest bridge, where no Reaper layer runs. With the filter on, a packet whose source the unit
++ * would not answer through the interface it came in on is dropped - a guest bridge has no address and no route,
++ * so everything a guest sends to the unit itself goes, and arp_ignore 1 keeps the unit from answering an ARP
++ * request for an address that is not on the interface asked. Same values as the routing path writes ("default"
++ * included, so a bridge made later starts with it). */
++static void reaper_nonrouting_rpf(void)
++{
++	DIR *d;
++	struct dirent *e;
++	char p[NAME_MAX + 64];
++
++	if ((d = opendir("/proc/sys/net/ipv4/conf")) == NULL)
++		return;
++	while ((e = readdir(d)) != NULL) {
++		if (e->d_name[0] == '.')
++			continue;
++		snprintf(p, sizeof(p), "/proc/sys/net/ipv4/conf/%s/rp_filter", e->d_name);
++		f_write_string(p, strcmp(e->d_name, "all") == 0 ? "-1" : "1", 0, 0);
++	}
++	closedir(d);
++	f_write_string("/proc/sys/net/ipv4/conf/all/arp_ignore", "1", 0, 0);
++}
++
+ /* reaper: raise the EXPLICIT socket-buffer ceilings. net.core.*mem_max
+  * caps any socket that calls setsockopt(SO_RCVBUF/SO_SNDBUF) - which is
+  * what throughput tools (and the Ookla engine) do. The stock 212992 caps a
+@@ -10251,6 +10318,7 @@ int start_firewall(int wanunit, int lanunit)
+ 		 * through the same sockets. Router and hotspot mode are untouched
+ 		 * and still take the call in place further down. */
+ 		reaper_socket_ceilings();
++		reaper_nonrouting_rpf();
+ 		return -1;
+ 	}
+ 
+@@ -10472,6 +10540,7 @@ int start_firewall(int wanunit, int lanunit)
+ 	 * to a tunnel left by the WAN. With QoS on the QoS step has already run the script; this call then only
+ 	 * checks that the run was whole and is still in place (rc/reaper_pbr.c). */
+ 	reaper_pbr_fw_ensure(1);
++	reaper_ptb6_limit();	/* REAPER-PTB6-LIMIT: the IPv6 mangle table was rebuilt above */
+ 
+ 	enable_ip_forward();
+ 
+@@ -10733,6 +10802,10 @@ leave:
+ 	 * below, so the marker never claims a build that has not happened. */
+ 	f_write_string(REAPER_FW_BUILT_MARK, "1\n", 0, 0);
+ 
++	/* REAPER-HOOK-ONCE (review 2026-12-20 P-16, X1): the layer scripts below skip their own hook.sh run; it runs
++	 * once after the last of them (rc/reaper_hook.h) */
++	reaper_hook_defer_begin();
++
+ 	/* reaper v1.6.8 Gatekeeper: this rebuild just deleted our chains - re-apply
+ 	 * immediately (gkd's 10s self-heal is only the backstop, not the primary). */
+ 	if (nvram_match("gk_enable", "1") && f_exists("/tmp/gk/apply.sh"))
+@@ -10766,6 +10839,7 @@ leave:
+ 	 * changed the WAN interface it lets guests out by; regenerated and re-run under the lock held here */
+ 	reaper_guest_apply(1);
+ #endif
++	reaper_hook_defer_end();	/* REAPER-HOOK-ONCE: hook.sh once, then guest isolation's record (X1) */
+ 	file_unlock(llock);
+ 	}
+ 
+diff --git a/release/src/router/rc/qos.c b/release/src/router/rc/qos.c
+index 2b7bdf3f8cb..025cd428f83 100644
+--- a/release/src/router/rc/qos.c
++++ b/release/src/router/rc/qos.c
+@@ -952,9 +952,10 @@ static int add_qos_rules(char *pcWANIF)
+ 	/* reaper QoS v3: DSCP trust (qos_dscp_trust=1, HW classful engine only).
+ 	 * Map the standard DiffServ classes onto the 5 upload classes AFTER the
+ 	 * explicit user rules (an admin rule always wins) and BEFORE the default
+-	 * catch-all (DSCP beats only "unmatched"). The connection takes the class
+-	 * of its first marked packet (gum bit set, no re-detection) - consistent
+-	 * with the documented HW-offload freeze semantics for type 11. */
++	 * catch-all (DSCP beats only "unmatched"). The connection takes its class
++	 * from its FIRST packet (gum bit set, no re-detection): a connection whose
++	 * first packet carries no mark stays in the default class, whatever its
++	 * later packets carry - the HW-offload freeze semantics for type 11. */
+ 	if (IS_HWQOS_CLASSFUL() && nvram_match("qos_dscp_trust", "1")) {
+ 		static const struct { const char *dscp; int cls; } dscp_map[] = {
+ 			/* Classes are named by the shipped template (shared/defaults.c
+@@ -2864,6 +2865,7 @@ int add_iQosRules(char *pcWANIF)
+ 		 * emitted with no nvram gate at all. */
+ 		del_iQosRules();
+ 		reaper_pbr_reassert();	/* that whole-table flush took REAPER_PBR with it */
++		reaper_ptb6_limit();	/* REAPER-PTB6-LIMIT: and the Packet Too Big limit */
+ 		return -1;
+ 	}
+ 
+@@ -2874,6 +2876,7 @@ int add_iQosRules(char *pcWANIF)
+ 	if (IS_HWQOS_CLASSFUL() && strtoul(nvram_safe_get("qos_obw"), NULL, 10) == 0) {
+ 		del_iQosRules();
+ 		reaper_pbr_reassert();	/* that whole-table flush took REAPER_PBR with it */
++		reaper_ptb6_limit();	/* REAPER-PTB6-LIMIT: and the Packet Too Big limit */
+ 		return -1;
+ 	}
+ 
+@@ -2904,6 +2907,7 @@ int add_iQosRules(char *pcWANIF)
+ 	 * setters and restart_pms_device - would otherwise leave policy routing
+ 	 * dead until rwatch noticed, up to five minutes later. */
+ 	reaper_pbr_reassert();
++	reaper_ptb6_limit();	/* REAPER-PTB6-LIMIT: the same flush took the Packet Too Big limit */
+ 
+ #ifdef HND_ROUTER
+ 	/* Classful hardware QoS keeps the flow accelerator on, and the accelerator
+diff --git a/release/src/router/rc/reaper_fw.c b/release/src/router/rc/reaper_fw.c
+index a148179e0bd..017447d509b 100644
+--- a/release/src/router/rc/reaper_fw.c
++++ b/release/src/router/rc/reaper_fw.c
+@@ -3041,6 +3041,12 @@ static int rfw_gen_apply(const char *path, const rfw_cfg_t *c, int teardown_only
+ 	if (!(c->nat && *c->nat))
+ 		fputs("# no nat line in this rule set: the nat chains of an earlier one go, unhooked first (REAPER-FW-NOTEAR)\n"
+ 		      RFW_SH_NAT_TEARDOWN, f);
++	else
++		/* REAPER-NAT-HEAD (review 2026-12-20 C-B1): the commit above put the PREROUTING jump at position 1 - the
++		 * Reaper nat jumps go back in their order (guest, Gatekeeper, engine). Also on the rule-by-rule re-run, and
++		 * when reaper_fw_nat_reassert() runs this script after a nat restore. */
++		fputs("# the Reaper nat jumps in their order: guest, Gatekeeper, rules engine (REAPER-NAT-HEAD)\n"
++		      REAPER_NAT_HEAD_RUN, f);
+ 
+ 	/* ---- sweep sets belonging to objects that no longer exist ----
+ 	 * after the chains are rebuilt, so nothing still in use is destroyed. */
+diff --git a/release/src/router/rc/reaper_guest.c b/release/src/router/rc/reaper_guest.c
+index 09fb79da36c..88ebb9d5c64 100644
+--- a/release/src/router/rc/reaper_guest.c
++++ b/release/src/router/rc/reaper_guest.c
+@@ -793,9 +793,22 @@ static void rg_write_nat(FILE *f, const struct rg_net *g, int n)
+ 			for (p = 0; p < 2; p++)
+ 				fprintf(f, "[ \"$RGN_OK\" = 1 ] || R iptables -t nat -A REAPER_GUN -i %s -p %s --dport 53 -j REDIRECT --to-ports 53\n",
+ 					g[i].ifname, p ? "tcp" : "udp");
++	/* REAPER-NAT-HEAD (review 2026-12-20 C-B1): the jump above went in at position 1 - the Reaper jumps go back in
++	 * their order (guest first). The text never names the guest chain, so reaper_guest_nat_reassert() leaves it. */
++	fputs(REAPER_NAT_HEAD_RUN, f);
+ }
+ 
+ /* the whole apply script for n guest networks (n == 0: tear the layer down) */
++/* REAPER-GUEST-JUMPS (review 2026-12-20 C-3): the record says the load is complete only with every jump into the guest
++ * chains in place (rg_jumps); one missing counts as refused, so rwatch 3f2 and heal.sh load again. The lines are shared
++ * by apply.sh's tail and record.sh (REAPER-HOOK-ONCE). */
++#define RG_RECORD_TAIL \
++	"RG_JMISS=$(rg_jumps); case \"$RG_JMISS\" in ''|*[!0-9]*) RG_JMISS=1;; esac\n" \
++	"[ \"$RG_JMISS\" = 0 ] || logger -p user.err -t reaper \"guest isolation: $RG_JMISS jump(s) into the guest chains missing after the load - the watcher loads it again\"\n" \
++	"[ \"$RGB\" = 1 ] && [ \"$RG_FAIL\" = 0 ] && [ \"$RG_JMISS\" = 0 ] && [ -n \"$RG_NEW\" ] && echo \"$RG_NEW $(rg_live)\" > \"$RGSIG\"\n" \
++	"[ \"$RG_FAIL\" = 0 ] || logger -p user.err -t reaper \"guest isolation: $RG_FAIL rule(s) refused\"\n" \
++	"echo \"$((RG_FAIL + RG_JMISS)) $(rg_state)\" > \"$RGST.t\" && mv -f \"$RGST.t\" \"$RGST\"\n"
++
+ static void rg_write(FILE *f, const struct rg_net *g, int n, char wan4[][IFNAMSIZ], int nw4, const char *wan6,
+ 		     const char *hook_run)
+ {
+@@ -886,7 +899,7 @@ static void rg_write(FILE *f, const struct rg_net *g, int n, char wan4[][IFNAMSI
+ 	 *    Both are compared as checksums against the signature the last complete load wrote; any difference, a
+ 	 *    missing signature, a refused rule or a rule-by-rule load means purge, as before. A stock firewall
+ 	 *    restart replaces the filter table, so the chains are gone when this runs and the purge still happens. */
+-	fputs(REAPER_RG_LIVE_SH REAPER_RG_STATE_SH
++	fputs(REAPER_RG_LIVE_SH REAPER_RG_STATE_SH REAPER_RG_JUMPS_SH
+ 	  "RG_SAME=0; RG_NEW=''\n"
+ 	  "if [ \"$RGB\" = 1 ]; then\n"
+ 	  "  RG_NEW=\"$(cat \"$RGBD.iptables\" \"$RGBD.ip6tables\" 2>/dev/null | md5sum | cut -d' ' -f1)\"\n"
+@@ -911,9 +924,27 @@ static void rg_write(FILE *f, const struct rg_net *g, int n, char wan4[][IFNAMSI
+ 			fprintf(f, "conntrack -D -s %s >/dev/null 2>&1; conntrack -D -d %s >/dev/null 2>&1\n", g[i].subnet, g[i].subnet);
+ 	fputs("fc flush 2>/dev/null\n"
+ 	      "fi\n"
+-	      "[ \"$RGB\" = 1 ] && [ \"$RG_FAIL\" = 0 ] && [ -n \"$RG_NEW\" ] && echo \"$RG_NEW $(rg_live)\" > \"$RGSIG\"\n"
+-	      "[ \"$RG_FAIL\" = 0 ] || logger -p user.err -t reaper \"guest isolation: $RG_FAIL rule(s) refused\"\n"
+-	      "echo \"$RG_FAIL $(rg_state)\" > \"$RGST.t\" && mv -f \"$RGST.t\" \"$RGST\"\n"
++	      /* REAPER-HOOK-ONCE (review 2026-12-20 P-16, plan X1): inside a firewall build's tail the hook run above was
++	       * skipped, so the jumps are not checked here - the counts wait in .pending and the tail runs record.sh after
++	       * its one hook.sh run. Outside it (a page Apply, heal.sh) the record is written here as before. */
++	      "if " REAPER_HOOK_DEFER_TEST "; then echo \"$RG_FAIL $RGB $RG_NEW\" > \"$RGST.pending\"; exit 0; fi\n"
++	      "rm -f \"$RGST.pending\"\n"
++	      RG_RECORD_TAIL
++	      "exit 0\n", f);
++}
++
++/* REAPER-HOOK-ONCE (X1): the record a deferred apply.sh left to the firewall tail, written after hook.sh ran - with
++ * the same lines (RG_RECORD_TAIL) and so the same C-3 test of the jumps. No .pending = nothing was deferred. */
++static void rg_write_record(FILE *f)
++{
++	fputs("#!/bin/sh\n"
++	      "# generated by reaper_guest_gen - run by the firewall tail after its one hook.sh run. See rc/reaper_guest.c.\n"
++	      "A=" REAPER_RG_APPLY "; RGST=\"$A.state\"; RGSIG=\"$A.sig\"\n"
++	      "[ -f \"$RGST.pending\" ] || exit 0\n"
++	      "RG_FAIL=; RGB=; RG_NEW=; read -r RG_FAIL RGB RG_NEW < \"$RGST.pending\"; rm -f \"$RGST.pending\"\n"
++	      "case \"$RG_FAIL\" in ''|*[!0-9]*) RG_FAIL=1;; esac\n"
++	      REAPER_RG_LIVE_SH REAPER_RG_STATE_SH REAPER_RG_JUMPS_SH
++	      RG_RECORD_TAIL
+ 	      "exit 0\n", f);
+ }
+ 
+@@ -925,10 +956,11 @@ static void rg_write_heal(FILE *f)
+ 	fputs("#!/bin/sh\n"
+ 	      "# generated by reaper_guest_gen - run by rwatch under the firewall lock. See rc/reaper_guest.c.\n"
+ 	      "A=" REAPER_RG_APPLY "; S=" REAPER_RG_STATE "\n"
+-	      REAPER_RG_LIVE_SH REAPER_RG_STATE_SH
++	      REAPER_RG_LIVE_SH REAPER_RG_STATE_SH REAPER_RG_JUMPS_SH
+ 	      "grep -q '^# network ' \"$A\" 2>/dev/null || exit 0\n"
+ 	      "_gf=; _gm=; [ -f \"$S\" ] && read -r _gf _gm < \"$S\"\n"
+-	      "[ \"$_gf\" = 0 ] && [ -n \"$_gm\" ] && [ \"$_gm\" = \"$(rg_state)\" ] && exit 0\n"
++	      /* REAPER-GUEST-JUMPS (C-3): in order also means every jump into the guest chains is there */
++	      "[ \"$_gf\" = 0 ] && [ -n \"$_gm\" ] && [ \"$_gm\" = \"$(rg_state)\" ] && [ \"$(rg_jumps)\" = 0 ] && exit 0\n"
+ 	      ": > " REAPER_RG_HEALED "\n"
+ 	      "exec sh \"$A\"\n", f);
+ }
+@@ -1253,6 +1285,13 @@ void reaper_guest_gen(void)
+ 	chmod(REAPER_RG_HEAL ".tmp", 0700);
+ 	if (rename(REAPER_RG_HEAL ".tmp", REAPER_RG_HEAL) != 0)
+ 		unlink(REAPER_RG_HEAL ".tmp");
++	if ((f = fopen(REAPER_RG_RECORD ".tmp", "w")) == NULL)
++		return;
++	rg_write_record(f);	/* REAPER-HOOK-ONCE (X1) */
++	fclose(f);
++	chmod(REAPER_RG_RECORD ".tmp", 0700);
++	if (rename(REAPER_RG_RECORD ".tmp", REAPER_RG_RECORD) != 0)
++		unlink(REAPER_RG_RECORD ".tmp");
+ }
+ 
+ /* 2026-11-13: is intranet access on for this network (sdn.c: may its resolver answer main-LAN names, is it offered
+diff --git a/release/src/router/rc/reaper_hook.c b/release/src/router/rc/reaper_hook.c
+index d61396c4d6e..2ec6f8ca98c 100644
+--- a/release/src/router/rc/reaper_hook.c
++++ b/release/src/router/rc/reaper_hook.c
+@@ -11,6 +11,45 @@
+ #include <shared.h>
+ #include "reaper_hook.h"
+ 
++/* REAPER-HOOK-ONCE (review 2026-12-20 P-16, plan X1) - see reaper_hook.h. */
++static char rh_tok[48];
++
++void reaper_hook_defer_begin(void)
++{
++	static unsigned int seq;
++
++	snprintf(rh_tok, sizeof(rh_tok), "%d.%ld.%u", (int)getpid(), uptime(), ++seq);
++	reaper_secure_dir(REAPER_HOOK_DIR, 0700);
++	if (reaper_write_atomic(REAPER_HOOK_DEFER_F, rh_tok, strlen(rh_tok), 0600) != 0 ||
++	    setenv("REAPER_HOOK_DEFER", rh_tok, 1) != 0) {
++		/* not deferred: every layer runs its own hook.sh, as before */
++		unsetenv("REAPER_HOOK_DEFER");
++		unlink(REAPER_HOOK_DEFER_F);
++		rh_tok[0] = '\0';
++	}
++}
++
++void reaper_hook_defer_end(void)
++{
++	char *fc[] = { "fc", "flush", NULL };
++	int had = rh_tok[0] != '\0';
++
++	unsetenv("REAPER_HOOK_DEFER");
++	unlink(REAPER_HOOK_DEFER_F);
++	rh_tok[0] = '\0';
++	if (!had)
++		return;
++	if (f_exists(REAPER_HOOK_SH))
++		eval("sh", REAPER_HOOK_SH);
++	else
++		reaper_log(LOG_ERR, "reaper", "hook.sh missing - layer chains built but not hooked");
++	/* the layers flushed the flow cache before this run: once more, so a flow re-learned in between meets the jumps
++	 * a layer switched on for the first time has only now */
++	_eval(fc, ">/dev/null", 0, NULL);
++	if (f_exists(REAPER_RG_RECORD))
++		eval("sh", REAPER_RG_RECORD);	/* X1: after the hook run */
++}
++
+ void reaper_hook_gen(void)
+ {
+ 	FILE *f;
+@@ -31,10 +70,11 @@ void reaper_hook_gen(void)
+ 	  "# declared in " REAPER_FRONT_EXEMPT ", narrow, or terminal (rwatch 3d's rule). Idempotent; called by\n"
+ 	  "# every layer's apply.sh at its tail, so the order converges no matter\n"
+ 	  "# which layer restarted.\n"
++	  "HOOK_CHECK=0; [ \"$1\" = --check ] && HOOK_CHECK=1\n"
+ 	  "GKIFS=\"\"; [ -r " GK_IFS_FILE " ] && GKIFS=\"$(head -c 512 " GK_IFS_FILE " 2>/dev/null)\"\n"
+ 	  /* charset gate: interface names only (the file is ours, but it is on tmpfs) */
+ 	  "[ -n \"$(printf '%s' \"$GKIFS\" | tr -d -- '-A-Za-z0-9_. ')\" ] && GKIFS=\"\"\n"
+-	  "if [ -z \"$GKIFS\" ] && iptables -nL REAPER_GKF >/dev/null 2>&1; then logger -p user.warning -t reaper 'hook: Gatekeeper chains present but no interface list - gkd self-heal will re-apply'; fi\n"
++	  "if [ -z \"$GKIFS\" ] && [ \"$HOOK_CHECK\" != 1 ] && iptables -nL REAPER_GKF >/dev/null 2>&1; then logger -p user.warning -t reaper 'hook: Gatekeeper chains present but no interface list - gkd self-heal will re-apply'; fi\n"
+ 	  /* 2026-09-17: WHERE to pin. Position 1 was the rule since v2.6.2, and
+ 	   * rwatch 3d learned in v3.1.3 that it is stronger than what it protects:
+ 	   * a narrow carve-out, or a chain the operator declared in front_exempt,
+@@ -47,6 +87,9 @@ void reaper_hook_gen(void)
+ 	   * currently AHEAD of our jump: tolerated ones keep their place, the first
+ 	   * rule that could wave traffic past us unchecked is where we go back in
+ 	   * front. A fresh table has no jump of ours, so the answer there is 1. */
++	  /* REAPER-HOOK-CHECK (C-4): `hook.sh --check` changes nothing - it exits 1 (and names the family) when a front
++	   * chain does not hold exactly the jumps to the layer chains that exist, in the fixed order. The base-chain jump
++	   * is rwatch 3d's own check and is left out. rwatch runs it each tick and runs hook.sh on a difference. */
+ 	  "FEX=\"\"\n"
+ 	  "if [ -r " REAPER_FRONT_EXEMPT " ]; then\n"
+ 	  "  FEX=$(head -c 512 " REAPER_FRONT_EXEMPT " 2>/dev/null | tr '\\r\\n' '  ')\n"
+@@ -93,6 +136,11 @@ void reaper_hook_gen(void)
+ 	  /* REAPER-HOOK-ATOMIC (review 2026-12-10 C-1): the rule-by-rule load of one family ($1), as every version
+ 	   * before this one ran it for both. It empties a live front chain and takes the base-chain jump out before
+ 	   * it puts both back, so it is now only the fallback of the one-commit load further down. */
++	  /* REAPER-HOOK-CHECK (review 2026-12-20 C-4): the rule-by-rule path ran its -A lines unchecked - a call refused by
++	   * the same contention that refused the one-step load left that layer out of the front chain, and hook.sh exited 0.
++	   * _ha tries each call twice and counts what still fails in _hf; the run logs the count and exits 1. */
++	  "_hf=0\n"
++	  "_ha() { \"$@\" 2>/dev/null && return 0; usleep 50000 2>/dev/null; \"$@\" 2>/dev/null && return 0; _hf=$((_hf+1)); return 1; }\n"
+ 	  "_hook_legacy() {\n"
+ 	  "  T=\"$1\"\n"
+ 	  "  for P in INPUT:" REAPER_HOOK_IN " FORWARD:" REAPER_HOOK_FWD " OUTPUT:" REAPER_HOOK_OUT "; do\n"
+@@ -100,33 +148,33 @@ void reaper_hook_gen(void)
+ 	  "    $T -N \"$C\" 2>/dev/null; $T -F \"$C\" 2>/dev/null\n"
+ 	  "    case \"$H\" in\n"
+ 	  "      INPUT)\n"
+-	  "        $T -nL REAPER_WARDEN >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_WARDEN\n"
++	  "        $T -nL REAPER_WARDEN >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_WARDEN\n"
+ 	  /* 2026-11-12: guest isolation (rc/reaper_guest.c) - deny-only, right after Warden */
+-	  "        $T -nL REAPER_GUI >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_GUI\n"
+-	  "        if $T -nL REAPER_GKI >/dev/null 2>&1; then for I in $GKIFS; do $T -A \"$C\" -i \"$I\" -j REAPER_GKI; done; fi\n"
++	  "        $T -nL REAPER_GUI >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_GUI\n"
++	  "        if $T -nL REAPER_GKI >/dev/null 2>&1; then for I in $GKIFS; do _ha $T -A \"$C\" -i \"$I\" -j REAPER_GKI; done; fi\n"
+ 	  /* REAPER-PBR-DNSGUARD: Policy Routing's lookup guard - deny-only, before the one layer that can ACCEPT */
+-	  "        $T -nL REAPER_PBRD >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_PBRD\n"
+-	  "        $T -nL REAPER_FWI >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_FWI\n"
++	  "        $T -nL REAPER_PBRD >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_PBRD\n"
++	  "        $T -nL REAPER_FWI >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_FWI\n"
+ 	  "        ;;\n"
+ 	  "      FORWARD)\n"
+-	  "        $T -nL REAPER_WARDEN >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_WARDEN\n"
+-	  "        $T -nL REAPER_GUF >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_GUF\n"
+-	  "        if $T -nL REAPER_GKF >/dev/null 2>&1; then for I in $GKIFS; do $T -A \"$C\" -i \"$I\" -j REAPER_GKF; done; fi\n"
+-	  "        $T -nL REAPER_FWF >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_FWF\n"
++	  "        $T -nL REAPER_WARDEN >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_WARDEN\n"
++	  "        $T -nL REAPER_GUF >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_GUF\n"
++	  "        if $T -nL REAPER_GKF >/dev/null 2>&1; then for I in $GKIFS; do _ha $T -A \"$C\" -i \"$I\" -j REAPER_GKF; done; fi\n"
++	  "        $T -nL REAPER_FWF >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_FWF\n"
+ 	  /* reaper 2026-11-19: guest isolation's chosen devices (rc/reaper_guest.c REAPER_GUA) - the one ACCEPT outside
+ 	   * the rules engine, LAST: Warden, Gatekeeper and the engine decide first. Only when the chain exists. */
+-	  "        $T -nL REAPER_GUA >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_GUA\n"
++	  "        $T -nL REAPER_GUA >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_GUA\n"
+ 	  "        ;;\n"
+ 	  "      OUTPUT)\n"
+-	  "        $T -nL RW_SELF >/dev/null 2>&1 && $T -A \"$C\" -j RW_SELF\n"
+-	  "        $T -nL REAPER_FWO >/dev/null 2>&1 && $T -A \"$C\" -j REAPER_FWO\n"
++	  "        $T -nL RW_SELF >/dev/null 2>&1 && _ha $T -A \"$C\" -j RW_SELF\n"
++	  "        $T -nL REAPER_FWO >/dev/null 2>&1 && _ha $T -A \"$C\" -j REAPER_FWO\n"
+ 	  "        ;;\n"
+ 	  "    esac\n"
+ 	  "    _pos=$(_front_pos \"$T\" \"$H\" \"$C\")\n"
+ 	  "    # delete-all-then-insert: -C is position-blind, and a raced apply\n"
+ 	  "    # could have left two jumps\n"
+ 	  "    while $T -D \"$H\" -j \"$C\" 2>/dev/null; do :; done\n"
+-	  "    $T -I \"$H\" \"$_pos\" -j \"$C\" 2>/dev/null || $T -I \"$H\" 1 -j \"$C\" 2>/dev/null || logger -p user.err -t reaper \"hook: $T -I $H -j $C FAILED\"\n"
++	  "    $T -I \"$H\" \"$_pos\" -j \"$C\" 2>/dev/null || $T -I \"$H\" 1 -j \"$C\" 2>/dev/null || { _hf=$((_hf+1)); logger -p user.err -t reaper \"hook: $T -I $H -j $C FAILED\"; }\n"
+ 	  "  done\n"
+ 	  "}\n"
+ 	  /* REAPER-HOOK-ATOMIC (review 2026-12-10 C-1). Every layer apply ends with this script, and it used to empty
+@@ -183,7 +231,7 @@ void reaper_hook_gen(void)
+ 	  "    _cnt=$(printf '%s\\n' \"$_bj\" | grep -c -x -F -- \"-A $H -j $C\")\n"
+ 	  "    _cur=$(printf '%s\\n' \"$_bj\" | grep -n -x -F -- \"-A $H -j $C\" | head -1 | cut -d: -f1)\n"
+ 	  "    _pos=$(_front_pos _hp_S \"$H\" \"$C\")\n"
+-	  "    if [ \"$_cnt\" = 1 ] && [ \"$_cur\" = \"$_pos\" ]; then :; else\n"
++	  "    if [ \"$HOOK_CHECK\" = 1 ] || { [ \"$_cnt\" = 1 ] && [ \"$_cur\" = \"$_pos\" ]; }; then :; else\n"
+ 	  "      _k=0; while [ \"$_k\" -lt \"$_cnt\" ]; do _w=\"$_w-D $H -j $C$_nl\"; _k=$((_k+1)); done\n"
+ 	  "      _w=\"$_w-I $H $_pos -j $C$_nl\"\n"
+ 	  "    fi\n"
+@@ -191,23 +239,33 @@ void reaper_hook_gen(void)
+ 	  "  [ -n \"$_w\" ] || return 0\n"
+ 	  "  printf '*filter\\n%sCOMMIT\\n' \"$_w\"\n"
+ 	  "}\n"
++	  "if [ \"$HOOK_CHECK\" = 1 ]; then\n"
++	  /* no interface list while Gatekeeper's chains exist: a load now would leave its jumps out - gkd re-applies */
++	  "  if [ -z \"$GKIFS\" ] && iptables -nL REAPER_GKF >/dev/null 2>&1; then exit 0; fi\n"
++	  "  _hd=''; for T in iptables ip6tables; do _pl=$(_hook_payload \"$T\") || continue; [ -z \"$_pl\" ] || _hd=\"$_hd $T\"; done\n"
++	  "  rm -f \"$_af\"; [ -z \"$_hd\" ] && exit 0; echo \"${_hd# }\"; exit 1\n"
++	  "fi\n"
++	  /* REAPER-HOOK-CHECK (C-4): five tries with a doubling pause (50 ms to 400 ms) before the rule-by-rule path, as
++	   * the stock restore path does (firewall.c REAPER_RESTORE_RACE_TRIES); it was two tries 50 ms apart */
++	  "_hrc=0\n"
+ 	  "for T in iptables ip6tables; do\n"
+-	  "  _ok=0; _try=0\n"
+-	  "  while [ \"$_try\" -lt 2 ]; do\n"
++	  "  _ok=0; _try=0; _us=50000\n"
++	  "  while [ \"$_try\" -lt 5 ]; do\n"
+ 	  "    _try=$((_try+1))\n"
+ 	  "    if _pl=$(_hook_payload \"$T\"); then\n"
+ 	  "      if [ -z \"$_pl\" ]; then _ok=1; break; fi\n"
+ 	  "      if printf '%s\\n' \"$_pl\" | $T-restore --noflush 2>/dev/null; then _ok=1; break; fi\n"
+ 	  "    fi\n"
+-	  "    usleep 50000 2>/dev/null\n"
++	  "    [ \"$_try\" -lt 5 ] && usleep $_us 2>/dev/null; _us=$((_us * 2))\n"
+ 	  "  done\n"
+ 	  "  if [ \"$_ok\" != 1 ]; then\n"
+ 	  "    $T -S INPUT >/dev/null 2>&1 && logger -p user.warning -t reaper \"hook: $T front chains were not loaded in one step - rule by rule\"\n"
+-	  "    _hook_legacy \"$T\"\n"
++	  "    _hf=0; _hook_legacy \"$T\"\n"
++	  "    [ \"$_hf\" = 0 ] || { _hrc=1; logger -p user.err -t reaper \"hook: $T - $_hf jump(s) could not be put in the front chains rule by rule (each tried twice) - the watcher loads them again\"; }\n"
+ 	  "  fi\n"
+ 	  "done\n"
+ 	  "rm -f \"$_af\"\n"
+-	  "exit 0\n", f);
++	  "exit $_hrc\n", f);
+ 	fclose(f);
+ 	chmod(REAPER_HOOK_SH ".tmp", 0700);
+ 	if (rename(REAPER_HOOK_SH ".tmp", REAPER_HOOK_SH) != 0)
+@@ -231,3 +289,12 @@ void reaper_fwsim_kick(int delay)
+ 	snprintf(d, sizeof(d), "%d", delay > 0 ? delay : 0);
+ 	_eval(argv, NULL, 0, &pid);
+ }
++
++/* REAPER-NAT-HEAD (review 2026-12-20 C-B1): the Reaper jumps first at the head of nat PREROUTING, in the order guest,
++ * Gatekeeper, rules engine (reaper_hook.h). Called by start_nat_rules() after the VPN nat scripts; the layers' own
++ * scripts run the same text after their own jumps. Nat only, no firewall lock: start_nat_rules() is also reached from
++ * inside start_firewall, which holds it. Waits (at most about two seconds when the table is contended). */
++void reaper_nat_head(void)
++{
++	eval("sh", "-c", REAPER_NAT_HEAD_RUN);
++}
+diff --git a/release/src/router/rc/reaper_hook.h b/release/src/router/rc/reaper_hook.h
+index a8a58150367..0c9e99ac32c 100644
+--- a/release/src/router/rc/reaper_hook.h
++++ b/release/src/router/rc/reaper_hook.h
+@@ -124,13 +124,68 @@
+ #define REAPER_RG_STATE  REAPER_RG_DIR "/apply.sh.state"
+ #define REAPER_RG_HEAL   REAPER_RG_DIR "/heal.sh"
+ #define REAPER_RG_HEALED REAPER_RG_DIR "/healed"
+-#define REAPER_RG_LIVE_SH "rg_live() { for T in iptables ip6tables; do $T -S REAPER_GUI 2>/dev/null; $T -S REAPER_GUF 2>/dev/null; $T -S REAPER_GUA 2>/dev/null\n    $T -C " REAPER_HOOK_IN " -j REAPER_GUI 2>/dev/null && echo \"$T in\"; $T -C " REAPER_HOOK_FWD " -j REAPER_GUF 2>/dev/null && echo \"$T fwd\"\n    $T -C " REAPER_HOOK_FWD " -j REAPER_GUA 2>/dev/null && echo \"$T acc\"\n  done | md5sum | cut -d' ' -f1; }\n"
+-#define REAPER_RG_STATE_SH "rg_state() { _gx=REAPER_GU; _gx=${_gx}N; { rg_live; iptables -t nat -S $_gx 2>/dev/null; iptables -t nat -C PREROUTING -j $_gx 2>/dev/null && echo nat; } | md5sum | cut -d' ' -f1; }\n"
++/* REAPER-GUEST-ONEDUMP (review 2026-12-20 C-P7): rg_live, rg_state and rg_jumps read ONE `-S` per family (and one nat
++ * `-S`) where they asked fourteen times per tick - three `-S <chain>` and three `-C` per family plus two nat calls, each
++ * a load of the whole table. awk picks the same lines in the same order (a chain's -N and -A lines, then the jumps), so
++ * the checksum is the one the separate calls gave; -C of a plain jump is the same test as the jump's exact -S line. */
++#define REAPER_RG_LIVE_SH "rg_live() { for T in iptables ip6tables; do $T -S 2>/dev/null | awk -v T=$T '($1 == \"-N\" || $1 == \"-A\") && $2 == \"REAPER_GUI\" { a = a $0 \"\\n\" } ($1 == \"-N\" || $1 == \"-A\") && $2 == \"REAPER_GUF\" { b = b $0 \"\\n\" } ($1 == \"-N\" || $1 == \"-A\") && $2 == \"REAPER_GUA\" { c = c $0 \"\\n\" } $0 == \"-A " REAPER_HOOK_IN " -j REAPER_GUI\" { i = 1 } $0 == \"-A " REAPER_HOOK_FWD " -j REAPER_GUF\" { f = 1 } $0 == \"-A " REAPER_HOOK_FWD " -j REAPER_GUA\" { g = 1 } END { printf \"%s%s%s\", a, b, c; if (i) print T \" in\"; if (f) print T \" fwd\"; if (g) print T \" acc\" }'\n  done | md5sum | cut -d' ' -f1; }\n"
++/* REAPER-GUEST-JUMPS (review 2026-12-20 C-3): rg_live checks the jumps with -C, so a jump that was never placed was
++ * simply part of the checksum apply.sh recorded, and the watcher and heal.sh read "in order" from then on. rg_jumps
++ * says what complete means: in both families the base chains jump to the front chains and the front chains to
++ * REAPER_GUI / REAPER_GUF (apply.sh declares both chains in both families, and hook.sh hooks a chain that exists).
++ * It prints the number missing; apply.sh adds it to the refused count of its record, heal.sh loads again on it. */
++#define REAPER_RG_JUMPS_SH "rg_jumps() { _rj=0; for _rjT in iptables ip6tables; do _rjn=$($_rjT -S 2>/dev/null | awk 'BEGIN { w[\"-A INPUT -j " REAPER_HOOK_IN "\"] = 1; w[\"-A FORWARD -j " REAPER_HOOK_FWD "\"] = 1; w[\"-A " REAPER_HOOK_IN " -j REAPER_GUI\"] = 1; w[\"-A " REAPER_HOOK_FWD " -j REAPER_GUF\"] = 1 } ($0 in w) { delete w[$0] } END { n = 0; for (k in w) n++; print n }'); case \"$_rjn\" in ''|*[!0-9]*) _rjn=4;; esac; _rj=$((_rj+_rjn)); done; echo $_rj; }\n"
++#define REAPER_RG_STATE_SH "rg_state() { _gx=REAPER_GU; _gx=${_gx}N; { rg_live; iptables -t nat -S 2>/dev/null | awk -v x=\"$_gx\" '($1 == \"-N\" || $1 == \"-A\") && $2 == x { print } $0 == \"-A PREROUTING -j \" x { n = 1 } END { if (n) print \"nat\" }'; } | md5sum | cut -d' ' -f1; }\n"
++
++/* REAPER-HOOK-ONCE (review 2026-12-20 P-16 / C-P3, plan X1). Every layer script ends with a hook.sh run, and a
++ * firewall build runs four of them back to back at its tail (Gatekeeper, Warden, the rules engine, guest isolation):
++ * four runs of about a hundred tool starts and two table dumps each, three of them changing nothing - the carry
++ * (REAPER-FW-CARRY) keeps the front chains and their jumps through the rebuild. The tail now defers them: rc writes a
++ * token into REAPER_HOOK_DEFER_F and exports the same token as $REAPER_HOOK_DEFER for the layer scripts it runs; a
++ * layer whose token matches the file skips its run, and rc runs hook.sh once when the last layer is in
++ * (reaper_hook_defer_end). The file goes before that run, so a daemon a layer script started, which keeps the
++ * variable in its environment, never matches again: its later re-applies hook as before. A layer switched on for the
++ * first time is hooked at the end of the tail, a second or so later than before.
++ * No percent sign in these texts: Gatekeeper prints REAPER_HOOK_RUN with fprintf. */
++#define REAPER_HOOK_DEFER_F	REAPER_HOOK_DIR "/hook.defer"
++#define REAPER_HOOK_DEFER_TEST	"{ _hd=; read -r _hd 2>/dev/null < " REAPER_HOOK_DEFER_F "; [ -n \"$REAPER_HOOK_DEFER\" ] && [ \"$_hd\" = \"$REAPER_HOOK_DEFER\" ]; }"
+ 
+ /* shell line for the tail of a generated apply script (never fails the script) */
+-#define REAPER_HOOK_RUN  "if [ -x " REAPER_HOOK_SH " ]; then sh " REAPER_HOOK_SH "; else logger -t reaper 'hook.sh missing - layer chain built but not hooked'; fi\n"
++#define REAPER_HOOK_RUN  "if " REAPER_HOOK_DEFER_TEST "; then :; elif [ -x " REAPER_HOOK_SH " ]; then sh " REAPER_HOOK_SH "; else logger -t reaper 'hook.sh missing - layer chain built but not hooked'; fi\n"
++
++/* REAPER-HOOK-ONCE, X1: guest isolation's record (C-3 needs the jumps in it) is written after the one hook.sh run -
++ * a deferred apply.sh leaves its counts in REAPER_RG_STATE.pending and the tail runs this script after hook.sh */
++#define REAPER_RG_RECORD REAPER_RG_DIR "/record.sh"
++
++/* REAPER-NAT-HEAD (review 2026-12-20 C-B1, X26): the order of the Reaper jumps at the head of nat PREROUTING.
++ * Guest (REAPER_GUN, a portal guest's DNS to the guest network's own resolver), Gatekeeper (REAPER_GKN, one jump per
++ * bridge) and the rules engine (REAPER_FWN) each insert their jump at position 1, so the last one in was first, and
++ * which one was last depended on the event: a firewall build left guest, engine, Gatekeeper; wanduck's
++ * start_nat_rules() left engine, the VPN DNS jumps, Gatekeeper, guest - and a portal guest's lookup could then be
++ * redirected elsewhere by an intercept or a VPN DNS line and dropped by REAPER_GUF. _rnh puts the Reaper jumps first,
++ * in the order guest, Gatekeeper, engine (each one's own order kept, a copy dropped), in ONE nat commit per family:
++ * one -D per jump now there, then the -I lines - no moment without a jump. Every other jump (Merlin's DNSVPN<n>, the
++ * stock chains) keeps its order behind them. In order already: nothing is written. Each layer runs it right after
++ * its own jumps are in (guest apply.sh, Gatekeeper's apply script, the engine script after its commit), and
++ * start_nat_rules() runs it after the VPN nat scripts (reaper_nat_head()), so whichever ran last, the head is the
++ * same. A refused commit (another writer changed the table) is tried three times, then one log line.
++ * Two rules for this text: it never spells the guest chain's name (reaper_guest_nat_reassert() runs every line of
++ * apply.sh that names it: the match is written GU[N]), and it holds no percent sign (Gatekeeper prints it with
++ * fprintf). BusyBox awk: no "name (" before a bracket. */
++#define REAPER_NAT_HEAD_SH \
++  "_rnh1() { _rnS=$($1 -t nat -S PREROUTING 2>/dev/null) || return 0\n" \
++  "  _rnW=$(echo \"$_rnS\" | awk 'function rk(l) { if (l ~ /-j REAPER_GU[N]$/) return 1; if (l ~ /-j REAPER_GKN$/) return 2; if (l ~ /-j REAPER_FWN$/) return 3; return 0 } /^-A PREROUTING / { k = rk($0); if (k && !s[$0]++) { n[k]++; a[k \".\" n[k]] = $0 } } END { for (k = 1; k <= 3; k++) for (i = 1; i <= n[k]; i++) print a[k \".\" i] }')\n" \
++  "  [ -n \"$_rnW\" ] || return 0\n" \
++  "  [ \"$(echo \"$_rnS\" | grep '^-A PREROUTING ' | head -n \"$(echo \"$_rnW\" | wc -l)\")\" = \"$_rnW\" ] && return 0\n" \
++  "  { echo '*nat'; echo \"$_rnS\" | grep -E '^-A PREROUTING .*-j REAPER_(GU[N]|GKN|FWN)$' | sed 's/^-A /-D /'\n" \
++  "    echo \"$_rnW\" | awk '{ l[NR] = $0 } END { for (i = NR; i >= 1; i--) { x = l[i]; sub(/^-A PREROUTING /, \"\", x); print \"-I PREROUTING 1 \" x } }'; echo COMMIT; } | $1-restore --noflush 2>/dev/null; }\n" \
++  "_rnh() { for _rnT in iptables ip6tables; do _rnI=0; until _rnh1 $_rnT; do _rnI=$((_rnI+1)); if [ \"$_rnI\" -ge 3 ]; then logger -p user.warning -t reaper \"nat: the Reaper redirects could not be put back in their order at the head of PREROUTING ($_rnT) - the nat load was refused three times\"; break; fi; sleep 1; done; done; }\n"
++#define REAPER_NAT_HEAD_RUN  REAPER_NAT_HEAD_SH "_rnh\n"
+ 
+ extern void reaper_hook_gen(void);      /* write hook.sh if absent (idempotent) */
++extern void reaper_hook_defer_begin(void);	/* REAPER-HOOK-ONCE: the firewall tail, before its layer scripts */
++extern void reaper_hook_defer_end(void);	/* ...after them: hook.sh once, the flow cache, the guest record */
+ extern void reaper_fwsim_kick(int delay);  /* v3.1.7: walk the witnesses after an apply (forked) */
++extern void reaper_nat_head(void);      /* REAPER-NAT-HEAD: the Reaper nat jumps in their order (rc/reaper_hook.c) */
+ 
+ #endif
+-- 
+2.25.1
+

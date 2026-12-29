@@ -1,0 +1,504 @@
+From d7c9554e23b1fdf2eba319714cf1371ed3fddf93 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:16 -0500
+Subject: [PATCH] alerts: held events are sent, tokens stay out of arguments,
+ devices left out of the outbound alert
+
+- Held important events are sent and logged; nothing is queued in access-point or node mode.
+- Device names carry no markup; saved tokens are never program arguments.
+- Chosen devices can be left out of the Warden outbound alert.
+- The job starts far fewer programs each minute.
+- Wallguard and Dreadwatch: an allow entry naming one of about 60 more hosting, storage or tunnel
+  services opens that name only.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/rnotify.c              |   5 +
+ release/src/router/shared/reaper_alert.h     |   1 +
+ release/src/router/wallguard/rnotify.sh      | 154 ++++++++++++++-----
+ release/src/router/wallguard/wallguard.sh    |  20 ++-
+ release/src/router/wallguard/wallguard_psl.h |  13 +-
+ 5 files changed, 152 insertions(+), 41 deletions(-)
+
+diff --git a/release/src/router/rc/rnotify.c b/release/src/router/rc/rnotify.c
+index 4b59c94d916..3a67682dc3e 100644
+--- a/release/src/router/rc/rnotify.c
++++ b/release/src/router/rc/rnotify.c
+@@ -35,6 +35,7 @@ void start_rnotify(void)
+ 	int on = nvram_match("rnotify_enable", "1") && is_router_mode();
+ 
+ 	stop_rnotify();
++	rw_noalert_sync();	/* REAPER-ALERT-WOEXCL: the devices left out of the outbound alert */
+ 	reaper_secure_dir(REAPER_ALERT_DIR, 0700);	/* root's, 0700 (/tmp/reaper itself is made at init) */
+ 	if (!f_exists(RNOTIFY_BOOT)) {	/* the first start after a boot */
+ 		eval("rm", "-rf", REAPER_ALERT_DIR "/lock");	/* a lock cannot have outlived the boot */
+@@ -42,6 +43,10 @@ void start_rnotify(void)
+ 		if (on)
+ 			reaper_alert("boot", "firmware %s_%s", nvram_safe_get("buildno"), nvram_safe_get("extendno"));
+ 	}
++	/* review 2026-12-20 (D-B2): outside router mode nothing is queued; what an earlier mode left goes */
++	if (!is_router_mode())
++		eval("rm", "-rf", REAPER_ALERT_DIR "/q", REAPER_ALERT_DIR "/sp", REAPER_ALERT_DIR "/batch",
++		     REAPER_ALERT_DIR "/dropped", REAPER_ALERT_DIR "/dropped.said");
+ 	if (!on && !d_exists(REAPER_ALERT_DIR "/prev") && !(is_router_mode() && f_exists(RNOTIFY_SEEN))) {
+ 		eval("rm", "-rf", REAPER_ALERT_DIR "/q", REAPER_ALERT_DIR "/sp", REAPER_ALERT_DIR "/batch",
+ 		     REAPER_ALERT_DIR "/sent", REAPER_ALERT_DIR "/dropped", REAPER_ALERT_DIR "/dropped.said",
+diff --git a/release/src/router/shared/reaper_alert.h b/release/src/router/shared/reaper_alert.h
+index 35356303418..1ff84bbe3ec 100644
+--- a/release/src/router/shared/reaper_alert.h
++++ b/release/src/router/shared/reaper_alert.h
+@@ -70,6 +70,7 @@ static const struct reaper_alert_ev { const char *name; char cls; const char *sw
+ 	{ "watch-fail", 'i', NULL }, { "watch-ok", 'n', NULL }, { "fw-update", 'n', NULL },
+ 	{ "mesh-node", 'i', NULL }, { "warden-self", 'c', NULL }, { "warden-out", 'n', NULL }, { "dread-block", 'n', NULL },	/* REAPER-ALERT-BLOCKS */
+ 	{ "alerts-changed", 'c', "" }, { "device-burst", 'i', "new-device" },
++	{ "mesh-alias", 'i', "mesh-node" },	/* REAPER-AIMESH-ALIAS: follows the switch of "a new node" */
+ 	{ NULL, 0, NULL }
+ };
+ 
+diff --git a/release/src/router/wallguard/rnotify.sh b/release/src/router/wallguard/rnotify.sh
+index 3ca23cf233e..0ce6e251833 100755
+--- a/release/src/router/wallguard/rnotify.sh
++++ b/release/src/router/wallguard/rnotify.sh
+@@ -39,7 +39,8 @@
+ #   $J/seen, $J/seen.dest   what the sender last saw: "<on>|<channels>|<events>|<md5 of dest>" and,
+ #                           while alerts are on, a copy of dest (root 0600) - see seen_check
+ # nvram: rnotify_enable; rnotify_ev (events on, comma list; "-" = none; empty = the security set);
+-#        rnotify_detail; rnotify_ch (<channel>:<on>:<minimum severity>, comma list); ntp_ready.
++#        rnotify_detail; rnotify_ch (<channel>:<on>:<minimum severity>, comma list); ntp_ready;
++#        rnotify_wo_excl (devices left out of warden-out, MAC addresses, comma list).
+ #
+ # A secret never reaches a command line (ps shows those) or a log line: curl reads it from a
+ # root-only config file, awk from its environment. Certificates are always verified.
+@@ -91,6 +92,7 @@ ev_info() {
+   fw-revert)      EV_SEV=3; EV_CLS=c; EV_TXT='Firewall: rules were reverted' ;;
+   watch-critical) EV_SEV=4; EV_CLS=c; EV_TXT='Watchdog: a critical finding' ;;
+   mesh-node)      EV_SEV=3; EV_CLS=i; EV_TXT='AiMesh: a new node joined the mesh' ;;
++  mesh-alias)     EV_SEV=3; EV_CLS=i; EV_TXT='AiMesh: a device is using the address of a node that is offline' ;;
+   warden-self)    EV_SEV=3; EV_CLS=c; EV_TXT='Warden: the router itself tried to reach a blocked address' ;;
+   warden-out)     EV_SEV=2; EV_CLS=n; EV_TXT='Warden: a device tried to reach a blocked address' ;;
+   dread-block)    EV_SEV=2; EV_CLS=n; EV_TXT='Dreadwatch: a device looked up a blocked name' ;;
+@@ -111,7 +113,7 @@ ev_info() {
+ # off; "many new devices at once" follows the switch of "a new device"
+ ev_on() {
+   _eo=$1
+-  case "$_eo" in alerts-changed) return 0 ;; device-burst) _eo=new-device ;; esac
++  case "$_eo" in alerts-changed) return 0 ;; device-burst) _eo=new-device ;; mesh-alias) _eo=mesh-node ;; esac
+   case ",$EVS," in *",$_eo,"*) return 0 ;; esac
+   return 1
+ }
+@@ -125,12 +127,25 @@ ch_min() { _m=$(ch_field "$1" 3); case "$_m" in [1-4]) echo "$_m" ;; *) echo 1 ;
+ # REAPER-ALERT-PERM (D-2): a detail is one line of printable ASCII. A byte above 0x7e becomes "?",
+ # so a cut at 200 can never leave half a multi-byte character (the services answer HTTP 400 to
+ # text that is not valid UTF-8, for good).
+-clean() { printf '%s' "$1" | tr -d '\000-\037\177' | tr '\200-\377' '?' | cut -c1-200; }
++# review 2026-12-20 (D-4): also < > | @ - a device name must not become a link, a mention or markup in a chat
++clean() { printf '%s' "$1" | tr -d '\000-\037\177<>|@' | tr '\200-\377' '?' | cut -c1-200; }
+ hm() { date -d "@$1" +%H:%M 2>/dev/null || echo '--:--'; }
+ 
++# REAPER-ARGV (review 2026-12-20, D-1): a secret is never an ARGUMENT of a program. This router's shell ran
++# printf, echo and [ as programs, and the arguments of a program are readable by every local account
++# (/proc/<pid>/cmdline) for as long as it runs. A line that holds a secret is written by wl: a shell function
++# (no process), then a here-document that cat reads on its standard input. A test on a secret is a `case`,
++# which the shell always does itself. pdec reads its text the same way.
++wl() {
++  cat <<WLEOF
++$1
++WLEOF
++}
+ pdec() {
+-  printf '%s' "$1" | awk 'function hv(h,  i, v) { v = 0; h = tolower(h); for (i = 1; i <= 2; i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return v }
+-    { s = $0; o = ""; while ((i = index(s, "%")) > 0) { o = o substr(s, 1, i - 1) sprintf("%c", hv(substr(s, i + 1, 2))); s = substr(s, i + 3) } printf "%s", o s }'
++  awk 'function hv(h,  i, v) { v = 0; h = tolower(h); for (i = 1; i <= 2; i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return v }
++    { s = $0; o = ""; while ((i = index(s, "%")) > 0) { o = o substr(s, 1, i - 1) sprintf("%c", hv(substr(s, i + 1, 2))); s = substr(s, i + 3) } printf "%s", o s }' <<PDEOF
++$1
++PDEOF
+ }
+ # dget <file> <channel> <key>: one saved value, decoded
+ dget() {
+@@ -205,11 +220,11 @@ send_ch() {
+     _tg=information_source; case "$3" in 3) _tg=warning ;; 4) _tg=rotating_light ;; esac
+     {
+       printf 'globoff\nproto = "=https"\nmax-redirs = 0\n'
+-      printf 'url = "https://%s/%s"\n' "$_s" "$_t"
++      wl "url = \"https://$_s/$_t\""
+       printf 'header = "Title: %s"\n' "$(cq "$_ti")"
+       printf 'header = "Priority: %s"\n' "$(($3 + 1))"
+       printf 'header = "Tags: %s"\n' "$_tg"
+-      [ -n "$_k" ] && printf 'header = "Authorization: Bearer %s"\n' "$_k"
++      case "$_k" in ?*) wl "header = \"Authorization: Bearer $_k\"" ;; esac
+       printf 'data-binary = "@%s"\n' "$5"
+     } > "$_cf"
+     ;;
+@@ -220,7 +235,7 @@ send_ch() {
+     { cat "$4"; echo; cat "$5"; } > "$_pf"
+     {
+       printf 'globoff\nproto = "=https"\nmax-redirs = 0\n'
+-      printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$_k"
++      wl "url = \"https://api.telegram.org/bot$_k/sendMessage\""
+       printf 'data-urlencode = "chat_id=%s"\n' "$_t"
+       printf 'data-urlencode = "text@%s"\n' "$_pf"
+       printf 'data = "disable_web_page_preview=true"\n'
+@@ -254,7 +269,7 @@ send_ch() {
+       if [ "$_sec" = starttls ]; then printf 'url = "smtp://%s:%s/%s"\nssl-reqd\n' "$_s" "$_po" "$_eh"
+       else printf 'url = "smtps://%s:%s/%s"\n' "$_s" "$_po" "$_eh"; fi
+       printf 'mail-from = "<%s>"\nmail-rcpt = "<%s>"\n' "$_fr" "$_t"
+-      [ -n "$_u" ] && printf 'user = "%s:%s"\n' "$(cq "$_u")" "$(cq "$_k")"
++      case "$_u" in ?*) wl "user = \"$(cq "$_u"):$(cq "$_k")\"" ;; esac
+       printf 'upload-file = "%s"\n' "$_pf"
+     } > "$_cf"
+     ;;
+@@ -266,8 +281,9 @@ send_ch() {
+     { cat "$4"; cat "$5"; } > "$_pf.t"
+     case "$_t" in
+     discord|slack)
+-      _key=text; [ "$_t" = discord ] && _key=content
+-      printf '{"%s":%s}\n' "$_key" "$(jstr "$_pf.t")" > "$_pf" ;;
++      # review 2026-12-20 (D-4): Slack reads no markup, Discord resolves no mention (@everyone, a role)
++      if [ "$_t" = discord ]; then printf '{"content":%s,"allowed_mentions":{"parse":[]}}\n' "$(jstr "$_pf.t")" > "$_pf"
++      else printf '{"text":%s,"mrkdwn":false}\n' "$(jstr "$_pf.t")" > "$_pf"; fi ;;
+     *)
+       _ev='[]'; [ -s "$6" ] && read -r _ev < "$6"
+       printf '{"title":%s,"message":%s,"priority":%s,"router":%s,"time":%s,"events":%s}\n' \
+@@ -276,9 +292,9 @@ send_ch() {
+     rm -f "$_pf.t"
+     {
+       printf 'globoff\nproto = "=https"\nmax-redirs = 0\n'
+-      printf 'url = "%s"\n' "$_s"
++      wl "url = \"$_s\""
+       printf 'header = "Content-Type: application/json"\n'
+-      [ -n "$_k" ] && printf 'header = "Authorization: %s"\n' "$(cq "$_k")"
++      case "$_k" in ?*) wl "header = \"Authorization: $(cq "$_k")\"" ;; esac
+       printf 'data-binary = "@%s"\n' "$_pf"
+     } > "$_cf"
+     ;;
+@@ -374,7 +390,21 @@ capped_c() {
+   [ -f "$D/sent" ] || return 1
+   [ "$(awk '$2 == "c"' "$D/sent" | wc -l)" -ge "$CAPC" ]
+ }
+-# does a critical event that is switched on wait in the queue? (reads, removes nothing)
++# review 2026-12-20 (D-7): held_room - the critical room may carry one important event an hour ($D/held.room: the
++# epoch it last did; taken here). held_say - the line that events wait is written once an hour ($D/held.said).
++held_room() {
++  _hr=0; [ -f "$D/held.room" ] && read -r _hr < "$D/held.room"
++  case "$_hr" in ''|*[!0-9]*|0?*) _hr=0 ;; esac
++  [ $((NOW - _hr)) -ge 3600 ] || [ "$_hr" -gt "$NOW" ] || return 1
++  echo "$NOW" > "$D/held.room"
++}
++held_say() {
++  _hs=0; [ -f "$D/held.said" ] && read -r _hs < "$D/held.said"
++  case "$_hs" in ''|*[!0-9]*|0?*) _hs=0 ;; esac
++  [ $((NOW - _hs)) -ge 3600 ] || [ "$_hs" -gt "$NOW" ] || return 1
++  echo "$NOW" > "$D/held.said"
++}
++# does a critical event (or with "i", an important one) that is switched on wait in the queue? (reads, removes nothing)
+ q_has_crit() {
+   for _f in $(ls "$Q" 2>/dev/null); do
+     case "$_f" in *[!0-9.]*) continue ;; esac
+@@ -382,7 +412,7 @@ q_has_crit() {
+     _t=; _e=; _d=
+     IFS='	' read -r _t _e _d < "$Q/$_f"
+     ev_info "$_e" || continue
+-    [ "$EV_CLS" = c ] && ev_on "$_e" && return 0
++    [ "$EV_CLS" = "${1:-c}" ] && ev_on "$_e" && return 0
+   done
+   return 1
+ }
+@@ -397,8 +427,13 @@ ingest() {
+   [ "$_qn" = 1 ] || [ "$_idr" -gt 0 ] || return 0
+   _kind=o
+   if capped; then	# the hour's allowance is used: only a critical event still leaves, from its own room
+-    [ "$_qn" = 1 ] && q_has_crit || return 0
+-    capped_c && return 0
++    # review 2026-12-20 (D-7): ... and, once an hour, the first important one (q_has_crit i); the rest waits, said once
++    if capped_c || ! { [ "$_qn" = 1 ] && { q_has_crit || { q_has_crit i && held_room; }; }; }; then
++      if [ "$_qn" = 1 ] && held_say; then
++        logw "the hour's alert allowance is used - $(ls "$Q" 2>/dev/null | wc -l) event(s) wait for the next hour (critical events still go)"
++      fi
++      return 0
++    fi
+     _kind=c
+   fi
+   : > "$D/batch"
+@@ -437,9 +472,10 @@ deliver() {
+     for _m in $(ls "$D/sp/$_c"); do
+       _p=$D/sp/$_c/$_m
+       _cr=0; [ -f "$_p/created" ] && read -r _cr < "$_p/created"
+-      case "$_cr" in ''|*[!0-9]*) rm -rf "$_p"; continue ;; esac
++      case "$_cr" in ''|*[!0-9]*|0?*) rm -rf "$_p"; continue ;; esac
+       _tr=0; _nx=0; [ -f "$_p/try" ] && read -r _tr _nx < "$_p/try"
+-      case "$_tr$_nx" in ''|*[!0-9]*) _tr=0; _nx=0 ;; esac
++      case "$_tr" in ''|*[!0-9]*|0?*) _tr=0; _nx=0 ;; esac	# D-B3: each value on its own, no leading zero
++      case "$_nx" in ''|*[!0-9]*|0?*) _tr=0; _nx=0 ;; esac
+       if [ $((NOW - _cr)) -gt "$KEEP" ]; then
+         loge "$_c: one alert could not be delivered in 24 hours and was dropped"
+         rm -rf "$_p"; continue
+@@ -487,12 +523,13 @@ prev_flush() {
+   if [ ! -f "$D/prev/dest" ] || [ -L "$D/prev/dest" ]; then rm -rf "${D:?}/prev"; return 0; fi
+   [ -f "$D/prev/outside" ] || echo "$NOW" > "$D/prev.tab"	# a page announced this change (seen_check)
+   _pt=0; [ -f "$D/prev/t" ] && read -r _pt < "$D/prev/t"
+-  case "$_pt" in ''|*[!0-9]*) _pt=$NOW; echo "$NOW" > "$D/prev/t" ;; esac
++  case "$_pt" in ''|*[!0-9]*|0?*) _pt=$NOW; echo "$NOW" > "$D/prev/t" ;; esac
+   # REAPER-ALERT-READS (2026-12-14): a previous destination that does not answer is tried again at
+   # the steps of deliver (1, 2, 4, 8, then every 15 minutes), not at every run for an hour - each
+   # try can take 20 s a channel, and the alerts of this run wait behind it.
+   _ptr=0; _pnx=0; [ -f "$D/prev/try" ] && read -r _ptr _pnx < "$D/prev/try"
+-  case "$_ptr$_pnx" in ''|*[!0-9]*) _ptr=0; _pnx=0 ;; esac
++  case "$_ptr" in ''|*[!0-9]*|0?*) _ptr=0; _pnx=0 ;; esac	# D-B3
++  case "$_pnx" in ''|*[!0-9]*|0?*) _ptr=0; _pnx=0 ;; esac
+   if [ "$NOW" -lt "$_pnx" ] && [ $((NOW - _pt)) -le "$PREVKEEP" ]; then return 0; fi
+   _pch=; [ -f "$D/prev/ch" ] && read -r _pch < "$D/prev/ch"
+   echo "$NAME: Alert settings were changed" > "$D/prev/title"
+@@ -529,7 +566,8 @@ prev_flush() {
+ seen_sig() {
+   _sd=-; [ -f "$J/dest" ] && [ ! -L "$J/dest" ] && _sd=$(md5sum < "$J/dest" 2>/dev/null | cut -c1-32)
+   _so=0; [ "$EN" = 1 ] && _so=1
+-  printf '%s|%s|%s|%s\n' "$_so" "$(printf '%s' "$CHS" | tr -cd 'a-z0-9:,')" "$(printf '%s' "$EVR" | tr -cd 'a-z,-')" "$_sd"
++  # the excluded devices only when there are some: the record an older firmware left has four parts and must still match
++  printf '%s|%s|%s|%s%s\n' "$_so" "$(printf '%s' "$CHS" | tr -cd 'a-z0-9:,')" "$(printf '%s' "$EVR" | tr -cd 'a-z,-')" "$_sd" "${XO:+|$XO}"
+ }
+ seen_check() {
+   _sig=$(seen_sig)
+@@ -540,7 +578,7 @@ seen_check() {
+     _tab=0
+     [ -d "$D/prev" ] && _tab=1
+     _tt=0; [ -f "$D/prev.tab" ] && read -r _tt < "$D/prev.tab"
+-    case "$_tt" in ''|*[!0-9]*) _tt=0 ;; esac
++    case "$_tt" in ''|*[!0-9]*|0?*) _tt=0 ;; esac
+     [ "$_tt" -gt 0 ] && [ $((NOW - _tt)) -ge 0 ] && [ $((NOW - _tt)) -le 180 ] && _tab=1
+     _och=${_old#1|}; _och=${_och%%|*}
+     if [ "$_tab" = 0 ] && [ -s "$J/seen.dest" ] && [ ! -L "$J/seen.dest" ]; then
+@@ -592,7 +630,7 @@ lock() {
+   if [ -d "$D/lock" ] && [ ! -L "$D/lock" ]; then _lp=$(cat "$D/lock/pid" 2>/dev/null)
+   elif [ -f "$D/lock" ] && [ ! -L "$D/lock" ]; then read -r _lp _lu < "$D/lock"; fi
+   case "$_lp" in ''|*[!0-9]*) _lp= ;; esac
+-  case "$_lu" in ''|*[!0-9]*) _lu= ;; esac
++  case "$_lu" in ''|*[!0-9]*|0?*) _lu= ;; esac
+   if [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null; then
+     case "$(tr '\000' ' ' < "/proc/$_lp/cmdline" 2>/dev/null)" in
+     *rnotify.sh*)
+@@ -618,6 +656,7 @@ setup() {
+   NAME=$(printf '%s' "$NAME" | tr -cd 'A-Za-z0-9 ._-' | cut -c1-32); [ -n "$NAME" ] || NAME=Router
+   DETAIL=$(nv rnotify_detail); [ "$DETAIL" = 1 ] || DETAIL=0
+   CHS=$(nv rnotify_ch)
++  XO=$(nv rnotify_wo_excl | tr -cd '0-9A-Fa-f:,' | tr 'A-F' 'a-f')
+   EVR=$(nv rnotify_ev); EVS=$EVR; [ -n "$EVS" ] || EVS=$EV_DEF	# EVR: the list as it is stored (seen_sig)
+ }
+ 
+@@ -645,8 +684,9 @@ act_pair() {
+   case "$_k" in ''|*[!0-9A-Za-z:_-]*) echo 'err token'; exit 1 ;; esac
+   _cf=$D/cfg.$$; _o=$D/pair.$$
+   rm -f "$_cf" "$_o"
+-  { printf 'globoff\nproto = "=https"\nmax-redirs = 0\nmax-filesize = 262144\n'
+-    printf 'url = "https://api.telegram.org/bot%s/getUpdates"\n' "$_k"; } > "$_cf"
++  # review 2026-12-20 (D-6): the newest 100 updates (offset -100), not the oldest 100 still waiting; at most 1 MB
++  { printf 'globoff\nproto = "=https"\nmax-redirs = 0\nmax-filesize = 1048576\n'
++    wl "url = \"https://api.telegram.org/bot$_k/getUpdates?offset=-100\""; } > "$_cf"
+   # shellcheck disable=SC2086
+   $CURL -q -sS --max-time 20 -K "$_cf" -o "$_o" 2>/dev/null; _r=$?
+   rm -f "$_cf"
+@@ -699,7 +739,7 @@ q_put() {
+   case "$EV_CLS" in c) _lim=$QMAX ;; i) _lim=$QIMP ;; *) _lim=$QINF ;; esac
+   if [ "$(ls "$Q" | wc -l)" -ge "$_lim" ]; then
+     _n=0; [ -f "$D/dropped" ] && read -r _n < "$D/dropped"
+-    case "$_n" in ''|*[!0-9]*) _n=0 ;; esac
++    case "$_n" in ''|*[!0-9]*|0?*) _n=0 ;; esac	# D-B3: "08" is no number for $(( ))
+     echo $((_n + 1)) > "$D/dropped"
+     [ -f "$D/dropped.said" ] || { : > "$D/dropped.said"; logw "the alert queue is full - new events are dropped until it is sent; the next message says how many"; }
+     return 0
+@@ -717,11 +757,35 @@ BLK_LOG=${RNOTIFY_FWLOG:-/tmp/reaper/fwlog/current.log}	# the collector's file;
+ BLK_SYS=${RNOTIFY_SYSLOG:-/tmp/syslog.log}
+ BLK_DCJ=${RNOTIFY_DCJ:-/jffs/rwarden/dns.counters}	# Dreadwatch's counters, banked every 15 minutes ...
+ BLK_DCT=${RNOTIFY_DCT:-/tmp/rwarden/dns.counters}	# ... here while statistics saving is off
++# blk_skip: log lines on stdin without those of the excluded devices (REAPER-ALERT-WOEXCL): by the hardware address when
++# the line has one, else by the addresses the neighbour tables give the device now. IPv6 is written out in full in the
++# log and shortened in the table, so both are brought to one form.
++BLK_ARP=${RNOTIFY_ARP:-/proc/net/arp}
++blk_skip() {
++  { awk '{ print $4, $1 }' "$BLK_ARP" 2>/dev/null
++    ip -6 neigh show 2>/dev/null | awk '{ for (i = 2; i < NF; i++) if ($i == "lladdr") print $(i + 1), $1 }'
++    echo '#'; cat; } | awk -v m=",$XO," '
++    function full(a,  h, t, n, k, i, o) {
++      if (index(a, ":") == 0) return a
++      a = tolower(a); o = ""
++      if (i = index(a, "::")) { h = substr(a, 1, i - 1); t = substr(a, i + 2); n = (h == "" ? 0 : split(h, k, ":")) + (t == "" ? 0 : split(t, k, ":"))
++        for (i = n; i < 8; i++) o = o ":0"
++        a = h o; if (t != "") a = a ":" t; if (h == "") a = substr(a, 2) }
++      n = split(a, k, ":"); o = ""
++      for (i = 1; i <= n; i++) { sub(/^0+/, "", k[i]); o = o ":" k[i] }
++      return o }
++    BEGIN { nm = split(m, mm, ",") }
++    !b { if ($0 == "#") b = 1; else if (index(m, "," tolower($1) ",")) bad[full($2)] = 1; next }
++    { l = tolower($0); for (i = 1; i <= nm; i++) if (mm[i] != "" && index(l, ":" mm[i] ":")) next
++      for (i = 1; i <= NF; i++) if (index($i, "SRC=") == 1) { if (full(substr($i, 5)) in bad) next; break }
++      print }'
++}
++blk_flt() { if [ "$1" = REAPER-WARDEN-OUT ] && [ -n "$XO" ]; then blk_skip; else cat; fi; }
+ # blk_top <log prefix> <SRC|DST> <n>: the address most of the last n log lines with that prefix name: "<address> (<count>)"
+ blk_top() {
+   _bf=$BLK_LOG; [ -f "$_bf" ] || _bf=$BLK_SYS
+   [ -f "$_bf" ] || return 0
+-  tail -n 3000 "$_bf" 2>/dev/null | grep -F -e "$1 " | tail -n "$3" | awk -v k="$2=" '
++  tail -n 3000 "$_bf" 2>/dev/null | grep -F -e "$1 " | blk_flt "$1" | tail -n "$3" | awk -v k="$2=" '
+     { for (i = 1; i <= NF; i++) if (index($i, k) == 1) { a = substr($i, length(k) + 1); if (a ~ /^[0-9A-Fa-f.:]+$/) c[a]++; break } }
+     END { for (a in c) if (c[a] > m || (c[a] == m && a < t)) { m = c[a]; t = a }
+       if (m > 0) printf "%s (%d)", t, m }'
+@@ -734,17 +798,18 @@ blk_dtop() {
+ }
+ # blk_one <event> <count> <n>
+ blk_one() {
+-  case "$2" in ''|*[!0-9]*) return 0 ;; esac
++  case "$2" in ''|*[!0-9]*|0?*) return 0 ;; esac
+   _bs=$D/blk.$1; _bl=; _bp=; _ba=
+   [ -f "$_bs" ] && read -r _bl _bp _ba < "$_bs"
+-  case "$_bl$_bp" in ''|*[!0-9]*) _bl= ;; esac
++  case "$_bl" in ''|*[!0-9]*|0?*) _bl= ;; esac	# D-B3: each on its own ("0" + "5" is not "05")
++  case "$_bp" in ''|*[!0-9]*|0?*) _bl= ;; esac
+   if [ -z "$_bl" ]; then
+     echo "$2 0 -" > "$_bs"
+     [ "$1" = dread-block ] && grep '^CLIENT ' "$_bd" > "$D/blk.clients" 2>/dev/null
+     return 0
+   fi
+   if [ "$2" -ge "$_bl" ]; then _bp=$((_bp + $2 - _bl)); else _bp=$((_bp + $2)); fi	# fewer: the count began again
+-  case "$_ba" in ''|*[!0-9]*) _ba= ;; esac
++  case "$_ba" in ''|*[!0-9]*|0?*) _ba= ;; esac
+   if [ "$_bp" -gt 0 ] && { [ -z "$_ba" ] || [ "$_bu" -lt "$_ba" ] || [ $((_bu - _ba)) -ge "$BLK_HOUR" ]; }; then
+     _bt=
+     case "$1" in
+@@ -775,14 +840,33 @@ blk_check() {
+   return 0
+ }
+ 
++# REAPER-ALERT-IDLE (review 2026-12-20 P-03, X23; T2 2026-12-21): cron starts the sender every minute, and each run read
++# five settings, took the lock, checked the saved settings against the record (seen_check) and read Warden's block
++# counters (four table listings) before it knew there was nothing to do - 82 of its 88 process starts a minute at
++# rest. Now a run leaves at once, starting nothing, unless something waits - a queued event, a message spooled for a
++# retry, the notice to the previous destinations ($D/prev), a count of dropped events - or the minute is a fifth one.
++# The fifth minute does the full round: the check for settings changed outside the page and the block counts (a
++# first block is told within five minutes, then at most hourly as before). A queued event still goes at the next
++# minute. Pure shell (globs and arithmetic): an idle minute costs this script and the one `date` above.
++rn_busy() {
++  [ -d "$D/prev" ] && return 0
++  [ -e "$D/dropped" ] && return 0
++  for _x in "$Q"/* "$D"/sp/*/*; do [ -e "$_x" ] && return 0; done
++  return 1
++}
++
+ case "$1" in
+ emit)
+-  [ "$(nv rnotify_enable)" = 1 ] || exit 0
++  # review 2026-12-20 (D-B2): router mode only, as REAPER_ALERT_ON() in shared/reaper_alert.h - in AP or node mode the
++  # job never runs and the queue only filled up
++  [ "$(nv rnotify_enable)" = 1 ] && [ "$(nv sw_mode)" = 1 ] || exit 0
+   ev_info "$2" || { echo "unknown event: $2" >&2; exit 1; }
+   EVS=$(nv rnotify_ev); [ -n "$EVS" ] || EVS=$EV_DEF
+   q_put "$2" "$3" || exit 1
+   ;;
+ run)
++  # REAPER-ALERT-IDLE: RNOTIFY_FULL=1 (a test's switch) always does the full round
++  if [ "${RNOTIFY_FULL:-0}" != 1 ] && [ $((NOW / 60 % 5)) -ne 0 ] && ! rn_busy; then exit 0; fi
+   EN=$(nv rnotify_enable); _en=$EN
+   setup
+   lock || exit 0
+@@ -818,7 +902,7 @@ job)
+   # number httpd makes from its uptime (seconds x 100 + a counter), so an answer nobody fetched is
+   # known by its age and goes at the next job.
+   _jid=$2
+-  case "$_jid" in ''|*[!0-9]*) exit 2 ;; esac
++  case "$_jid" in ''|*[!0-9]*|0?*) exit 2 ;; esac
+   [ "${#_jid}" -le 15 ] || exit 2
+   case "$3" in test|tgpair) ;; *) exit 2 ;; esac
+   [ -d "$D" ] || mkdir -p -m 0700 "$D" || exit 1
+@@ -826,13 +910,13 @@ job)
+   for _jf in "$D"/job.[0-9]*; do
+     [ -f "$_jf" ] && [ ! -L "$_jf" ] || continue
+     _ji=${_jf##*/job.}
+-    case "$_ji" in *[!0-9]*) rm -f "$_jf"; continue ;; esac
++    case "$_ji" in ''|*[!0-9]*|0?*) rm -f "$_jf"; continue ;; esac
+     [ $((_ju - _ji / 100)) -gt 120 ] && rm -f "$_jf"
+   done
+   _jp=; _jt=
+   [ -f "$D/job.run" ] && [ ! -L "$D/job.run" ] && read -r _jp _jt < "$D/job.run"
+   case "$_jp" in ''|*[!0-9]*) _jp= ;; esac
+-  case "$_jt" in ''|*[!0-9]*) _jt=0 ;; esac
++  case "$_jt" in ''|*[!0-9]*|0?*) _jt=0 ;; esac
+   if [ -n "$_jp" ] && kill -0 "$_jp" 2>/dev/null && [ "$_ju" -ge "$_jt" ] && [ $((_ju - _jt)) -le 60 ]; then
+     echo 'err busy' > "$D/.job.$_jid" && mv "$D/.job.$_jid" "$D/job.$_jid"
+     exit 0
+diff --git a/release/src/router/wallguard/wallguard.sh b/release/src/router/wallguard/wallguard.sh
+index 7cac8d6fc74..70d7625dca9 100644
+--- a/release/src/router/wallguard/wallguard.sh
++++ b/release/src/router/wallguard/wallguard.sh
+@@ -61,7 +61,10 @@ LCAP=${WALLGUARD_RAM_CAP:-100663296}
+ MEMMIN=${WALLGUARD_MEM_MIN_KB:-163840}
+ CURL='curl -fsSL --max-filesize 33554432 --retry 2 --max-time 90'
+ CURLC='curl -fsSL --max-filesize 33554432 --retry 1 --max-time 25'
+-if curl --proto-redir =https --version >/dev/null 2>&1; then
++# REAPER-CURL-PROBE (review 2026-12-20, H-B2): asked once per boot, not at every start of this script (the
++# status poll of the page starts it every few seconds); the answer cannot change while the image runs.
++if [ -f /tmp/reaper/.curl_protoredir ] || curl --proto-redir =https --version >/dev/null 2>&1; then
++  [ -d /tmp/reaper ] && [ ! -e /tmp/reaper/.curl_protoredir ] && : > /tmp/reaper/.curl_protoredir
+   CURL="$CURL --proto =https --proto-redir =https"
+   CURLC="$CURLC --proto =https --proto-redir =https"
+ fi
+@@ -481,9 +484,18 @@ warden_why() {
+ # 2026-10-28 (owner): the second form - the key inside the address. Each $APIkey in the URL (never in its host;
+ # httpd and rc check that) becomes the saved key, %-encoded; the finished URL goes into the same root-only config
+ # as url = "...", so the key is never in a command line (awk reads it from its environment, which only root sees).
++# REAPER-ARGV (review 2026-12-20, D-1): as in rnotify.sh - a line that holds a key is written by a shell function
++# and a here-document, never as an argument of printf (a program on this router until the shell got built-ins).
++wl() {
++  cat <<WLEOF
++$1
++WLEOF
++}
+ pdec() {
+-  printf '%s' "$1" | awk 'function hv(h,  i, v) { v = 0; h = tolower(h); for (i = 1; i <= 2; i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return v }
+-    { s = $0; o = ""; while ((i = index(s, "%")) > 0) { o = o substr(s, 1, i - 1) sprintf("%c", hv(substr(s, i + 1, 2))); s = substr(s, i + 3) } printf "%s", o s }'
++  awk 'function hv(h,  i, v) { v = 0; h = tolower(h); for (i = 1; i <= 2; i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return v }
++    { s = $0; o = ""; while ((i = index(s, "%")) > 0) { o = o substr(s, 1, i - 1) sprintf("%c", hv(substr(s, i + 1, 2))); s = substr(s, i + 3) } printf "%s", o s }' <<PDEOF
++$1
++PDEOF
+ }
+ json_names() {
+   grep -o "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" 2>/dev/null |
+@@ -514,7 +526,7 @@ fetch() {
+   (
+     umask 077
+     : > "$_cf"
+-    [ -n "$_h" ] && printf 'header = "%s: %s"\n' "$_h" "$_k" >> "$_cf"
++    case "$_h" in ?*) wl "header = \"$_h: $_k\"" >> "$_cf" ;; esac
+     # review 2026-10-28 (R-2): curl sends a custom header on every request it follows, to any host - a key sent
+     # in a header never follows a redirect (curl exits 47 instead)
+     [ -n "$_h" ] && printf 'max-redirs = 0\n' >> "$_cf"
+diff --git a/release/src/router/wallguard/wallguard_psl.h b/release/src/router/wallguard/wallguard_psl.h
+index 85ab390088a..b00ab32a5f9 100644
+--- a/release/src/router/wallguard/wallguard_psl.h
++++ b/release/src/router/wallguard/wallguard_psl.h
+@@ -14,13 +14,22 @@
+ 
+ #include <string.h>
+ 
+-#define WALLGUARD_PSL_REG "co com net org gov edu ac or ne go mil"
++#define WALLGUARD_PSL_REG "co com net org gov edu ac or ne go mil ltd plc gob gouv"
+ #define WALLGUARD_PSL_HOST \
+ 	"github.io gitlab.io netlify.app vercel.app pages.dev workers.dev herokuapp.com appspot.com " \
+ 	"firebaseapp.com web.app blogspot.com wordpress.com azurewebsites.net cloudfront.net amazonaws.com " \
+ 	"azureedge.net akamaized.net fastly.net duckdns.org ddns.net dyndns.org no-ip.org ngrok.io ngrok-free.app " \
+ 	"glitch.me onrender.com fly.dev surge.sh myshopify.com wixsite.com weebly.com tumblr.com substack.com " \
+-	"r2.dev pythonanywhere.com repl.co"
++	"r2.dev pythonanywhere.com repl.co " \
++	/* REAPER-PSL-MORE (review 2026-12-20 F-4): the names the reviewer opened whole platforms with, and their kind */ \
++	"s3.amazonaws.com elasticbeanstalk.com amplifyapp.com awsapps.com core.windows.net blob.core.windows.net " \
++	"web.core.windows.net cloudapp.azure.com cloudapp.net azurestaticapps.net azurefd.net trafficmanager.net " \
++	"onmicrosoft.com trycloudflare.com githubusercontent.com github.dev bitbucket.io googleusercontent.com " \
++	"storage.googleapis.com firebaseio.com run.app cloudfunctions.net translate.goog digitaloceanspaces.com " \
++	"ondigitalocean.app backblazeb2.com linodeobjects.com b-cdn.net railway.app replit.dev replit.app deno.dev " \
++	"supabase.co webflow.io framer.app framer.website carrd.co godaddysites.com square.site weeblysite.com " \
++	"wixstudio.com notion.site gitbook.io 000webhostapp.com ngrok.app ngrok.dev loca.lt serveo.net hopto.org " \
++	"zapto.org sytes.net myftp.org dynu.net mooo.com uk.com us.com eu.com de.com gb.net"
+ 
+ #ifndef WALLGUARD_PSL_NO_FUNCS	/* rc/rwarden.c takes the two lists only */
+ /* is `w` (len bytes) one of the space-separated words of `list`? */
+-- 
+2.25.1
+

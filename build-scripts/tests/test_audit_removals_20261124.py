@@ -28,7 +28,9 @@ def rd(*p):
 mk = rd("www", "Makefile"); inj = rd("httpd", "reaper_inject.c")
 
 # ---------------------------------------------------------------- pages
-PLAIN = ["cmdRet_check.htm", "detect_firmware.asp", "multi_vts_rule.asp", "result_of_get_changed_status_QIS.asp",
+# REAPER-APPDATA (2026-12-28): detect_firmware.asp installs again (served for the app opt-in only, test_appdata_optin_20261228.py);
+# its row to the Firmware page (TARGET) stays - that is the answer every other request gets
+PLAIN = ["cmdRet_check.htm", "multi_vts_rule.asp", "result_of_get_changed_status_QIS.asp",
          "wds_aplist_5g_2.asp", "wlconn_apply.htm", "DDNS_info.asp", "SITE_info.asp", "Advanced_WProxy_Content.asp",
          "QoS_Stats.asp"]
 COND = {"AiMesh_Node_RbkFirmware.asp": "RTCONFIG_ROLLBACKFW", "AiMesh_Node_RevertFirmware.asp": "RTCONFIG_REVERTFW"}

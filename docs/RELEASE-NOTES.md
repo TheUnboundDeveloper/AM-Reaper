@@ -1,16 +1,17 @@
 # "Reaper" — Release Notes
 
-> **Doc status:** current as of **v4.2.0** · 2026-12-19 <!--@stamp-->
+> **Doc status:** current as of **v4.5.0** · 2026-12-29 <!--@stamp-->
 
 | | |
 |---|---|
-| **Current rung** | **v4.2.0** <!--@treever--> — `3006.102.10_Reaper_v4.2.0`. **System Log levels and presets; open ports, programs, chosen settings and Wi-Fi modes in the Security Review; guest isolation repaired by the watchdog; block and mesh alerts; the OpenVPN server fix for CVE-2026-142094; a port forward whose source cannot be read is left out; password managers kept out of Reaper's password boxes.** Everything in v4.1.0 is included. See [`CHANGELOG.md`](CHANGELOG.md#v420--system-log-levels-and-presets-open-ports-and-programs-in-the-security-review-guest-isolation-repaired-by-the-watchdog-block-and-mesh-alerts). |
-| **Newest published** | **v3.1.0** <!--@pubver--> (2026-09-08 <!--@pubdate-->), on all five main models, both variants each — the newest **release** image, and what "current version" means in [`../README.md`](../README.md). It is the manifest the router's own update check reads ([`releases/latest.json`](../releases/latest.json)). Newer rungs also appear on the Releases page as **pre-releases**, marked `_BETA` in the filename and on the router's dashboard; the router's own update check offers those only when its beta channel is switched on. |
+| **Current rung** | **v4.5.0** <!--@treever--> — `3006.102.10_Reaper_v4.5.0`. **Internet-only and guest-pass devices reach only the router's basic services; a Policy Routing source rule takes the device's IPv6 and encrypted DNS with it; an AiMesh node is exempt only while it is online; Warden statistics that last; the checks that contact outside hosts are off by default; a WireGuard client's DNS address no longer pulls the router's own traffic into the tunnel; strongSwan, Samba, SQLite, FFmpeg and scp fixes; the ZenWiFi BQ16 and BQ16 Pro test releases v4.2.0a to v4.2.0c are part of the shared source.** Everything in v4.2.0 is included. See [`CHANGELOG.md`](CHANGELOG.md#v450--gatekeeper-limits-what-an-internet-only-device-may-use-of-the-router-policy-routing-takes-ipv6-warden-statistics-that-last-outside-checks-behind-switches-the-zenwifi-bq16-test-releases-folded-in). |
+| **Newest published** | **v4.0.0** <!--@pubver--> (2026-12-09 <!--@pubdate-->), on all eight models, both variants each — the newest **release** image, and what "current version" means in [`../README.md`](../README.md). The router's own update check reads `updates/manifest_3006.txt` on the `main` branch; [`releases/latest.json`](../releases/latest.json) is its machine-readable mirror. Newer rungs also appear on the Releases page as **pre-releases**, marked `_BETA` in the filename and on the router's dashboard; the router's own update check offers those only when its beta channel is switched on. |
 | **Base** | Asuswrt-Merlin 3006.102.10, ASUS GPL 102_40585 (upstream Asuswrt-Merlin/asuswrt-merlin.ng, commit `ca72a61f8bc`) from v3.6.0 for the RT-BE96U, RT-BE86U, RT-BE88U and GT-BE98 Pro; 3006.102.8 before. The GT-BE98, GT-BE19000, ZenWiFi BQ16 and ZenWiFi BQ16 Pro were built on 3006.102.8 (branch `Dev-102.8`) from v3.6.0 to v3.9.0; from v4.0.0 they build from the same 3006.102.10 tree with the closed objects of their own ASUS GPL release |
-| **Models** | ASUS **RT-BE96U** (primary) + **RT-BE86U**, **RT-BE88U**, **GT-BE98**, **GT-BE98 Pro** siblings (WiFi 7, Broadcom BCM4916), from v3.1.4 the **GT-BE19000** from v3.3.2 the **ZenWiFi BQ16** (BE25000, quad-band) and from v3.3.4 the **ZenWiFi BQ16 Pro** (BE30000, quad-band), all of which build and pass verification and publish as prereleases. |
+| **Models** | ASUS **RT-BE96U** (primary) + **RT-BE86U**, **RT-BE88U**, **GT-BE98**, **GT-BE98 Pro** siblings (WiFi 7, Broadcom BCM4916), from v3.1.4 the **GT-BE19000** from v3.3.2 the **ZenWiFi BQ16** (BE25000, quad-band) and from v3.3.4 the **ZenWiFi BQ16 Pro** (BE30000, quad-band), all of which build and pass verification. From v4.0.0 all eight publish stable releases as well as `_BETA` pre-releases. |
 | **Images** | Two variants per model — **with** or **without** the AI Advisor (§2) |
-| **Rungs without images** | Many intermediate rungs were cut (or folded into the next cut) without a published full-fleet image — including v2.5.8–v2.5.9, v2.6.1–v2.6.9, v2.7.0, v2.7.2 and v2.7.4–v2.7.5. **Published full-fleet:** v2.4.9, v2.5.3, v2.5.7, v2.6.0, v2.7.1, v2.7.3, v2.7.6, v2.8.8 and **v3.1.0** (newest); later rungs appear as `_BETA` pre-releases. Every rung from v2.5.4 on is built on RT-BE96U, both variants; open items that need a second box or a reporter are listed in [`BACKLOG.md`](BACKLOG.md). |
-| **Prior full-fleet releases** | **v2.8.8**, **v2.7.6**, **v2.7.3**, **v2.7.1**, **v2.6.0**, **v2.5.7**, **v2.5.3**, **v2.4.9** |
+| **Rungs without images** | Many intermediate rungs were cut (or folded into the next cut) without a published full-fleet image — including v2.5.8–v2.5.9, v2.6.1–v2.6.9, v2.7.0, v2.7.2 and v2.7.4–v2.7.5. **Published full-fleet:** v2.4.9, v2.5.3, v2.5.7, v2.6.0, v2.7.1, v2.7.3, v2.7.6, v2.8.8, v3.1.0, v3.2.3, v3.6.2, v3.8.3 and **v4.0.0** (newest; the first with all eight models); later rungs appear as `_BETA` pre-releases. Every rung from v2.5.4 on is built on RT-BE96U, both variants; open items that need a second box or a reporter are listed in [`BACKLOG.md`](BACKLOG.md). |
+| **Prior full-fleet releases** | **v3.8.3**, **v3.6.2**, **v3.2.3**, **v3.1.0**, **v2.8.8**, **v2.7.6**, **v2.7.3**, **v2.7.1**, **v2.6.0**, **v2.5.7**, **v2.5.3**, **v2.4.9** |
+| **Per-version summaries** | The *What's new* sections below end at v3.4.8. From v3.4.9 the sections of [`CHANGELOG.md`](CHANGELOG.md) are the release notes. |
 
 > A security-hardened, rebranded, de-clouded build of Asuswrt-Merlin for the
 > RT-BE96U. This document is the release summary; the exhaustive security detail
@@ -2576,7 +2577,8 @@ Per-version detail is in [`CHANGELOG.md`](CHANGELOG.md); earlier releases are su
 ## 1. What Reaper is
 
 Reaper narrows stock Asuswrt-Merlin to the ASUS RT-BE Series (primary model RT-BE96U,
-plus the RT-BE86U / RT-BE88U / GT-BE98 / GT-BE98 Pro siblings), **hardens** the
+plus the RT-BE86U / RT-BE88U / GT-BE98 / GT-BE98 Pro / GT-BE19000 / ZenWiFi BQ16 /
+ZenWiFi BQ16 Pro siblings), **hardens** the
 open-source userspace against remote compromise, **removes** cloud-coupled and
 AI-branded attack surface, **rebrands** the web UI, and adds a few genuinely-local
 router features ASUS never shipped.
@@ -2987,17 +2989,15 @@ fixed** and are tracked in
 [`REAPER-FIXES.md` → "Open security items"](REAPER-FIXES.md).
 
 **Must be worked (active):**
-- **EOL system libraries ship frozen with known unpatched CVEs** — OpenSSL 1.1.1w,
-  lighttpd 1.4.39, expat 2.0.1, libgcrypt 1.5.1. OpenSSL is in the remote TLS path and
-  is the highest-priority backport. (zlib and curl are current; avahi is patched;
+- **Inherited components with known advisories.** OpenSSL is no longer one of them: 1.1.1w was
+  replaced by OpenSSL 3.5 in v3.1.0 (3.5.10 from v4.1.0). The inherited components that still
+  carry unfixed advisories, and what exposes each, are listed in [`SECURITY.md`](../SECURITY.md)
+  under *Known limitations*. (zlib and curl are current; avahi is patched;
   **Samba was moved to 4.15.13a** with the CVE-2025-9640 backport, and **net-snmp to
   5.9.4** — both current or CVE-backported, no longer on the frozen-EOL list.) To be
   addressed by ABI-preserving CVE backports or an ASUS-led version bump.
-- **IPSec is newly present and not yet metal-confirmed (v2.5.3).** The strongSwan runtime
-  (`starter`, `stroke`, `charon`, `swanctl`) was absent from every image before v2.5.3 and is now
-  staged and verified present. IPSec Server, the IPSec client and Instant Guard should function for
-  the first time on this lineage, but no tunnel has yet been established on hardware — treat all three
-  as **build-verified, pending on-metal confirmation** until a connection is reported back.
+- **IPSec.** The strongSwan runtime (`starter`, `stroke`, `charon`, `swanctl`) was absent from every image
+  before v2.5.3; the IPSec server was confirmed working in v2.5.7.
 
 **Cannot fix in this tree (monitor ASUS):**
 - The **auth / token / session core** and the web input filter live in closed-source
@@ -3011,8 +3011,8 @@ fixed** and are tracked in
   there) is now **removed** as part of the v1.2 de-cloud work — the stack is gone, not
   merely inert. Do not attempt to re-add it.
 
-**Design decisions:** default admin credentials (mitigated by the forced first-boot
-password change) and lower-priority latent hardening are listed in `REAPER-FIXES.md`.
+**Design decisions:** default admin credentials (mitigated by the first-boot banner and setup box,
+which stay until the login and the Wi-Fi leave their factory values) and lower-priority latent hardening are listed in `REAPER-FIXES.md`.
 
 ---
 
@@ -3027,7 +3027,7 @@ password change) and lower-priority latent hardening are listed in `REAPER-FIXES
 4. On first boot, complete setup and **set a strong, non-default admin password**
    (this is the mitigation for the default-creds item).
 5. **Recovery:** if a flash fails, use **ASUS Firmware Restoration** in rescue mode
-   with the matching `…_loader.pkgtb`.
+   with the firmware image or a stock ASUS image (`_loader.pkgtb` images are not published).
 
 You can return to stock anytime by flashing an official ASUS image.
 
@@ -3036,17 +3036,15 @@ You can return to stock anytime by flashing an official ASUS image.
 ## 8. Build & image verification
 
 Built per model with the BCM4916 userspace toolchain (gcc-10.3, 32-bit ARM) via
-`make <target>` (`rt-be96u` / `rt-be86u` / `rt-be88u` / `gt-be98` / `gt-be98_pro`), each
+`make <target>` (`rt-be96u` / `rt-be86u` / `rt-be88u` / `gt-be98` / `gt-be98_pro` / `gt-be19000` / `bq16` / `bq16_pro`), each
 `MAKE_EXIT=0` with "Done! Image 96813GW has been built" and the noMCP staged filesystem
 confirmed free of the AI Advisor.
 
 **v2.5.3 flashable-image hashes (SHA-256)** — built and
 shipped on all five models (both variants each) through the public clean-room CI pipeline.
-*(This section records the v2.5.3 release; newer published releases through **v2.7.6** — the current
-newest — carry their own `SHA256SUMS-*.txt` on the [Releases](https://github.com/TheUnboundDeveloper/AM-Reaper/releases) page.)*
-These are the values in the on-router update manifest
-([`releases/latest.json`](../releases/latest.json)), which the Firmware page checks before it
-flashes anything.
+*(This section records the v2.5.3 release; newer published releases
+carry their own `SHA256SUMS-*.txt` on the [Releases](https://github.com/TheUnboundDeveloper/AM-Reaper/releases) page.)*
+They were the values in the update manifest while v2.5.3 was the current release.
 
 | Model | Variant | SHA-256 of `…_nand_squashfs.pkgtb` |
 |---|---|---|

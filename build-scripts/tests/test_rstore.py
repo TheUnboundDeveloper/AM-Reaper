@@ -143,6 +143,8 @@ try:
     # the JFFS base
     check("the JFFS base works the same way", rs("append", jffs, "dreadwatch", "blocked.log", "0", data="j\n") == 0
           and open(os.path.join(jffs, "dreadwatch", "blocked.log")).read() == "j\n")
+except SystemExit:
+    pass	# nothing left to run; the failed check is reported below, with exit 1
 finally:
     shutil.rmtree(work, ignore_errors=True)
 

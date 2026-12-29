@@ -63,7 +63,7 @@ am = rd("httpd", "sysdeps", "web-broadcom-am.c")
 check("Wireless Log producer still shows each station's addresses from that list",
       "rv6cl_addrs_of_mac(ea, ipentry_ipv6, sizeof(ipentry_ipv6))" in am)
 da = rd("httpd", "data_arrays.c")
-check("IPv6 log producer reads the same list", "rv6cl_rows(&rows, 1)" in da and "ret += rv6cl_client_rows(wp);" in da)
+check("IPv6 log producer reads the same list", "rv6cl_rows(&rows, 1)" in da and "ret += rv6cl_client_rows(wp, 0);" in da)   # 2026-12-20 (B-B1): 1 = the leases page's rows, with their network
 
 # stock's text test against the new binary test, address by address
 def stock_ok(s):
@@ -83,7 +83,9 @@ pg = rd("www", "Reaper_Leases.asp")
 check("Leases: lease data first, unchanged (pinned by test_reaper_syslog_pages)", "var leasearray = [];\n<% get_leases_array(); %>" in pg)
 check("Leases: the IPv6 array declared before its ej call (strict mode, ej absent = empty)",
       'var ipv6clientarray = [[]];\n<% get_ipv6net_array("clients"); %>' in pg)
-check("Leases: IPv6 joined by lower-case MAC", "V6[String(r[1]).toLowerCase()]" in pg and "V6[String(r[1] || '').toLowerCase()]" in pg)
+# 2026-12-20 (review B-B1, REAPER-LEASE-V6NET): joined on the lease's network AND the lower-case MAC
+check("Leases: IPv6 joined by network and lower-case MAC", "function v6key(net, mac){" in pg and "String(mac || '').toLowerCase()" in pg
+      and "V6[v6key(r[3], r[1])] = String(r[2] || '')" in pg and "V6[v6key(multi ? r[4] : '0', r[1])]" in pg)
 check("Leases: each address escaped (hx) in its own line", "'<span class=\"sub2\">' + hx(a) + '</span>'" in pg)
 check("Leases: shown in the IP cell only", "(c.k === 'ip' ? v6lines(r.ip6) : '')" in pg)
 check("Leases: the second-line style reuses the page's colour variables (no new colour)",
@@ -122,9 +124,11 @@ process.stdout.write(els.list.innerHTML);
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
-LEASES = 'leasearray = [["3600", "AA:BB:CC:00:00:01", "192.168.50.10", "pc", "Desk PC"], ["7200", "aa:bb:cc:00:00:02", "192.168.52.20", "cam", ""]];'
-V6 = ('var ipv6clientarray = [["pc", "aa:bb:cc:00:00:01", "2001:db8::10, 2001:db8::11"],'
-      ' ["cam", "AA:BB:CC:00:00:02", "2001:db8:52::<b>x</b>"], []];')
+# 2026-12-20 (B-B1): rows carry their network - the VLAN number of the lease rows (0 = the main network). The third IPv6
+# row is the first lease's MAC seen on network 52 (a guest can send it): it must not show under the main-network lease.
+LEASES = 'leasearray = [["3600", "AA:BB:CC:00:00:01", "192.168.50.10", "pc", "0", "Desk PC"], ["7200", "aa:bb:cc:00:00:02", "192.168.52.20", "cam", "52", ""]];'
+V6 = ('var ipv6clientarray = [["pc", "aa:bb:cc:00:00:01", "2001:db8::10, 2001:db8::11", "0"],'
+      ' ["cam", "AA:BB:CC:00:00:02", "2001:db8:52::<b>x</b>", "52"], ["x", "aa:bb:cc:00:00:01", "2001:db8:52::666", "52"], []];')
 out = run_leases(LEASES, V6)
 if out is None:
     print("skip (no node): leases page run")
@@ -136,6 +140,8 @@ else:
           bool(r1) and r1[0].count('<span class="sub2">2001:db8::1') == 2, r1)
     check("Leases run: the IPv6 lines sit in the IP cell, right after the IPv4 address",
           bool(r1) and '192.168.50.10<span class="sub2">2001:db8::10</span><span class="sub2">2001:db8::11</span></td>' in r1[0], r1)
+    check("Leases run (B-B1): the same MAC seen on another network does not show under this lease, nor anywhere else",
+          bool(r1) and "2001:db8:52::666" not in out, r1)
     check("Leases run: a client-supplied address string is escaped", bool(r2) and "&lt;b&gt;x&lt;/b&gt;" in r2[0] and "<b>x</b>" not in out, r2)
     plain = run_leases(LEASES, "")
     check("Leases run: no IPv6 data = no IPv6 lines, page unchanged", plain and "sub2" not in plain and "192.168.52.20</td>" in plain, plain)

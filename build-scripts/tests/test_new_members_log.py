@@ -61,7 +61,7 @@ int main(int c, char **v) { char known[4][18], now[8][18]; long missed[8] = {0};
     check("text that is no address is nothing", o == ["start 0", "+0A | 1 1"], o)
     code = re.sub(r"/\*.*?\*/", "", am, flags=re.S)
     check("the applet does it under its lock, not inside rc itself, and not on a mesh node",
-          re.search(r'if \(getpid\(\) != 1\) \{\s*lock = file_lock\("reaper_aimesh"\);\s*aimesh_nodelog\(\);\s*file_unlock\(lock\);', code) is not None
+          re.search(r'if \(getpid\(\) != 1\) \{\s*lock = file_lock\("reaper_aimesh"\);\s*aimesh_nodelog\(\);\s*aimesh_alias\(door, nd\);\s*file_unlock\(lock\);', code) is not None
           and 'if (nvram_get_int("re_mode") == 1)' in code)
     check("a new node is a warning and an alert, a leave a plain line", 'reaper_log(LOG_WARNING, "reaper_aimesh", "a new AiMesh node joined' in code
           and code.count('reaper_alert("mesh-node"') == 1 and 'logmessage("reaper_aimesh", "an AiMesh node left' in code)
@@ -106,13 +106,14 @@ int main(int c, char **v) { char known[4][18], now[8][18]; long missed[8] = {0};
             check(T + "the first run says nothing about the devices already in the store", tick() == ([], [], ""), tick())
             add(("10010", dev("02:00:5e:00:53:01", "Kitchen-TV")), ("10015", "{}"), ("10011", dev("02:00:5E:00:53:02", "")))
             lg, al, er = tick()
-            check(T + "each new device once, Wi-Fi or cable, an old date does not matter", lg == ["-t rwatch new device on the network: Kitchen-TV (02:00:5E:00:53:01), by Wi-Fi",
-                  "-t rwatch new device on the network: no name (02:00:5E:00:53:02), by cable"] and al == ["new-device|Kitchen-TV (02:00:5E:00:53:01), by Wi-Fi", "new-device|no name (02:00:5E:00:53:02), by cable"] and er == "", (lg, al, er))
+            check(T + "each new device once, Wi-Fi or cable, an old date does not matter", lg == ['-t rwatch new device on the network: 02:00:5E:00:53:01, by Wi-Fi, named "Kitchen-TV"',
+                  '-t rwatch new device on the network: 02:00:5E:00:53:02, by cable, named "no name"'] and al == ["new-device|Kitchen-TV (02:00:5E:00:53:01), by Wi-Fi", "new-device|no name (02:00:5E:00:53:02), by cable"] and er == "", (lg, al, er))
             check(T + "not a second time", tick()[:2] == ([], []))
             add(("10010", dev("02:00:5E:00:53:03", "$(touch PWNED)`touch PWNED`\\n|x" + "y" * 60)), ("10010", dev("not a mac; reboot", "n")), ("10010", "{ broken"))
             lg, al, er = tick()
-            check(T + "a hostile name stays text, on one line, cut short; what is no address or no JSON is left out",
-                  len(lg) == 1 and "$(touch PWNED)" in lg[0] and len(lg[0]) < 110 and not os.path.exists(os.path.join(d, "PWNED")) and er == "", (lg, er))
+            # review 2026-12-20 (D-4, log half): the name keeps letters, digits, space . _ - only and stands last, quoted
+            check(T + "a hostile name stays text, on one line, cut short, without $ ( ) ` | and quotes; what is no address or no JSON is left out",
+                  len(lg) == 1 and "touch PWNED" in lg[0] and not any(c in lg[0].split("named", 1)[1].strip()[1:-1] for c in "$()`|\"\\") and len(lg[0]) < 110 and not os.path.exists(os.path.join(d, "PWNED")) and er == "", (lg, er))
             add(*[("10010", dev("02:00:5E:00:53:%02X" % (i + 32), "d%d" % i)) for i in range(9)])
             lg, al, er = tick()
             check(T + "many at once: five lines, then a number", len(lg) == 6 and lg[5] == "-t rwatch 4 more new device(s) on the network since the last check" and al[5] == "device-burst|4 more new devices since the last check", lg)

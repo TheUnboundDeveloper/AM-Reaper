@@ -112,7 +112,9 @@ tmp = tempfile.mkdtemp(prefix="hdrid_")
 def gate(model, text):
     p = os.path.join(tmp, model + ".patch")
     open(p, "w", newline="\n").write(text)
-    return co.check(model, p)
+    # 2026-12-20 (REAPER-OVL-PINIMG): banner images are pinned now. This test is about the SHAPE rules, so the made-up
+    # overlay gets pins for exactly what it carries (the pin rules have test_overlay_identity_pins.py)
+    return co.check(model, p, pins={(model, path): sig for path, sig in co.signatures(p).items() if co.pinnable(model, path)})
 
 
 res = {m: gate(m, overlay(s)) for m, s in STEMS.items() if m != "RT-BE96U"}

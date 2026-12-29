@@ -80,11 +80,13 @@ try:
 #include <time.h>
 #include <sys/stat.h>
 #include <arpa/inet.h>
+#include <syslog.h>
 static size_t t_strlcpy(char *d, const char *s, size_t n) { size_t l = strlen(s); if (n) { size_t c = l >= n ? n - 1 : l; memcpy(d, s, c); d[c] = 0; } return l; }
 static size_t t_strlcat(char *d, const char *s, size_t n) { size_t l = strlen(d); if (l < n) t_strlcpy(d + l, s, n - l); return l + strlen(s); }
 #define strlcpy t_strlcpy
 #define strlcat t_strlcat
 static void logmessage(const char *t, const char *fmt, ...) { va_list ap; fprintf(stderr, "LOG %s: ", t); va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); fputc('\n', stderr); }
+#define reaper_log(level, ...) logmessage(__VA_ARGS__)
 static int reaper_script_ok(const char *p) { (void)p; return 0; }
 static void reaper_secure_dir(const char *p, int m) { (void)p; (void)m; }
 static int t_eval(const char *a, ...) { va_list ap; const char *s; fprintf(stderr, "EVAL %s", a); va_start(ap, a); while ((s = va_arg(ap, const char *)) != NULL) fprintf(stderr, " %s", s); va_end(ap); fputc('\n', stderr); return 0; }
@@ -667,6 +669,8 @@ sys.exit(rc)
         o, p = run("missing", script=me)
         check("MUTATION: without the marker the retry job is installed for it (so the check above is real)",
               me != S_A1 and "cru a reaper_fw_lists_retry" in o, o)
+except SystemExit:
+    pass	# nothing left to run; the failed check is reported below, with exit 1
 finally:
     shutil.rmtree(td, ignore_errors=True)
 

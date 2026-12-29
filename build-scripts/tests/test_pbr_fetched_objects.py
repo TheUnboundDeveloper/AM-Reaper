@@ -48,8 +48,10 @@ STUB = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syslog.h>
 #include <stdarg.h>
 static void logmessage(const char *t, const char *fmt, ...) { va_list ap; fprintf(stderr, "LOG %s: ", t); va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); fputc('\n', stderr); }
+#define reaper_log(level, ...) logmessage(__VA_ARGS__)
 static char *envs(const char *k) { char *v = getenv(k); return v ? v : ""; }
 static char *reaper_fw_list_get(const char *key) { return envs(!strcmp(key, "obj") ? "T_OBJ" : "T_GRP"); }
 static char *reaper_pbr_rl_get(void) { return envs("T_DRAFT"); }
@@ -116,6 +118,8 @@ try:
     check("a broken record (wrong field count) is skipped, the next one still counts",
           run("uses", "a1", draft="1>d>ipset>a1<" + R(1, "ipset", "a1"))[0] == "1" and run("uses", "a1", draft="1>d>ipset>a1")[0] == "0")
     check("an empty name is never used", run("uses", "", draft=R(1, "ipset", ""))[0] == "0")
+except SystemExit:
+    pass	# nothing left to run; the failed check is reported below, with exit 1
 finally:
     shutil.rmtree(td, ignore_errors=True)
 

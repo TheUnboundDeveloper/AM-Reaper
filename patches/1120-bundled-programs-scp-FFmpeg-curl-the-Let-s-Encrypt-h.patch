@@ -1,0 +1,215 @@
+From 7d33b50b8c9fbca0250fd25c0b7cc5f5ddbe2a0e Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:08 -0500
+Subject: [PATCH] bundled programs: scp, FFmpeg, curl, the Let's Encrypt helper
+ and the shell
+
+- scp: a copied-in file loses its setuid / setgid bits (CVE-2026-151151).
+- FFmpeg 4.4.2: a crafted MPEG-TS or AVI file no longer crashes or exhausts the Media Server
+  (CVE-2026-154756, CVE-2026-154746).
+- curl keeps no record of its command lines on flash.
+- The Let's Encrypt helper never passes a saved token as a program argument.
+- BusyBox: echo, printf and test are shell built-ins, so a secret in their arguments never shows
+  in a process list.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/acme.sh/acme.sh            | 50 +++++++++++++++----
+ release/src/router/busybox/config_base        |  6 +--
+ release/src/router/curl/src/tool_main.c       |  8 ++-
+ release/src/router/dropbear/src/scp.c         |  2 +
+ .../src/router/ffmpeg/libavformat/avidec.c    |  6 ++-
+ .../src/router/ffmpeg/libavformat/mpegts.c    |  2 +-
+ 6 files changed, 56 insertions(+), 18 deletions(-)
+
+diff --git a/release/src/router/acme.sh/acme.sh b/release/src/router/acme.sh/acme.sh
+index b4ed4847a13..d045fd5cf7e 100644
+--- a/release/src/router/acme.sh/acme.sh
++++ b/release/src/router/acme.sh/acme.sh
+@@ -1884,6 +1884,32 @@ _inithttp() {
+ }
+ 
+ # body  url [needbase64] [POST|PUT|DELETE] [ContentType]
++# REAPER-ARGV (review 2026-12-20, D-1): the five request headers and the address reach curl in a config file that
++# only root can read, never as arguments. A DNS provider's token is in a header (Cloudflare, deSEC) or in the address
++# (DuckDNS), and the arguments of a running program can be read by every local account for as long as it runs.
++# _reaper_curlk <address> writes the file; its path is in _REAPER_CURLK, and the caller removes it after curl.
++_reaper_curlq() {
++  sed 's/\\/\\\\/g; s/"/\\"/g' <<_RQEOF
++$1
++_RQEOF
++}
++_reaper_kline() {
++  cat >>"$_REAPER_CURLK" <<_RKEOF
++$1 = "$(_reaper_curlq "$2")"
++_RKEOF
++}
++_reaper_curlk() {
++  _rkd=/tmp/reaper
++  [ -d "$_rkd" ] || _rkd="${LE_WORKING_DIR:-/tmp}"
++  _REAPER_CURLK="$_rkd/.acme-curl.$$"
++  rm -f "$_REAPER_CURLK"
++  (umask 077 && : >"$_REAPER_CURLK") || return 1
++  for _rkh in "$_H1" "$_H2" "$_H3" "$_H4" "$_H5"; do
++    case "$_rkh" in ?*) _reaper_kline header "$_rkh" ;; esac
++  done
++  _reaper_kline url "$1"
++}
++
+ _post() {
+   body="$1"
+   _post_url="$2"
+@@ -1910,36 +1936,38 @@ _post() {
+       _CURL="$_CURL -I  "
+     fi
+     _debug "_CURL" "$_CURL"
++    _reaper_curlk "$_post_url"
+     if [ "$needbase64" ]; then
+       if [ "$body" ]; then
+         if [ "$_postContentType" ]; then
+-          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "Content-Type: $_postContentType" -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" --data "$body" "$_post_url" | _base64)"
++          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "Content-Type: $_postContentType" -K "$_REAPER_CURLK" --data "$body" | _base64)"
+         else
+-          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" --data "$body" "$_post_url" | _base64)"
++          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -K "$_REAPER_CURLK" --data "$body" | _base64)"
+         fi
+       else
+         if [ "$_postContentType" ]; then
+-          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "Content-Type: $_postContentType" -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" "$_post_url" | _base64)"
++          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "Content-Type: $_postContentType" -K "$_REAPER_CURLK" | _base64)"
+         else
+-          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" "$_post_url" | _base64)"
++          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -K "$_REAPER_CURLK" | _base64)"
+         fi
+       fi
+     else
+       if [ "$body" ]; then
+         if [ "$_postContentType" ]; then
+-          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "Content-Type: $_postContentType" -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" --data "$body" "$_post_url")"
++          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "Content-Type: $_postContentType" -K "$_REAPER_CURLK" --data "$body")"
+         else
+-          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" --data "$body" "$_post_url")"
++          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -K "$_REAPER_CURLK" --data "$body")"
+         fi
+       else
+         if [ "$_postContentType" ]; then
+-          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "Content-Type: $_postContentType" -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" "$_post_url")"
++          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "Content-Type: $_postContentType" -K "$_REAPER_CURLK")"
+         else
+-          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" "$_post_url")"
++          response="$($_CURL --user-agent "$USER_AGENT" -X $httpmethod -K "$_REAPER_CURLK")"
+         fi
+       fi
+     fi
+     _ret="$?"
++    rm -f "$_REAPER_CURLK"
+     if [ "$_ret" != "0" ]; then
+       _err "Please refer to https://curl.haxx.se/libcurl/c/libcurl-errors.html for error code: $_ret"
+       if [ "$DEBUG" ] && [ "$DEBUG" -ge "2" ]; then
+@@ -2035,12 +2063,14 @@ _get() {
+       _CURL="$_CURL --connect-timeout $t"
+     fi
+     _debug "_CURL" "$_CURL"
++    _reaper_curlk "$url"
+     if [ "$onlyheader" ]; then
+-      $_CURL -I --user-agent "$USER_AGENT" -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" "$url"
++      $_CURL -I --user-agent "$USER_AGENT" -K "$_REAPER_CURLK"
+     else
+-      $_CURL --user-agent "$USER_AGENT" -H "$_H1" -H "$_H2" -H "$_H3" -H "$_H4" -H "$_H5" "$url"
++      $_CURL --user-agent "$USER_AGENT" -K "$_REAPER_CURLK"
+     fi
+     ret=$?
++    rm -f "$_REAPER_CURLK"
+     if [ "$ret" != "0" ]; then
+       _err "Please refer to https://curl.haxx.se/libcurl/c/libcurl-errors.html for error code: $ret"
+       if [ "$DEBUG" ] && [ "$DEBUG" -ge "2" ]; then
+diff --git a/release/src/router/busybox/config_base b/release/src/router/busybox/config_base
+index e044e7e2ce1..318413a4164 100644
+--- a/release/src/router/busybox/config_base
++++ b/release/src/router/busybox/config_base
+@@ -1027,9 +1027,9 @@ CONFIG_ASH_BASH_COMPAT=y
+ # CONFIG_ASH_JOB_CONTROL is not set
+ CONFIG_ASH_ALIAS=y
+ # CONFIG_ASH_GETOPTS is not set
+-# CONFIG_ASH_BUILTIN_ECHO is not set
+-# CONFIG_ASH_BUILTIN_PRINTF is not set
+-# CONFIG_ASH_BUILTIN_TEST is not set
++CONFIG_ASH_BUILTIN_ECHO=y
++CONFIG_ASH_BUILTIN_PRINTF=y
++CONFIG_ASH_BUILTIN_TEST=y
+ # CONFIG_ASH_HELP is not set
+ CONFIG_ASH_CMDCMD=y
+ # CONFIG_ASH_MAIL is not set
+diff --git a/release/src/router/curl/src/tool_main.c b/release/src/router/curl/src/tool_main.c
+index 2bf9af42d40..5225a2ed473 100644
+--- a/release/src/router/curl/src/tool_main.c
++++ b/release/src/router/curl/src/tool_main.c
+@@ -139,7 +139,11 @@ static void memory_tracking_init(void)
+ #else
+ #  define memory_tracking_init() tool_nop_stmt
+ #endif
+-#if 1//def ASUSWRT
++/* REAPER-CURL-NOLOG (review 2026-12-20, M-1): ASUS made every start of curl append its own command line and
++ * every ancestor's to /jffs/curllst (0644, on flash, rotated at 10 KB). A secret passed to curl as an argument
++ * stayed there across reboots for every local account to read, and each start was a flash write. Both blocks
++ * (these helpers and their use in main) are switched off; rc removes the two files at boot. */
++#if 0
+ static int _get_process_path(const int pid, char *real_path, const size_t real_path_len)
+ {
+ 	char link_path[512];
+@@ -444,7 +448,7 @@ int main(int argc, char *argv[])
+   CURLcode result = CURLE_OK;
+ 
+   tool_init_stderr();
+-#if 1//def ASUSWRT
++#if 0 /* REAPER-CURL-NOLOG */
+ 	pid_t ppid, pid;
+   FILE *fp = fopen("/jffs/curllst", "r");
+   long int log_size;
+diff --git a/release/src/router/dropbear/src/scp.c b/release/src/router/dropbear/src/scp.c
+index d550566e570..b6a31e90096 100644
+--- a/release/src/router/dropbear/src/scp.c
++++ b/release/src/router/dropbear/src/scp.c
+@@ -1213,6 +1213,8 @@ sink(int argc, char **argv, const char *src)
+ 				SCREWUP("bad mode");
+ 			mode = (mode << 3) | (*cp - '0');
+ 		}
++		if (!pflag)
++			mode &= ~mask;
+ 		if (*cp++ != ' ')
+ 			SCREWUP("mode not delimited");
+ 
+diff --git a/release/src/router/ffmpeg/libavformat/avidec.c b/release/src/router/ffmpeg/libavformat/avidec.c
+index 81efa3dbca8..b41d0900338 100644
+--- a/release/src/router/ffmpeg/libavformat/avidec.c
++++ b/release/src/router/ffmpeg/libavformat/avidec.c
+@@ -535,9 +535,11 @@ static int avi_read_header(AVFormatContext *s)
+                     avi->movi_end = avi->fsize;
+                 av_log(s, AV_LOG_TRACE, "movi end=%"PRIx64"\n", avi->movi_end);
+                 goto end_of_header;
+-            } else if (tag1 == MKTAG('I', 'N', 'F', 'O'))
++            } else if (tag1 == MKTAG('I', 'N', 'F', 'O')) {
++                if (size < 4)
++                    return AVERROR_INVALIDDATA;
+                 ff_read_riff_info(s, size - 4);
+-            else if (tag1 == MKTAG('n', 'c', 'd', 't'))
++            } else if (tag1 == MKTAG('n', 'c', 'd', 't'))
+                 avi_read_nikon(s, list_end);
+ 
+             break;
+diff --git a/release/src/router/ffmpeg/libavformat/mpegts.c b/release/src/router/ffmpeg/libavformat/mpegts.c
+index a3033134f71..b3955cec9eb 100644
+--- a/release/src/router/ffmpeg/libavformat/mpegts.c
++++ b/release/src/router/ffmpeg/libavformat/mpegts.c
+@@ -2347,7 +2347,7 @@ static void pmt_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
+             // something else is broken, exit the program_descriptors_loop
+             break;
+         program_info_length -= len + 2;
+-        if (tag == IOD_DESCRIPTOR) {
++        if (tag == IOD_DESCRIPTOR && len >= 2) {
+             get8(&p, p_end); // scope
+             get8(&p, p_end); // label
+             len -= 2;
+-- 
+2.25.1
+

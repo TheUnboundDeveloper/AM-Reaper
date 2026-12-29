@@ -1,6 +1,6 @@
 # Merging a new ASUS/Merlin GPL drop into the Reaper fork
 
-> **Doc status:** current as of **v4.2.0** · 2026-12-19 <!--@stamp-->
+> **Doc status:** current as of **v4.5.0** · 2026-12-29 <!--@stamp-->
 
 A step-by-step developer guide for bringing a new upstream Asuswrt-Merlin (or raw
 ASUS GPL) source drop into the RT-BE96U "reaper" fork with the least pain.
@@ -10,8 +10,8 @@ is applied at serve time from one httpd hook, so the stock pages are pristine an
 fast-forward cleanly. If you are reading this on a fork that still has the theme
 inlined into 165 pages, do that refactor first (see "Appendix B").
 
-- **Branch:** `be96u-only` for the 3006.102.10 line, `be96u-102.8` for the 3006.102.8 line (local only, **never pushed** upstream)
-- **Build clone (authoritative):** `/home/reaper/asuswrt-be96u` on WSL `Ubuntu-20.04`, user `reaper`; the 3006.102.8 line is its worktree `/home/reaper/wt-102.8`
+- **Branch:** `be96u-only` (local only, **never pushed** upstream)
+- **Build clone (authoritative):** `/home/reaper/asuswrt-be96u` on WSL `Ubuntu-20.04`, user `reaper`
 - **Upstream base of the current stack:** `ca72a61f8bc` (Asuswrt-Merlin 3006.102.10, ASUS GPL 102_40585; everything after it is reaper work; before v3.6.0 the base was `a7ebfa133a`, 3006.102.8-beta2)
 - **Models:** RT-BE96U (primary), RT-BE86U, RT-BE88U and GT-BE98 Pro with the 3006.102.10 tree's own closed objects; GT-BE98, GT-BE19000, ZenWiFi BQ16 and BQ16 Pro on the same tree with the model-specific closed objects of their older GPL drops (section 14; until then they built from a separate 3006.102.8 line) (all BCM4916, `release/src-rt-5.04behnd.4916`; targets `make rt-be96u` / `rt-be86u` / `rt-be88u` / `gt-be98_pro` / `gt-be98` / `gt-be19000` / `bq16` / `bq16_pro`)
 
@@ -68,7 +68,7 @@ Properties you rely on when re-applying the hook after a merge:
 - **`text/html` only** - `state.js`, JSON, XML, CSS, appcache are never touched (gated on `handler->mime_type`).
 - **Basename skip-list** - the reaper-owned + login/captive pages are excluded (`Main_ReaperDash.asp`, `reaper_shell.asp`, `Main_Login.asp`, `Nologin.asp`, `Captive_Portal.asp`, `Captive_Portal_Advanced.asp`).
 - **Fragment-boundary-safe `</head>` matcher** - byte-wise state machine, persistent hold across writes; a document with no `</head>` passes through byte-identical.
-- **Runtime kill-switch** - `nvram get reaper_inject` (default on). `nvram set reaper_inject=0; restart_httpd` serves the pristine stock UI with no reflash.
+- **Runtime kill-switch (up to v3.8.4)** - `nvram set reaper_inject=0; restart_httpd` served the stock UI with no reflash. v3.8.5 removed the stock skin and this switch: every page is a Reaper page.
 
 Because the hook sits at `do_ej`, it reaches every iframe depth including the deep
 SDN/MLO SPA docs (`SDN/sdn.html`, `mlo.html`, both `**.htm*`). The `Makefile`
@@ -281,7 +281,7 @@ cd release/src-rt-5.04behnd.4916 && nice make rt-be96u -j1     # ~25-30 min full
 
 Success criteria (verify all): log has `Done! Image 96813GW has been built`,
 `MAKE_EXIT=0`, `reaper_inject.o` links into httpd, and the fresh
-`RT-BE96U_3006_102.8_Reaper_v<version>_nand_squashfs.pkgtb` mtime is newer than the build
+`RT-BE96U_3006_102.10_Reaper_v<version>_nand_squashfs.pkgtb` mtime is newer than the build
 start. Then verify the staged rootfs (`targets/96813GW/fs/www` is **minified** -
 grep, do not diff):
 
@@ -294,7 +294,7 @@ grep -c 'Phase-B migration' $FS/reaper/reaper_content.css                       
 **On-device (flash the squashfs, not the loader):** theme present at every depth
 incl. the SDN/MLO SPA and the device-map View List; top-level pages bounce into the
 shell; login/logout/reboot behave; HW QoS + CAKE still activate; and the
-**kill-switch** works: `nvram set reaper_inject=0; restart_httpd` -> clean stock UI,
+(up to v3.8.4, while the stock skin shipped) the **kill-switch** worked: `nvram set reaper_inject=0; restart_httpd` -> clean stock UI,
 `=1` -> theme returns. A local **mock router** (`/home/reaper/mock_router.py`,
 serves the staged fs on :8188 and reimplements the injection) validates the
 renderable pages off-device, but cannot render the auth-gated SPA - that needs the
@@ -308,11 +308,11 @@ router.
   row. Add a note for the new base version.
 - `GPL-MERGE.md` (this file) - update `BASE` and any moved hook line.
 - Bump the version string if the base version changed (`release/src-rt/version.conf`
-  via `EXTENDNO=reaper`; see the build-SOP memory).
+  via `EXTENDNO=Reaper_v<X>`; see the build-SOP memory).
 - Sync the lean repo (`REAPER-FIXES.md`, `patches/` = `git format-patch` of the
   hardening commits, and this guide), then push **the lean repo only**.
 
-**Patch-series regeneration recipe (the series is now at 1117 <!--@patchcount--> patches, through v4.2.0 <!--@treever-->,
+**Patch-series regeneration recipe (the series is now at 1136 <!--@patchcount--> patches, through v4.5.0 <!--@treever-->,
 appended + full-replay verified — `git am --keep-cr` of the series onto a fresh
 worktree of the base returned `AM_EXIT=0` and reproduced `release/src/router` with the
 only differences being vendored `*.md` files the pathspec
@@ -369,7 +369,7 @@ CRLF; without it the CR is stripped and the series fails at `qospktio.c`).
 
 Layer 4 (the ~46 C files) is the only recurring cost. Every fix accepted into
 Asuswrt-Merlin leaves the fork permanently. Maintain the fixes as a patch queue
-(`git format-patch a7ebfa133a..HEAD -- <hardening files>`) and submit them as a
+(`git format-patch ca72a61f8bc..HEAD -- <hardening files>`) and submit them as a
 PR series; `REAPER-FIXES.md` is written to double as the submission changelog. As
 fixes land upstream, delete them from the stack - a merge then gets cheaper every
 release.
@@ -385,7 +385,7 @@ release.
 
 ## 12. Rollback
 
-- **Runtime (no reflash):** `nvram set reaper_inject=0; restart_httpd` -> stock UI.
+- **Runtime (no reflash):** none since v3.8.5 (the `reaper_inject` switch and the stock skin are removed).
 - **Build:** the pre-merge tag - `git reset --hard <premerge-tag>` restores the
   known-good stack; or `git checkout <tag> -- httpd/ www/` for just the theme layer.
 - **A bad flash:** ASUS Firmware Restoration + rescue mode (the `_loader.pkgtb` is
@@ -423,7 +423,7 @@ Rules for the hand-resolved stops:
 - **D1** a double fix goes to upstream's text unless ours closes something
   upstream's does not (then both, or ours).
 - **D2** mechanical differences follow upstream.
-- **D3** nothing is dropped silently: every stop is logged in `MERGE-NOTES-102.10.md`.
+- **D3** nothing is dropped silently: every stop is logged in `MERGE-NOTES-102.10.md` (in the maintainer's tree, not in this repository).
 - **D4** dictionaries: upstream's translation wins; ours where upstream still carries
   the English string; keys only we have are appended; keys upstream removed go.
 
@@ -466,7 +466,7 @@ Adopted as **v3.6.0** the same evening:
   tree identical. A history rewrite changes the strip commit's hash: `build-scripts/patch_count.sh`
   pins it and falls back to its subject (`lean: re-apply the be96u-only tree removals`).
 - **The series** is regenerated by the maintainer's `cut_rung.sh --rebase`: everything from
-  `BASE`, the strip commit left out, numbered from `0001` (855 patches for v3.6.0), replayed onto
+  `BASE`, the strip commit left out, numbered from `0001` (857 patches for v3.6.0), replayed onto
   a fresh `ca72a61f8bc` and asserted equal to the build commit.
 - **A warm build tree after a rebase.** `reaper_stale_configure.sh` compares committer dates, which
   a rebase moves to the rebase day, so every configured package is flagged; it now skips a tracked

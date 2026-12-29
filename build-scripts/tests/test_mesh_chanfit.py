@@ -457,7 +457,33 @@ check("bwfloor: no re-pick when the plan leaves the nodes no non-DFS landing (th
 check("bwfloor: the daemon stays up while the fit is on", "if (reaper_meshchan_enabled())" in BF.split("void start_reaper_bwfloor(void)")[-1])
 check("defaults: amas_chanfit is on by default", re.search(r'\{\s*"amas_chanfit",\s*"1"', rd("shared/defaults.c")) is not None)
 check("rc/Makefile builds reaper_meshchan.o", "reaper_meshchan.o" in rd("rc/Makefile"))
-check("rwatch: restarts the daemon with the fit on and a node registered", "amas_chanfit" in rd("rc/rwatch.c"))
+# rwatch, run from its own text: a start only where the daemon would stay (field report 2026-12-29: every node restarted it
+# each run, because the fit was tested without reaper_meshchan_enabled()'s mode rule)
+RW = re.sub(r"/\*.*?\*/", "", "".join(re.findall(r'(?ms)^  "BF=\\n".*?^  "fi\\n"\n', rd("rc/rwatch.c"))), flags=re.S)
+RWS = "".join(re.findall(r'"((?:[^"\\\n]|\\.)*)"', RW)).replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
+check("rwatch: the watcher block is found in its source", "pidof reaper_bwfloor" in RWS and "/sbin/reaper_bwfloor" in RWS)
+def rw_start(alive=False, **nv):
+    pre = "_nv() { case \"$1\" in " + " ".join("%s) echo '%s' ;;" % kv for kv in nv.items()) + " esac; }\n_nvc() { _nv \"$1\"; }\n"
+    pre += "pidof() { return %d; }\nlogger() { :; }\nstarted() { echo START >&3; }\n" % (0 if alive else 1)
+    body = RWS.replace("(/sbin/reaper_bwfloor >/dev/null 2>&1 &)", "started")
+    r = subprocess.run(["sh", "-c", "exec 3>&1\n" + pre + body], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    return r.stdout.strip()
+for nm, want, kw in (
+    ("router, fit on: started", "START", dict(sw_mode=1, amas_chanfit=1, wlready=1)),
+    ("router, re_mode 0, fit on: started", "START", dict(sw_mode=1, re_mode=0, amas_chanfit=1, wlready=1)),
+    ("access point, fit on: started", "START", dict(sw_mode=3, re_mode=0, amas_chanfit=1, wlready=1)),
+    ("AiMesh node (mode 3, re_mode 1): left alone", "", dict(sw_mode=3, re_mode=1, amas_chanfit=1, wlready=1)),
+    ("repeater mode: left alone", "", dict(sw_mode=2, re_mode=0, amas_chanfit=1, wlready=1)),
+    ("router, fit off: left alone", "", dict(sw_mode=1, amas_chanfit=0, wlready=1)),
+    ("node with a minimum width set: started (the daemon stays)", "START", dict(sw_mode=3, re_mode=1, amas_chanfit=1, wl1_bwfloor=1, wlready=1)),
+    ("radios not ready: left alone", "", dict(sw_mode=1, amas_chanfit=1, wlready=0)),
+):
+    got = rw_start(**kw)
+    check("rwatch: " + nm, got == want, got)
+check("rwatch: already running: left alone", rw_start(alive=True, sw_mode=1, amas_chanfit=1, wlready=1) == "")
+EN = re.search(r"int reaper_meshchan_enabled\(void\)\s*\{(.*?)\n\}", MC, re.S)
+check("meshchan: the enabled rule rwatch copies is unchanged", EN is not None and re.findall(r'nvram_get_int\("(\w+)"\)( == \d)?', EN.group(1))
+      == [("amas_chanfit", ""), ("re_mode", " == 1"), ("sw_mode", " == 1"), ("sw_mode", " == 3")])
 WEB = rd("httpd/web.c")
 check("httpd: the fit fields reach the page as wlN_chanfit_st", "wl%d_chanfit_st" in WEB and '" fit="' in WEB)
 PG = rd("www/Reaper_WiFiSettings.asp")

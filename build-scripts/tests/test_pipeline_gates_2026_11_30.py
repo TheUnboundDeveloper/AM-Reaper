@@ -61,20 +61,10 @@ with tempfile.TemporaryDirectory() as td:
 spec = importlib.util.spec_from_file_location("ov_mod", os.path.join(BS, "ci", "check_overlays.py")); ov = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ov)
 check("F-2 the any-content list is down to the build flags file", ov.IDENTITY_TEXT == {"release/src-rt/target.mak"}, ov.IDENTITY_TEXT)
-# v4.2.0a (2026-12-21): four shared files ride the BQ16 and BQ16 Pro overlays until the next cut takes them into the tree
-V420A = ("BQ16", "BQ16_PRO")
-# v4.2.0b (2026-12-22): eight more, same rule
-# v4.2.0c (2026-12-27): rc/watchdog.c, the two BQ16s
-check("F-2 model-scoped files: the GT-BE98 channel-list shim, and the v4.2.0a / v4.2.0b files of the two BQ16s",
-      ov.IDENTITY_TEXT_MODELS == {"release/src/router/rc/reaper_chanlist_shim.c": ("GT-BE98",),
-                                  "release/src/router/rc/reaper_legacy_blobs_shim.c": V420A, "release/src/router/rc/Makefile": V420A,
-                                  "release/src/router/www/Reaper_Network.asp": V420A, "release/src-rt/version.conf": V420A,
-                                  "release/src/router/rc/reaper_meshchan.c": V420A, "release/src/router/rc/services.c": V420A,
-                                  "release/src/router/rc/lan.c": V420A, "release/src/router/rc/rc.h": V420A,
-                                  "release/src/router/shared/defaults.c": V420A, "release/src/router/www/Reaper_MLO.asp": V420A,
-                                  "release/src/router/www/Reaper_WPS.asp": V420A, "release/src/router/www/Reaper_AiMesh.asp": V420A,
-                                  "release/src/router/rc/watchdog.c": V420A},
-      ov.IDENTITY_TEXT_MODELS)
+# v4.2.0a to v4.2.0c (2026-12-21 to 12-27) let thirteen shared files ride the BQ16 and BQ16 Pro overlays; v4.5.0 took
+# them into the shared tree, so the list is the GT-BE98 channel-list shim alone again
+check("F-2 model-scoped files: the GT-BE98 channel-list shim only",
+      ov.IDENTITY_TEXT_MODELS == {"release/src/router/rc/reaper_chanlist_shim.c": ("GT-BE98",)}, ov.IDENTITY_TEXT_MODELS)
 HEAD = "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] x\n\n---\n"
 def hunk(path, added):
     return "diff --git a/%s b/%s\nindex 1111111..2222222 100644\n--- a/%s\n+++ b/%s\n@@ -1 +1,2 @@\n keep\n+%s\n" % (path, path, path, path, added)
@@ -86,8 +76,8 @@ with tempfile.TemporaryDirectory() as td:
     check("F-2 the shim in the GT-BE98 overlay is not reported", not any("reaper_chanlist_shim.c" in p for p in probs("GT-BE98", shim)))
     check("F-2 the shim in another model's overlay is reported", any("reaper_chanlist_shim.c" in p and "GT-BE98 only" in p for p in probs(other, shim)), probs(other, shim))
     mk = hunk("release/src/router/rc/Makefile", "x:")
-    check("v4.2.0a a model-scoped file in a BQ16 Pro overlay is not reported", not any("rc/Makefile" in p for p in probs("BQ16_PRO", mk)), probs("BQ16_PRO", mk))
-    check("v4.2.0a the same file in another model's overlay is reported", any("rc/Makefile" in p and "BQ16" in p for p in probs("GT-BE98", mk)), probs("GT-BE98", mk))
+    check("v4.5.0 a shared file in a BQ16 Pro overlay is an unexpected file again", any("rc/Makefile: unexpected file" in p for p in probs("BQ16_PRO", mk)), probs("BQ16_PRO", mk))
+    check("v4.5.0 and in any other model's overlay", any("rc/Makefile: unexpected file" in p for p in probs("GT-BE98", mk)), probs("GT-BE98", mk))
     gone = hunk("release/src/router/www/Tools_Sysinfo.asp", "<script>x()</script>")
     check("F-2 a page that left the allow list is an unexpected file again", any("Tools_Sysinfo.asp: unexpected file" in p for p in probs(other, gone)), probs(other, gone))
 n = bad = 0

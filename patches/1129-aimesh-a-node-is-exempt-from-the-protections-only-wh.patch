@@ -1,0 +1,501 @@
+From 43c7c299dd546c26fffb08555263ae9512b36703 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:20 -0500
+Subject: [PATCH] aimesh: a node is exempt from the protections only while it
+ is online
+
+- A registered node's address in use while the node is offline is an alert.
+- The node-set refill is skipped when nothing changed.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/reaper_aimesh.c | 439 +++++++++++++++++++++++++-
+ 1 file changed, 434 insertions(+), 5 deletions(-)
+
+diff --git a/release/src/router/rc/reaper_aimesh.c b/release/src/router/rc/reaper_aimesh.c
+index e6f19687f20..52efd723608 100644
+--- a/release/src/router/rc/reaper_aimesh.c
++++ b/release/src/router/rc/reaper_aimesh.c
+@@ -23,6 +23,12 @@
+ #include "rc.h"
+ #include <ctype.h>
+ #include <reaper_alert.h>	/* REAPER-AIMESH-NODELOG: the mesh-node event */
++#include <dirent.h>
++#ifdef RTCONFIG_CFGSYNC
++#include <sys/ipc.h>
++#include <sys/shm.h>
++#include <cfg_slavelist.h>	/* REAPER-AIMESH-PRESENCE: the mesh daemon's node table, as httpd reads it */
++#endif
+ 
+ #define AIMESH_STAGE  REAPER_AIMESH_SET "_n"
+ #define AIMESH_COUNT  "/tmp/reaper/aimesh.n"
+@@ -72,6 +78,379 @@ int reaper_aimesh_macs(char macs[][18], int max, int *dropped)
+ 	return n;
+ }
+ 
++/* REAPER-AIMESH-PRESENCE (review 2026-12-20 G-1; owner: presence + alert). The registry says a node was PAIRED. It
++ * does not say the node is there: one that is unplugged, broken or sold stays in cfg_relist until the admin removes
++ * it, so its addresses stayed exempt from every layer for ever, with no second device on the network to give a
++ * copied address away. Now a registry record is exempt only while the mesh daemon reports its node ONLINE - the
++ * table the AiMesh page reads (httpd: uptime() - reportStartTime < OFFLINE_THRESHOLD), filled from the node's own
++ * authenticated session - and for AIMESH_GRACE seconds after it was last online (a backhaul change, a restart of
++ * the node). A record that was not online since this boot gets the same grace from the moment it is first met, so
++ * a boot never cuts a node off before it had the time to report.
++ *
++ * An offline node keeps ONE door, in Gatekeeper: the mesh daemon's port on the router (cfg_server, 7788). Without
++ * it a node that was off for longer than the grace could never report again while Gatekeeper holds unknown devices,
++ * and its report is the thing that makes it exempt. The session behind that port is proved with the mesh's group
++ * key; the address alone gets nothing else.
++ *
++ * Whenever the table cannot be read (no mesh daemon yet, a daemon built with another table layout, a registry that
++ * does not fit the tables here) the answer is the whole registry: exactly the behaviour before this. */
++#define AIMESH_GRACE	900
++#define AIMESH_SEEN	"/tmp/reaper/aimesh.seen"	/* <node> <uptime last online> <exempt at the last run> */
++#define AIMESH_LAYOUT	"/tmp/reaper/aimesh.layout"	/* "another layout" was said (once per boot) */
++#define AIMESH_LIVE	"/tmp/reaper/aimesh.live"	/* the list the set was last filled from */
++#define AIMESH_GKSIG	"/tmp/reaper/aimesh.gk"		/* the list Gatekeeper's rows were last written from */
++#define AIMESH_GKREQ	"/tmp/reaper/aimesh.gkreq"
++
++/* REAPER-AIMESH-LIVE-BEGIN (built on the host by test_aimesh_presence.py) */
++#define AIMESH_RECS	64
++#define AIMESH_REC_MACS	12
++struct aimesh_rec {
++	char mac[AIMESH_REC_MACS][18];	/* [0] = the node itself, upper case */
++	int n;
++	long seen;			/* uptime when it was last online, or first met; 0 = not known yet */
++	int exempt, was;		/* was: the answer of the run before, -1 = there was none */
++};
++
++/* registry text -> records, one per node: the MAC behind a '<' (or at the start) and every MAC up to the next '<'.
++ * Called for both lists: a node of the second list joins its record of the first. Every MAC-shaped token counts, as
++ * in reaper_aimesh_macs(). Returns the record count, -1 when the registry does not fit. */
++static int aimesh_records(const char *list, struct aimesh_rec *rec, int nrec)
++{
++	const char *p;
++	int cur = -1, i;
++
++	for (p = list; p && *p; p++) {
++		char mac[18];
++
++		if (*p == '<') {
++			cur = -1;
++			continue;
++		}
++		if (!isxdigit((unsigned char)p[0])) continue;
++		if (strlen(p) < 17) break;
++		for (i = 0; i < 17; i++)
++			mac[i] = toupper((unsigned char)p[i]);
++		mac[17] = '\0';
++		if (!aimesh_valid_mac(mac)) continue;
++		if (cur < 0) {
++			for (cur = 0; cur < nrec && strcmp(rec[cur].mac[0], mac); cur++)
++				;
++			if (cur == nrec) {
++				if (nrec >= AIMESH_RECS) return -1;
++				memset(&rec[nrec], 0, sizeof(rec[0]));
++				rec[nrec].was = -1;
++				strcpy(rec[nrec].mac[0], mac);
++				rec[nrec++].n = 1;
++			}
++		} else {
++			for (i = 0; i < rec[cur].n && strcmp(rec[cur].mac[i], mac); i++)
++				;
++			if (i == rec[cur].n) {
++				if (i >= AIMESH_REC_MACS) return -1;
++				strcpy(rec[cur].mac[rec[cur].n++], mac);
++			}
++		}
++		p += 16;	/* the loop's ++ completes the 17-char skip */
++	}
++	return nrec;
++}
++
++/* on[]: every address of the nodes the mesh daemon reports online (upper case). Sets `exempt` of each record. */
++static void aimesh_judge(struct aimesh_rec *rec, int nrec, char on[][18], int non, long up, long grace)
++{
++	int r, i, k, online;
++
++	for (r = 0; r < nrec; r++) {
++		for (online = 0, i = 0; i < rec[r].n && !online; i++)
++			for (k = 0; k < non && !online; k++)
++				online = !strcmp(rec[r].mac[i], on[k]);
++		if (online || rec[r].seen <= 0 || rec[r].seen > up)
++			rec[r].seen = up > 0 ? up : 1;
++		rec[r].exempt = online || (up - rec[r].seen) < grace;
++	}
++}
++
++/* 1 = this address belongs only to nodes that are not exempt now (an address no record holds is left exempt) */
++static int aimesh_mac_out(const struct aimesh_rec *rec, int nrec, const char *mac)
++{
++	int r, i, out = 0;
++
++	for (r = 0; r < nrec; r++)
++		for (i = 0; i < rec[r].n; i++)
++			if (!strcasecmp(rec[r].mac[i], mac)) {
++				if (rec[r].exempt) return 0;
++				out = 1;
++			}
++	return out;
++}
++
++/* one text for a list of exempt addresses and a list of door addresses (to see that either changed) */
++static void aimesh_sig(char macs[][18], int n, char door[][18], int nd, char *out, size_t ol)
++{
++	unsigned long h = 5381;
++	const char *c;
++	int i;
++
++	for (i = 0; i < n + nd; i++) {
++		if (i == n) h = ((h << 5) + h) ^ '|';
++		for (c = i < n ? macs[i] : door[i - n]; *c; c++)
++			h = ((h << 5) + h) ^ (unsigned char)toupper((unsigned char)*c);
++		h = ((h << 5) + h) ^ ',';
++	}
++	snprintf(out, ol, "%d/%d/%08lx", n, nd, h & 0xffffffffUL);
++}
++/* REAPER-AIMESH-LIVE-END */
++
++#ifdef RTCONFIG_CFGSYNC
++/* The nodes the mesh daemon reports online: every address its row holds. 1 = read, 0 = no table (yet), -1 = a table
++ * of another size than this build's layout. Attached read-only and never created here. No lock is taken: cfg_server
++ * is closed code, and rc must not wait on a lock it holds; a row read while it is written can only be judged wrong
++ * for one run, which the grace covers. */
++static int aimesh_table_online(char on[][18], int max, int *non)
++{
++	struct shmid_ds ds;
++	P_CM_CLIENT_TABLE t;
++	long up = uptime();
++	int id, i, k, n = 0, cnt;
++
++	*non = 0;
++	if ((id = shmget((key_t)KEY_SHM_CFG, 0, 0)) == -1 || shmctl(id, IPC_STAT, &ds) != 0)
++		return 0;
++	if (ds.shm_segsz != sizeof(CM_CLIENT_TABLE))
++		return -1;
++	if ((t = (P_CM_CLIENT_TABLE)shmat(id, NULL, SHM_RDONLY)) == (void *)-1)
++		return 0;
++	cnt = t->count;
++	if (cnt < 0 || cnt > CFG_CLIENT_NUM) {
++		shmdt(t);
++		return -1;
++	}
++	for (i = 1; i < cnt; i++) {	/* row 0 is this router */
++		const unsigned char *m[5] = { t->macAddr[i], t->realMacAddr[i], t->sta2g[i], t->sta5g[i], t->sta6g[i] };
++
++		if (up - (long)t->reportStartTime[i] >= OFFLINE_THRESHOLD)
++			continue;
++		for (k = 0; k < 5 && n < max; k++) {
++			if (!(m[k][0] | m[k][1] | m[k][2] | m[k][3] | m[k][4] | m[k][5]))
++				continue;
++			snprintf(on[n++], 18, "%02X:%02X:%02X:%02X:%02X:%02X", m[k][0], m[k][1], m[k][2], m[k][3], m[k][4], m[k][5]);
++		}
++	}
++	shmdt(t);
++	*non = n;
++	return 1;
++}
++#endif
++
++/* The registry addresses that are exempt NOW (the nodes that are online, or were within the grace). door[] gets the
++ * rest - the addresses of nodes that are offline - when the caller wants them. */
++int reaper_aimesh_macs_live(char macs[][18], int max, int *dropped, char door[][18], int *ndoor)
++{
++	int n = reaper_aimesh_macs(macs, max, dropped);
++#ifdef RTCONFIG_CFGSYNC
++	char on[REAPER_AIMESH_MAX][18], line[64], *lists[2];
++	struct aimesh_rec *rec;
++	int nrec, non = 0, st, i, j, nd = 0, lock;
++	long up = uptime();
++	FILE *f;
++#endif
++
++	if (ndoor) *ndoor = 0;
++#ifdef RTCONFIG_CFGSYNC
++	if (!n || nvram_get_int("re_mode") == 1)	/* no node; or a node itself, where the main router decides */
++		return n;
++	st = aimesh_table_online(on, REAPER_AIMESH_MAX, &non);
++	if (st <= 0) {
++		if (st < 0 && !f_exists(AIMESH_LAYOUT)) {
++			reaper_secure_dir("/tmp/reaper", 0700);
++			f_write_string(AIMESH_LAYOUT, "1", 0, 0);
++			reaper_log(LOG_WARNING, "reaper_aimesh", "the mesh daemon's node table has another layout on this model - AiMesh node exemptions follow the registry only");
++		}
++		return n;
++	}
++	if ((rec = calloc(AIMESH_RECS, sizeof(*rec))) == NULL)
++		return n;
++	lists[0] = get_cfg_relist(0);
++	lists[1] = get_cfg_relist(1);
++	nrec = aimesh_records(lists[0], rec, 0);
++	if (nrec >= 0)
++		nrec = aimesh_records(lists[1], rec, nrec);
++	free(lists[0]);
++	free(lists[1]);
++	if (nrec <= 0) {
++		free(rec);
++		return n;
++	}
++	reaper_secure_dir("/tmp/reaper", 0700);
++	lock = file_lock("reaper_aimesh_st");
++	if ((f = fopen(AIMESH_SEEN, "r")) != NULL) {
++		char mac[18];
++		long t;
++		int ex;
++
++		while (fgets(line, sizeof(line), f))
++			if (sscanf(line, "%17s %ld %d", mac, &t, &ex) == 3)
++				for (i = 0; i < nrec; i++)
++					if (!strcmp(rec[i].mac[0], mac)) {
++						rec[i].seen = t;
++						rec[i].was = ex ? 1 : 0;
++					}
++		fclose(f);
++	}
++	aimesh_judge(rec, nrec, on, non, up, AIMESH_GRACE);
++	if ((f = fopen(AIMESH_SEEN ".tmp", "w")) != NULL) {
++		for (i = 0; i < nrec; i++)
++			fprintf(f, "%s %ld %d\n", rec[i].mac[0], rec[i].seen, rec[i].exempt);
++		fclose(f);
++		if (rename(AIMESH_SEEN ".tmp", AIMESH_SEEN) != 0)
++			unlink(AIMESH_SEEN ".tmp");
++	}
++	for (i = 0; i < nrec; i++) {
++		if (rec[i].was < 0 || rec[i].was == rec[i].exempt)
++			continue;
++		if (rec[i].exempt)
++			logmessage("reaper_aimesh", "AiMesh node %s is online again - the Reaper protections treat it as a node again", rec[i].mac[0]);
++		else
++			logmessage("reaper_aimesh", "AiMesh node %s is offline - its addresses are no longer exempt from the Reaper protections (only the mesh control port stays open for them)", rec[i].mac[0]);
++	}
++	file_unlock(lock);
++	for (i = 0, j = 0; i < n; i++) {
++		if (aimesh_mac_out(rec, nrec, macs[i])) {
++			if (door && nd < max)
++				strlcpy(door[nd++], macs[i], 18);
++			continue;
++		}
++		if (i != j)
++			strlcpy(macs[j], macs[i], 18);
++		j++;
++	}
++	free(rec);
++	if (ndoor) *ndoor = nd;
++	return j;
++#else
++	return n;
++#endif
++}
++
++/* Gatekeeper wrote its node rows from these two lists (rc/gatekeeper.c gk_emit_relist) */
++void reaper_aimesh_gk_mark(char macs[][18], int n, char door[][18], int nd)
++{
++	char sig[40];
++
++	aimesh_sig(macs, n, door, nd, sig, sizeof(sig));
++	reaper_secure_dir("/tmp/reaper", 0700);
++	f_write_string(AIMESH_GKSIG, sig, 0, 0);
++}
++
++/* REAPER-AIMESH-ALIAS (G-1, the "say it" half): an address of a node that is OFFLINE, learned on a bridge port. The
++ * real node is not there to send it, so another device is. A node that comes back is seen here too, for the
++ * minute or two until it has reported: so the warning waits until the address was seen twice, AIMESH_ALIAS_WAIT
++ * apart, with the node offline all the while. Said once for each address, and again only after the node was back. */
++/* REAPER-AIMESH-ALIAS-BEGIN (built on the host by test_aimesh_presence.py, which names its own two paths) */
++#ifndef AIMESH_ALIAS
++#define AIMESH_ALIAS		"/tmp/reaper/aimesh.alias"	/* <address> <uptime first seen> <said> */
++#define AIMESH_SYSNET		"/sys/class/net"
++#endif
++#define AIMESH_ALIAS_WAIT	540
++#define AIMESH_ALIAS_MAX	32
++
++/* which of want[] are learned (not the bridge's own) entries of a bridge forwarding table */
++static void aimesh_fdb_seen(char want[][18], int n, unsigned char *hit)
++{
++	unsigned char w[AIMESH_ALIAS_MAX][6], buf[16 * 128];	/* struct __fdb_entry: 16 bytes, MAC first, is_local at 7 */
++	unsigned int b[6];
++	struct dirent *de;
++	char path[200];
++	ssize_t r;
++	DIR *d;
++	int fd, i, k, o;
++
++	if (n > AIMESH_ALIAS_MAX) n = AIMESH_ALIAS_MAX;
++	for (i = 0; i < n; i++) {
++		memset(w[i], 0, 6);
++		if (sscanf(want[i], "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6)
++			for (k = 0; k < 6; k++)
++				w[i][k] = (unsigned char)b[k];
++	}
++	if (!(d = opendir(AIMESH_SYSNET)))
++		return;
++	while ((de = readdir(d)) != NULL) {
++		if (de->d_name[0] == '.' || strlen(de->d_name) > 15)
++			continue;
++		snprintf(path, sizeof(path), AIMESH_SYSNET "/%.15s/brforward", de->d_name);
++		if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
++			continue;
++		while ((r = read(fd, buf, sizeof(buf))) >= 16)
++			for (o = 0; o + 16 <= r; o += 16) {
++				if (buf[o + 7])
++					continue;
++				for (i = 0; i < n; i++)
++					if (!memcmp(buf + o, w[i], 6))
++						hit[i] = 1;
++			}
++		close(fd);
++	}
++	closedir(d);
++}
++
++static void aimesh_alias(char door[][18], int nd)
++{
++	struct { char mac[18]; long t; int said; } st[AIMESH_ALIAS_MAX];
++	unsigned char hit[AIMESH_ALIAS_MAX];
++	long up = uptime(), t;
++	char mac[18];
++	int ns = 0, i, k, said;
++	FILE *f;
++
++	if (nd > AIMESH_ALIAS_MAX) nd = AIMESH_ALIAS_MAX;
++	if ((f = fopen(AIMESH_ALIAS, "r")) != NULL) {
++		while (ns < AIMESH_ALIAS_MAX && fscanf(f, "%17s %ld %d", mac, &t, &said) == 3)
++			for (i = 0; i < nd; i++)	/* kept only while its node is still offline */
++				if (!strcasecmp(door[i], mac)) {
++					strlcpy(st[ns].mac, door[i], 18);
++					st[ns].t = t;
++					st[ns++].said = said;
++					break;
++				}
++		fclose(f);
++	}
++	if (nd) {
++		memset(hit, 0, sizeof(hit));
++		aimesh_fdb_seen(door, nd, hit);
++		for (i = 0; i < nd; i++) {
++			if (!hit[i])
++				continue;
++			for (k = 0; k < ns && strcmp(st[k].mac, door[i]); k++)
++				;
++			if (k == ns) {
++				if (ns < AIMESH_ALIAS_MAX) {
++					strlcpy(st[ns].mac, door[i], 18);
++					st[ns].t = up > 0 ? up : 1;
++					st[ns++].said = 0;
++				}
++			} else if (st[k].t > up)
++				st[k].t = up > 0 ? up : 1;
++			else if (!st[k].said && up - st[k].t >= AIMESH_ALIAS_WAIT) {
++				reaper_log(LOG_WARNING, "reaper_aimesh", "the address %s belongs to an AiMesh node that is offline, and a device is using it on the network - if that node is switched off, another device has taken its address", door[i]);
++				reaper_alert("mesh-alias", "%s", door[i]);
++				st[k].said = 1;
++			}
++		}
++	}
++	if (!ns) {
++		unlink(AIMESH_ALIAS);
++		return;
++	}
++	if ((f = fopen(AIMESH_ALIAS ".tmp", "w")) != NULL) {
++		for (i = 0; i < ns; i++)
++			fprintf(f, "%s %ld %d\n", st[i].mac, st[i].t, st[i].said);
++		fclose(f);
++		if (rename(AIMESH_ALIAS ".tmp", AIMESH_ALIAS) != 0)
++			unlink(AIMESH_ALIAS ".tmp");
++	}
++}
++/* REAPER-AIMESH-ALIAS-END */
++
+ /* REAPER-AIMESH-NODELOG (2026-12-16, owner): a device that joins the mesh is trusted by every Reaper layer, and nothing said
+  * so - ASUS tells only its Notification Center, and only for a join by cable. The nodes are the first MAC of each
+  * cfg_relist record; the ones known are kept in /jffs, so a reboot cannot hide a join. A new one is reported at once. One that
+@@ -217,24 +596,73 @@ static void aimesh_nodelog(void)
+ 		fclose(f);
+ }
+ 
++/* REAPER-AIMESH-TICKSKIP (review 2026-12-20 G-P4 / P-22): 1 = the shared set exists and holds n entries. One ipset
++ * run, no shell. An ipset that prints no entry count answers 0, and the caller fills the set as before. */
++static int aimesh_set_holds(int n)
++{
++	char *cmd[] = { "ipset", "list", "-t", REAPER_AIMESH_SET, NULL };
++	char out[48], buf[512] = "", *p;
++	int ok;
++
++	snprintf(out, sizeof(out), ">/tmp/reaper/aimesh.t.%d", (int)getpid());
++	ok = _eval(cmd, out, 0, NULL) == 0 && f_read_string(out + 1, buf, sizeof(buf)) > 0
++	     && (p = strstr(buf, "Number of entries: ")) != NULL && atoi(p + 19) == n;
++	unlink(out + 1);
++	return ok;
++}
++
+ int reaper_aimesh_sync_main(int argc, char *argv[])
+ {
+-	char macs[REAPER_AIMESH_MAX][18], prev[16] = "";
+-	int n, i, dropped = 0, lock;
++	char macs[REAPER_AIMESH_MAX][18], door[REAPER_AIMESH_MAX][18], prev[16] = "", sig[40], was[40] = "";
++	int n, nd = 0, i, dropped = 0, lock;
++	int quick = argc > 1 && !strcmp(argv[1], "-q");
++	int tick = argc > 1 && !strcmp(argv[1], "-t"), skip;
+ 	FILE *p;
+ 
+-	n = reaper_aimesh_macs(macs, REAPER_AIMESH_MAX, &dropped);
++	/* REAPER-AIMESH-PRESENCE: the nodes that are online (or were, within the grace). `-q` (gkd, every half minute
++	 * while a node is paired): leave at once when the answer is the one the set already holds - one process, no
++	 * ipset run - so a node that reports again is exempt again within that half minute, not at the next tick. */
++	n = reaper_aimesh_macs_live(macs, REAPER_AIMESH_MAX, &dropped, door, &nd);
++	aimesh_sig(macs, n, door, nd, sig, sizeof(sig));
++	if (quick && f_read_string(AIMESH_LIVE, was, sizeof(was)) > 0 && !strcmp(was, sig))
++		return 0;
+ 	lock = file_lock("reaper_aimesh");
+-	eval("ipset", "create", REAPER_AIMESH_SET, "hash:mac", "-exist");
+-	if ((p = popen("ipset restore -exist", "w")) != NULL) {
++	/* REAPER-AIMESH-TICKSKIP: `-t` (the watcher, every tick): when the list is the one the set was last filled from
++	 * AND the set is there with that many entries, the refill is left out - five process starts less. Only the
++	 * refill: the Gatekeeper and guest requests, the node log and the alias check below run on every tick (plan X21).
++	 * A set that was emptied or removed by hand fails the count and is filled again. The layer scripts run this
++	 * applet without an argument and always refill. */
++	skip = tick && f_read_string(AIMESH_LIVE, was, sizeof(was)) > 0 && !strcmp(was, sig) && aimesh_set_holds(n);
++	if (!skip)
++		eval("ipset", "create", REAPER_AIMESH_SET, "hash:mac", "-exist");
++	if (!skip && (p = popen("ipset restore -exist", "w")) != NULL) {
+ 		fprintf(p, "create " AIMESH_STAGE " hash:mac -exist\nflush " AIMESH_STAGE "\n");
+ 		for (i = 0; i < n; i++)
+ 			fprintf(p, "add " AIMESH_STAGE " %s\n", macs[i]);
+ 		pclose(p);
+ 		eval("ipset", "swap", AIMESH_STAGE, REAPER_AIMESH_SET);
+ 		eval("ipset", "destroy", AIMESH_STAGE);
++		reaper_secure_dir("/tmp/reaper", 0700);
++		f_write_string(AIMESH_LIVE, sig, 0, 0);
+ 	}
+ 	file_unlock(lock);
++	/* REAPER-AIMESH-PRESENCE: Gatekeeper writes one rule for each address (ebtables has no set match), so its rows
++	 * are as old as its last build. When they were written from another list than the one that holds now, ask rc
++	 * for a rebuild - queued, as below, and at most once a minute. Nothing while Gatekeeper never built its rows. */
++	if (getpid() != 1 && nvram_match("gk_enable", "1") && is_routing_enabled()
++	    && f_read_string(AIMESH_GKSIG, was, sizeof(was)) > 0 && strcmp(was, sig)) {
++		char rq[16] = "";
++		long up = uptime(), last;
++
++		f_read_string(AIMESH_GKREQ, rq, sizeof(rq));
++		last = atol(rq);
++		if (last <= 0 || last > up || up - last >= 60) {
++			snprintf(rq, sizeof(rq), "%ld", up > 0 ? up : 1);
++			f_write_string(AIMESH_GKREQ, rq, 0, 0);
++			logmessage("reaper_aimesh", "the AiMesh nodes that are online changed - refreshing Gatekeeper's node rules");
++			notify_rc("restart_gk");
++		}
++	}
+ #ifdef RTCONFIG_MULTILAN_CFG
+ 	/* reaper 2026-11-19 REAPER-GUEST-AIMESH: a guest network's chosen main-network devices never include an AiMesh
+ 	 * node (rc/reaper_guest.c). The node list is part of what they were resolved from: when it changed, ask rc for a
+@@ -249,6 +677,7 @@ int reaper_aimesh_sync_main(int argc, char *argv[])
+ 	if (getpid() != 1) {	/* REAPER-AIMESH-NODELOG: an applet process; the lock keeps two callers apart */
+ 		lock = file_lock("reaper_aimesh");
+ 		aimesh_nodelog();
++		aimesh_alias(door, nd);
+ 		file_unlock(lock);
+ 	}
+ 	f_read_string(AIMESH_COUNT, prev, sizeof(prev));
+-- 
+2.25.1
+

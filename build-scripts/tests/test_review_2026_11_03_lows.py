@@ -109,7 +109,7 @@ pin("rc/gatekeeper.c", "the Gatekeeper sink logs to its own file, not /dev/null"
     has=('"log-facility=" GK_DIR "/sink.log',), hasnt=('"log-facility=/dev/null',))
 pin("rc/rexport.c", "rexport refuses control characters in its settings", has=("control character in export settings - refusing",))
 pin("httpd/gencert.sh", "C-3: gencert.sh runs under umask 077 and sets key modes",
-    has=("cd /etc\n# reaper", "umask 077\n", "chmod 600 ${HTTPD_ROOTCA_KEY}", "chmod 600 server.pem /jffs/cert.tgz"))
+    has=("cd /etc\n# reaper", "umask 077\n", "chmod 600 ${HTTPD_ROOTCA_KEY}", "chmod 600 /jffs/cert.tgz"))   # 2026-12-20 (E-1): server.pem is no longer made
 init = rd(os.path.join(SRC, "rc/init.c"))
 pin("rc/init.c", "C-3: /jffs/cert.tgz is made 0600 at boot", has=('chmod("/jffs/cert.tgz", 0600);',))
 pin("rc/init.c", "E-7: kptr_restrict=2 and dmesg_restrict=1",
@@ -136,8 +136,10 @@ web = rd(os.path.join(SRC, "httpd/web.c"))
 pin("httpd/web.c", "A-3: the IPsec upload that took its nvram key from the request is gone (handler removed in v3.8.4)",
     hasnt=("do_ipsecupload_post(char *url, FILE *stream, int len, char *boundary)", '"/jffs/ipsec/%s.crt"',
            '{ "ipsecupload.cgi*"'))
-md = func(web, "get_file_md5(") or web[web.find("md5sum %s | cut -b-32") - 600: web.find("md5sum %s | cut -b-32")]
-check("get_file_md5: the name is charset-gated before the md5sum command line",
+# T2 2026-12-21 (REAPER-ETAG-INPROC): the hash is made in-process now - no command line; the name rule stays in the function
+_i = web.find("\nint get_file_md5(char *file, char *out, int len)")
+md = web[_i:web.find("\n}\n", _i)] if _i >= 0 else ""
+check("get_file_md5: the name is charset-gated (kept from the shell form; the hash is in-process since T2)",
       "strspn(file, \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-\")" in md)
 pin("httpd/web.c", "findasus: LAN-supplied model name and address kept to their characters",
     has=("asusdiscovery fills this list from LAN replies", "if(check_xss_blacklist(ssid, 0) || strchr(ssid, '\\\\'))"))

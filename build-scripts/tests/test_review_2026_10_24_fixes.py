@@ -100,9 +100,9 @@ check("S-A-8 the skip compares the line's command with the table (an exact whole
       "_ex=$(_rv_cron_cmd \\\"$id\\\"); if [ -n \\\"$_ex\\\" ]; then _cm=${l#* * * * * }; _cm=${_cm% #*}; printf '%s\\\\n' \\\"$_ex\\\" | grep -qxF -e \\\"$_cm\\\" && continue; fi" in rw
       and "RV_IDS" not in rw)
 check("S-A-8 rc still installs both rwarden_ck forms (Warden on: fold.sh; Dreadwatch alone: dns.sh fold)",
-      'eval("cru", "a", "rwarden_ck", warden ? "*/15 * * * * sh " RW_FOLD : "*/15 * * * * sh " RW_DNSSH " fold");' in rwd)
+      'eval("cru", "a", "rwarden_ck", warden ? "2-59/15 * * * * sh " RW_FOLD : "2-59/15 * * * * sh " RW_DNSSH " fold");' in rwd)   # 2026-12-20 (P-25)
 check("S-A-8 rc still installs those commands (rwarden fold / update, wallguard update / fold / policy, edns update, pbr / fw checkers)",
-      '"*/15 * * * * sh " RW_FOLD' in rwd and '"15 5 * * * sh " SH_SCRIPT " update"' in read("rc/wallguard.c") and '"*/15 * * * * sh " SH_SCRIPT " fold expire"' in read("rc/wallguard.c")
+      '"2-59/15 * * * * sh " RW_FOLD' in rwd and '"15 5 * * * sh " SH_SCRIPT " update"' in read("rc/wallguard.c") and '"7-59/15 * * * * sh " SH_SCRIPT " fold expire"' in read("rc/wallguard.c")   # 2026-12-20 (P-25): off the watcher's minute
       and "service start_wallguard_policy >/dev/null 2>&1" in read("rc/wallguard.c") and '"25 5 * * * sh " EDNS_SCRIPT " update"' in read("rc/encdns.c")
       and '"* * * * * sh " PPBR_CC' in read("rc/reaper_pbr.c") and '"* * * * * sh " RFW_CC' in read("rc/reaper_fw.c") and '"*/10 * * * * sh " RFW_RESOLVE' in read("rc/reaper_fw.c"))
 
@@ -215,7 +215,7 @@ check("Q-A-2 update.sh: per-feed kept / cut counts come from one pass each ($DN.
       and "_cut=$(awk -v id=$_id '$1 == id { print $2; exit }' $DN.cc)" in rwd and "for(i=1;i<=n;i++) if(a[i]==id) c++} END{print c+0}' $DN.k" not in rwd)
 check("Q-A-4 update.sh: one pass filters, dedupes and counts; the list keeps its order (the downgrade copy sorts); the snapshot is parsed once per copy; the dead merged copy is gone",
       "awk -v CF=$DN.c 'length($1) > 253 { lg++; next }" in rwd and "END { print cov + 0, lg + 0 > CF }' $DN.o > $DN.u" in rwd and "read DC DLONG < $DN.c" in rwd
-      and "$DN.m $DN.f > $DN.k\\n" in rwd and "sort $DN.k | awk '{ if ($1 != c)" in rwd and "$DN.v $DN.v" not in rwd and "awk 'length($1) <= 253' $DN.o" not in rwd
+      and "$DN.m $DN.f > $DN.k\\n" in rwd and "sort $DN.k | awk '{ if ($1 != c)" not in rwd and "$DN.v $DN.v" not in rwd   # 2026-12-20 (E-P5): the downgrade copy is no longer written and "awk 'length($1) <= 253' $DN.o" not in rwd
       and "_sid=\\\"$(date -r \\\"$2\\\" +%s 2>/dev/null) $(wc -c < \\\"$2\\\" 2>/dev/null | tr -d ' ')\\\"" in rwd
       and "cat $RW_DNSC.$1.last >> $DN" not in rwd and "DN=$TMP.dn; : > $DN" not in rwd and "$RW_DNSC.*.src" in rwd)
 check("Q-A-3 boot: the table rebuild is detached (one at a time), the include is handed out while it runs, the script logs its own failure; dnsmasq is quiet about a table that is not there yet",

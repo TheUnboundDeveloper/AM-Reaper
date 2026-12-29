@@ -69,7 +69,7 @@ if os.path.exists(dl):
     except Exception as e:
         check("ajax/DNS_List.json parses", False, e)
 check("Reaper_System refuses the factory-default password (RADM_07's promise) by its MD5 - the default itself never in the page (review 2026-10-24)",
-      "var DEFAULT_PW_MD5 = '<% reaper_default_pw_md5(); %>';" in SY and "(DEFAULT_PW_MD5 && rp.md5(p1) === DEFAULT_PW_MD5)){ credFail(`<#RADM_07#>`)" in SY
+      "var DEFAULT_PW_MD5 = '<% reaper_default_pw_md5(); %>';" in SY and "(DEFAULT_PW_MD5 && rp.md5(p1) === DEFAULT_PW_MD5) ? `<#QIS_adminpass_confirm0#>`" in SY
       and 'nvram_default_get("http_passwd")' not in SY)
 check("Reaper_System refuses a WAN HTTPS port equal to the SSH port",
       "c.misc_httpsport_x === c.sshd_port) return bad('i_misc_httpsport_x', `<#RADM_34#>`)" in SY)

@@ -82,26 +82,8 @@ IDENTITY_TEXT = {
 # A file that is model identity for some models only is listed here with those models; elsewhere it is rule (4).
 IDENTITY_TEXT_MODELS = {
     "release/src/router/rc/reaper_chanlist_shim.c": ("GT-BE98",),
-    # v4.2.0a (2026-12-21), BQ16 and BQ16 Pro only: an MLO network for devices keeps a band set without 2.4 GHz
-    # (REAPER-MLO-FH56). Four shared files ride these two overlays until the next cut takes the first three into
-    # the shared tree; each is pinned by its content (rule 6), so nothing else can ride along under these names.
-    "release/src/router/rc/reaper_legacy_blobs_shim.c": ("BQ16", "BQ16_PRO"),   # the open check_SDN_MLO
-    "release/src/router/rc/Makefile": ("BQ16", "BQ16_PRO"),                     # that one symbol made weak
-    "release/src/router/www/Reaper_Network.asp": ("BQ16", "BQ16_PRO"),          # the band choices of an MLO network
-    "release/src-rt/version.conf": ("BQ16", "BQ16_PRO"),                        # the v4.2.0b label (was v4.2.0a)
-    # v4.2.0b (2026-12-22), the same two models: they behave as the GT-BE98 models do where the hardware allows it.
-    # Eight more shared files, under the same rule: pinned by content, back into the shared tree at the next cut.
-    "release/src/router/rc/reaper_meshchan.c": ("BQ16", "BQ16_PRO"),            # mesh channel fit on 5 GHz-1
-    "release/src/router/rc/services.c": ("BQ16", "BQ16_PRO"),                   # the 80 / 160 MHz helper has a switch
-    "release/src/router/rc/lan.c": ("BQ16", "BQ16_PRO"),                        # its other start
-    "release/src/router/rc/rc.h": ("BQ16", "BQ16_PRO"),                         # its prototype
-    "release/src/router/shared/defaults.c": ("BQ16", "BQ16_PRO"),               # its setting
-    "release/src/router/www/Reaper_MLO.asp": ("BQ16", "BQ16_PRO"),              # backhaul bands, that switch
-    "release/src/router/www/Reaper_WPS.asp": ("BQ16", "BQ16_PRO"),              # WPS on 2.4 GHz
-    "release/src/router/www/Reaper_AiMesh.asp": ("BQ16", "BQ16_PRO"),           # a link that is down is named
-    # v4.2.0c (2026-12-27), a test release, first the BQ16 and then the BQ16 Pro: one more shared file under the same
-    # rule. The two overlays' rc/watchdog.c differ in one condition line (which model); one text at the next cut.
-    "release/src/router/rc/watchdog.c": ("BQ16", "BQ16_PRO"),                   # an AiMesh node keeps its uplink band marked connected
+    # v4.5.0: the thirteen shared files that rode the BQ16 and BQ16 Pro overlays for v4.2.0a to v4.2.0c are in the
+    # shared tree (patch series), so those overlays are identity only again and no BQ16 entry is left here.
 }
 
 # Non-source blobs and build byproducts committed on the sibling branches. Not
@@ -109,14 +91,43 @@ IDENTITY_TEXT_MODELS = {
 IDENTITY_BLOB_RE = [
     re.compile(r"^release/src/router/www/images/[A-Za-z0-9_-]*_REAPER_Header(_anim)?\.(png|webp)$"),
     re.compile(r"^release/src-rt-5\.04behnd\.4916/bcmdrivers/.*\.(o|so[0-9.]*)$"),
-    re.compile(r"^release/src-rt-5\.04behnd\.4916/bcmdrivers/.*/airiq/prebuilt/.*$"),
     re.compile(r"^release/src-rt-5\.04behnd\.4916/bootloaders/.*$"),
     re.compile(r"^release/src/router/rc/prebuild/.*\.o$"),
-    # bdmf_*.h are SYMLINKS in canon and REGULAR FILES on the BCM6813 siblings.
-    # git spells that type change as a delete+create pair sharing one path, so
-    # the "changed lines" are a whole header file and can never be banner-only.
-    re.compile(r"^release/src-rt-5\.04behnd\.4916/rdp/projects/.*/bdmf/framework/bdmf_\w+\.h$"),
+    # (the airiq prebuilt binaries and the bdmf_*.h headers stood here until 2026-12-21: both are refused now as
+    # build output - BUILD_WRITTEN below)
 ]
+
+# REAPER-OVL-BUILDOUT (review 2026-12-20 G-B3, BA8 2026-12-21): tracked files a BUILD writes, so a branch committed
+# from a warm tree carries the build's copy and its overlay hands that to the next build. The RT-BE88U and GT-BE98 Pro
+# overlays carried all of these until 2026-12-21 (the identity rules above accepted them as closed objects): those
+# branches had ASUS's copies as Merlin's tree has them, while canon has had a build's copies since 580669b10f9
+# (2026-07-27, a commit from a warm tree) - another pktrunner.o (a re-link of the same code), three airiq binaries,
+# bcmmcast.o's mode, the bootloader bundle script, two bdmf headers as links. None of it is model identity: each is
+# rewritten by the build or built on no model, so the image is the same either way, and the overlay now leaves canon's
+# copy in place. Refused before any identity rule, with the reason. Keep in step with BUILD_WRITTEN in
+# Build_Scripts/ci/check_commit_shape.py (the same paths, checked on canon commits).
+BUILD_WRITTEN = [
+    (re.compile(r"^release/src-rt-5\.04behnd\.4916/bcmdrivers/broadcom/char/pktrunner/impl2/pktrunner\.o$"),
+     "the build copies it to pktrunner_dep.o once and then writes its own link output over it (impl2/Makefile); "
+     "a model that needs its own runner object carries it in its platform archive, named in its list"),
+    (re.compile(r"^release/src-rt-5\.04behnd\.4916/bootloaders/build/work/generate_bundle_itb$"),
+     "the build copies generate_bundle_itb_base over it at every run (release/src-rt/Makefile)"),
+    (re.compile(r"^release/src-rt-5\.04behnd\.4916/rdp/projects/[^/]+/target/bdmf/framework/bdmf_\w+\.h$"),
+     "canon tracks it as a symbolic link and the build makes the link again; a regular file here was copied out "
+     "of a build tree"),
+    (re.compile(r"^release/src-rt-5\.04behnd\.4916/bcmdrivers/opensource/.*\.(o|ko)$"),
+     "it is compiled from the open source beside it"),
+    (re.compile(r"^release/src-rt-5\.04behnd\.4916/bcmdrivers/.*/airiq/prebuilt/"),
+     "the Air-IQ app is built on no model (RTCONFIG_AIRIQ is set nowhere), so it only adds weight"),
+]
+
+
+def build_written(path):
+    """the reason a build writes this path, or None"""
+    for rx, why in BUILD_WRITTEN:
+        if rx.match(path):
+            return why
+    return None
 
 BANNER_RE = re.compile(r"[A-Za-z0-9_-]*_REAPER_Header(_anim)?\.(png|webp)")
 
@@ -130,7 +141,8 @@ BANNER_RE = re.compile(r"[A-Za-z0-9_-]*_REAPER_Header(_anim)?\.(png|webp)")
 # line, a text file by the sha256 of its changed lines, a mode change by its modes. A changed, new or vanished pinned
 # file fails the gate; a real change is made with --repin, which prints every difference for review, and the pins are
 # committed with the overlay. The pins live in the same repository, so they make a change visible and deliberate - they
-# do not stop someone who edits both (the review's own caveat). Banner images are not pinned (rules 3 and 5 own them).
+# do not stop someone who edits both (the review's own caveat). Banner images are pinned as well since 2026-12-20
+# (REAPER-OVL-PINIMG).
 PINS_FILE = "identity-pins.txt"
 
 
@@ -140,8 +152,8 @@ def is_banner_image(path):
 
 def pinnable(model, path):
     """an overlay file this gate accepts on identity grounds, whose content is therefore pinned"""
-    if is_banner_image(path):
-        return False
+    # REAPER-OVL-PINIMG (review 2026-12-20, F-5): banner images are pinned too (they were left out: "rules 3 and 5
+    # own them" - those rules look at names, never at what the file holds)
     return is_identity_blob(path) or path in IDENTITY_TEXT or path in IDENTITY_TEXT_MODELS
 
 
@@ -262,7 +274,7 @@ def parse(patch_path):
             a, b = m.group(1), m.group(2)
             # A path may appear twice (the symlink->file type change above);
             # merge rather than overwrite so nothing is silently dropped.
-            cur = files.setdefault(a if a == b else b, {"binary": False, "changed": []})
+            cur = files.setdefault(a if a == b else b, {"binary": False, "changed": [], "modes": []})
             # REAPER-OVL-RENAME (2026-12-14): a rename or a copy names two paths, and git changes both. The file
             # is judged under its NEW name like any other; the old name is listed too (git's own file list holds
             # it - with only the new name here, the gate reported "the files ... differ" for every rename), and a
@@ -270,13 +282,18 @@ def parse(patch_path):
             # not identity, and a pinned identity file that was renamed away is reported by its pin.
             old_name = a if a != b else None
             if old_name:
-                files.setdefault(old_name, {"binary": False, "changed": []})
+                files.setdefault(old_name, {"binary": False, "changed": [], "modes": []})
             continue
         if cur is None:
             continue
         if old_name and line == "rename from " + old_name:
             files[old_name]["changed"].append("-(the whole file: renamed to another name)")
             continue
+        # REAPER-OVL-MODES (review 2026-12-20, F-5): the mode lines of the file header (a hunk line never starts
+        # with one of these words: it starts with a blank, + or -)
+        for k in ("old mode ", "new mode ", "new file mode ", "deleted file mode "):
+            if line.startswith(k):
+                cur.setdefault("modes", []).append(k.strip() + " " + line[len(k):].strip())
         if line.startswith("GIT binary patch"):
             cur["binary"] = True
         elif line.startswith(("+++", "---")):
@@ -314,6 +331,39 @@ def check(model, patch_path, pins="load"):
             problems.append("%s: dictionaries must never appear in an overlay" % path)
             continue
 
+        # (5b) REAPER-OVL-BANNERIMG (review 2026-12-20, F-5): a path named like a banner image used to pass with any
+        # name, any content and any mode. A symbolic link of that name passed too - and the web server hands out
+        # banner images without a login, so the link's target (any file root can read) was served to anybody on
+        # the LAN. An overlay installs its model's two images and takes the canon's two away: nothing else, each
+        # as a binary block of a regular file. Their content is pinned (rule 6).
+        if is_banner_image(path):
+            name = path.rsplit("/", 1)[1]
+            modes = info.get("modes", [])
+            stem = re.sub(r"_REAPER_Header(_anim)?\.(png|webp)$", "", name)
+            if any(m.split()[-1] == "120000" for m in modes):
+                problems.append("%s: a symbolic link named like a banner image - banner images are served without a "
+                                "login, so the file the link points to would be too" % path)
+            elif not info["binary"]:
+                problems.append("%s: named like a banner image but changed as text, not as a binary file" % path)
+            elif stem == mine:
+                if not (len(modes) == 1 and re.match(r"^new file mode 100(644|755)$", modes[0])):
+                    problems.append("%s: this model's banner image must come as a new regular file (it is: %s)"
+                                    % (path, "; ".join(modes) or "a change to a file that is already there"))
+            elif stem == CANON_BANNER:
+                if not (len(modes) == 1 and re.match(r"^deleted file mode 100(644|755)$", modes[0])):
+                    problems.append("%s: the canon's banner image can only be taken away (it is: %s)"
+                                    % (path, "; ".join(modes) or "a change to the file"))
+            else:
+                problems.append("%s: a banner image that is neither %s's own (%s) nor the canon's - an overlay "
+                                "installs its model's two images and takes the canon's two away, nothing else"
+                                % (path, model, mine))
+            continue
+        # (1b) REAPER-OVL-BUILDOUT: a file the build writes is never model identity
+        why = build_written(path)
+        if why:
+            problems.append("%s: build output, not model identity - %s. Take canon's copy on the model branch and "
+                            "regenerate the overlay" % (path, why))
+            continue
         if is_identity_blob(path):
             continue
         if path in IDENTITY_TEXT:
@@ -334,6 +384,19 @@ def check(model, patch_path, pins="load"):
                     "then regenerate). First: %s"
                     % (path, len(offending), offending[0][:120])
                 )
+            # (2b) REAPER-OVL-SWAP (review 2026-12-20, F-5 / F-B3): "contains a banner name" is not "is a banner
+            # swap". Any added line passed when a banner file name stood somewhere in it (a comment is enough) -
+            # script on the sign-in page, for one. The removed lines and the added lines must be the same lines
+            # once the banner file name is taken out of both, in the same order.
+            if not offending:
+                minus = [BANNER_RE.sub("<banner>", l[1:]) for l in info["changed"] if l.startswith("-")]
+                plus = [BANNER_RE.sub("<banner>", l[1:]) for l in info["changed"] if l.startswith("+")]
+                if minus != plus:
+                    odd = next((p for p in plus if p not in minus), None) or next((m for m in minus if m not in plus), "")
+                    problems.append(
+                        "%s: its changed lines are not a pure banner-name swap (%d removed, %d added; with the banner "
+                        "name taken out they must be the same lines). First that has no partner: %s"
+                        % (path, len(minus), len(plus), odd[:120]))
             # (3) and the swap must install THIS model's banner, not another's.
             #     This is the v1.8.6 clobber class: a wholesale copy from canon
             #     left every sibling showing "RT-BE96U" in its own header.

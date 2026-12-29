@@ -74,8 +74,15 @@ uses_h = len(re.findall(r"\breaper_req_app\b", hcn))
 uses_w = len(re.findall(r"\breaper_req_app\b", wcn))
 # 2026-12-11 (REAPER-STOCKDOOR): a sixth place - a request that earned the opt-in keeps the stock Network / speed-test
 # documents its web view loads; a browser asking for them gets the Reaper page
-check("the result is read at the six places and nowhere else (httpd.c: definition, assignment, 5 reads; web.c: 2 reads)",
-      uses_h == 7 and uses_w == 2, (uses_h, uses_w))
+# 2026-12-28 (REAPER-APPDATA): three more reads - httpd.c counts a listed stock data file as "not there" without the
+# opt-in and passes over the one app-only handler row; web.c's narrow update.cgi handler answers only with it. None
+# skips a check: each makes something EXIST for the opt-in alone (tests/test_appdata_optin_20261228.py).
+check("the result is read at the nine places and nowhere else (httpd.c: definition, assignment, 7 reads; web.c: 3 reads)",
+      uses_h == 9 and uses_w == 3, (uses_h, uses_w))
+check("places 7 to 9: the file test, the handler row, the narrow handler",
+      "return check_if_file_exist(path) && (reaper_req_app || !reaper_appdata_file(path));" in hcn
+      and "if (!reaper_req_app && reaper_appdata_row(handler->pattern))" in hcn
+      and 'if (!reaper_req_app || !out || strcmp(out, "netdev") != 0)' in wcn)
 check("place 6: the page map is told whether this request earned the opt-in", "reaper_inject_app(reaper_req_app);" in hcn)
 check("place 1: the cross-site refusal",
       hc.count("if (!reaper_req_app && reaper_xsite_cgi_refused(url, file, method, sec_fetch_site, useragent, do_ssl)) {") == 1)
@@ -103,6 +110,12 @@ b = hc.find("\nstatic int reaper_app_exempt(int fromapp)\n{")
 e = hc.find("\n}\n", b) if b > 0 else -1
 block = hc[a:e + 3] if 0 <= a < b < e else ""
 check("the decision block is found (reaper_wan_listener .. reaper_app_exempt)", bool(block))
+# 2026-12-28 (REAPER-APPDATA): reaper_file_there() stands inside this stretch of httpd.c. It reads the result, it is no
+# part of the decision, and the host harness has no file tests: it is taken out of the text that is compiled below.
+m_ad = re.search(r"/\* REAPER-APPDATA \(2026-12-28\): the stock data files(?:(?!\*/).)*\*/\nstatic int reaper_file_there\(const char \*path\)\n\{\n[^\n]*\n\}\n\n", block, re.S)
+check("the REAPER-APPDATA helper is the one thing taken out of the block before the compile", m_ad is not None)
+if m_ad:
+    block = block.replace(m_ad.group(0), "")
 fn = block[block.find("static int reaper_app_exempt"):] if block else ""
 check("the decision needs the switch, the app's own User-Agent kind and a main-network peer - all three",
       'fromapp != FROM_DUTUtil || !nvram_match("%s", "1")' % KEY in fn and "if (!reaper_peer_main_lan()) {" in fn

@@ -1,0 +1,192 @@
+From b2d15dde4dbc16d85ff1838a4290505cd1f99ea8 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:23 -0500
+Subject: [PATCH] diagnostics v1.3.66: three Wi-Fi findings and two quieter
+ checks
+
+- Findings for a device that keeps asking for an address, fails the group key change or
+  disconnects often.
+- No missing-jump warning for Policy Routing while it is on without any rule.
+- The stuck-process re-check samples all candidates together.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/others/reaper_diag  | 97 ++++++++++++++++++++++----
+ release/src/router/www/Reaper_Diag.asp |  2 +-
+ 2 files changed, 84 insertions(+), 15 deletions(-)
+
+diff --git a/release/src/router/others/reaper_diag b/release/src/router/others/reaper_diag
+index ab28aa8ee50..d7c4bf1778b 100644
+--- a/release/src/router/others/reaper_diag
++++ b/release/src/router/others/reaper_diag
+@@ -1,6 +1,12 @@
+ #!/bin/sh
+ # ============================================================================
+-#  REAPER-DIAG v1.3.64 (2026-12-18) - sanitized one-shot diagnostic bundle
++#  REAPER-DIAG v1.3.66 (2026-12-28) - sanitized one-shot diagnostic bundle
++#  v1.3.66 (field report 2026-12-28, REAPER-DIAG-WIFI-DAY): 19b says three things about one device that it did not.
++#  A station that keeps asking for an address while it stays connected (DISCOVER, OFFER, ACK and "no address
++#  available" per station; a DHCP range with nothing left is a WARN), a station that fails the group key change,
++#  and disconnects in the last 24 hours (the older rule needs 200 in the whole log).
++#  v1.3.65 (surface review 2026-12-13): 12b samples its D-state candidates together - ten rounds over about 2 s for
++#  all of them (it was ten rounds for each: up to 16 s for eight, 80 s where usleep is missing).
+ #  v1.3.64 (field report 2026-12-15, notes diag-empty-fields-2026-12-15): the NTP line printed the retired
+ #  dns_local_cache setting (empty on every router) - it now prints the resolver the router's own lookups use; an
+ #  empty "lan-ports-too" value says what it means (0, Wi-Fi only); the log flood count looked for a line syslogd
+@@ -220,7 +226,7 @@
+ #  not add an unbounded command here.
+ # ============================================================================
+ PATH=/sbin:/bin:/usr/sbin:/usr/bin
+-VER="REAPER-DIAG v1.3.64"
++VER="REAPER-DIAG v1.3.66"
+ T0="$(date +%s 2>/dev/null)"
+ MODEL="$(nvram get productid 2>/dev/null)"
+ EXTNO="$(nvram get extendno 2>/dev/null)"
+@@ -1815,16 +1821,27 @@ done
+ # it started), so a 14 h old kworker read as "D for 14 h". Each candidate is read again 10 times over ~2 s (8 at most):
+ # D in every sample = stuck (the WARN, with its wait point and the top of its kernel stack); fewer = a short
+ # uninterruptible sleep, listed but not a finding. RDIAG_PROC is for the host test only.
+-_dp="${RDIAG_PROC:-/proc}"; DSTB=0; _dn=0
++# v1.3.65: all candidates in the same ten rounds (one wait a round, not one a round for each candidate)
++_dp="${RDIAG_PROC:-/proc}"; DSTB=0; _dn=0; _dl=""
+ while read -r P A C; do
+-  [ -n "$P" ] || continue
+-  _dn=$((_dn+1)); [ "$_dn" -gt 8 ] && { echo "  (further D-state candidates not re-sampled)"; break; }
+-  _ds=0; _di=0
+-  while [ "$_di" -lt 10 ]; do
++  case "$P" in ''|*[!0-9]*) continue;; esac
++  _dn=$((_dn+1)); [ "$_dn" -gt 8 ] && break
++  case " $_dl " in *" $P "*) ;; *) _dl="$_dl $P";; esac
++  eval "_ds_$P=0"
++done < "$DSTF"
++_di=0
++while [ -n "$_dl" ] && [ "$_di" -lt 10 ]; do
++  for P in $_dl; do
+     _st=""; { read -r _l < "$_dp/$P/stat"; } 2>/dev/null && { _r="${_l##*) }"; _st="${_r%% *}"; }
+-    [ "$_st" = D ] && _ds=$((_ds+1))
+-    _di=$((_di+1)); usleep 200000 2>/dev/null || sleep 1
++    [ "$_st" = D ] && eval "_ds_$P=\$((_ds_$P+1))"
+   done
++  _di=$((_di+1)); usleep 200000 2>/dev/null || sleep 1
++done
++_dn=0
++while read -r P A C; do
++  case "$P" in ''|*[!0-9]*) continue;; esac
++  _dn=$((_dn+1)); [ "$_dn" -gt 8 ] && { echo "  (further D-state candidates not re-sampled)"; break; }
++  eval "_ds=\$_ds_$P"
+   _wc="$(cat "$_dp/$P/wchan" 2>/dev/null)"
+   if [ "$_ds" -eq 10 ]; then
+     DST=$((DST+1))
+@@ -1899,7 +1916,7 @@ case "$_rvl" in changed|removed|unsealed) _rvu=0;; esac
+ _alq=0; [ -d /tmp/reaper/notify/q ] && _alq=$(ls /tmp/reaper/notify/q 2>/dev/null | wc -l | tr -d ' ')
+ _als=$(awk -F'\t' '{ printf "%s%s:%s", (NR > 1 ? " " : ""), $1, ($3 > 0 ? "error(" $4 ")" : ($2 > 0 ? "ok" : "never")) }' /tmp/reaper/notify/status 2>/dev/null)
+ _alc=$(cru l 2>/dev/null | grep -c '#rnotify#')
+-echo "  alerts            : rnotify_enable=$(nvram get rnotify_enable 2>/dev/null)  channels=$(nvram get rnotify_ch 2>/dev/null)  detail=$(nvram get rnotify_detail 2>/dev/null)  cron=$_alc  destinations=$([ -s /jffs/reaper/notify/dest ] && echo saved || echo none)  waiting=$_alq  last: ${_als:-none}"
++echo "  alerts            : rnotify_enable=$(nvram get rnotify_enable 2>/dev/null)  channels=$(nvram get rnotify_ch 2>/dev/null)  detail=$(nvram get rnotify_detail 2>/dev/null)  excluded=$(nvram get rnotify_wo_excl 2>/dev/null | tr ',' '\n' | grep -c :)  cron=$_alc  destinations=$([ -s /jffs/reaper/notify/dest ] && echo saved || echo none)  waiting=$_alq  last: ${_als:-none}"
+ [ "$(nvram get rnotify_enable 2>/dev/null)" = 1 ] && [ "$_alc" = 0 ] && finding WARN "alerts are switched on but their minute job is not installed, so nothing is sent - press Save on the Firewall page, Alerts tab (see 12c)"
+ echo "  warden            : rwarden_enable=$(nvram get rwarden_enable 2>/dev/null)  cron=$(cru l 2>/dev/null | grep -cE '#rwarden')  chain=$(iptables -nL REAPER_WARDEN >/dev/null 2>&1 && echo present || echo absent)  chain6=$(ip6tables -nL REAPER_WARDEN >/dev/null 2>&1 && echo present || echo absent)"
+ echo "  rules engine      : reaper_fw_enable=$(nvram get reaper_fw_enable 2>/dev/null) active=$(nvram get reaper_fw_active 2>/dev/null) armed=$(nvram get reaper_fw_armed 2>/dev/null)"
+@@ -2133,7 +2150,9 @@ fi
+ GK_NV="$(nvram get gk_rl 2>/dev/null)"
+ [ -n "$GK_NV" ] && echo "  nvram gk_rl       : STILL PRESENT ($(printf '%s' "$GK_NV" | wc -c) bytes, $(printf '%s' "$GK_NV" | tr -cd '<' | wc -c) entries) - not migrated yet"
+ for st in 0 1 2 3; do n=0; [ -f "$GK_RL" ] && n=$(tr '<' '
+-' < "$GK_RL" | grep -c ">$st>" 2>/dev/null); echo "  state $st           : $n"; done | sed 's/state 0  /state 0 (blocked)/; s/state 1  /state 1 (full)   /; s/state 2  /state 2 (inet)   /; s/state 3  /state 3 (guest)  /'
++' < "$GK_RL" | grep -c "^[^>]*>$st\(>\|$\)" 2>/dev/null); echo "  state $st           : $n"; done | sed 's/state 0  /state 0 (blocked)/; s/state 1  /state 1 (full)   /; s/state 2  /state 2 (inet)   /; s/state 3  /state 3 (guest)  /'
++n=0; [ -f "$GK_RL" ] && n=$(tr '<' '\n' < "$GK_RL" | grep -c '^[^>]*>[23]>[^>]*>1$')
++echo "  router services on: $n internet-only / guest device(s) allowed the router's own services; REAPER_GKIO v4 $(iptables -nL REAPER_GKIO >/dev/null 2>&1 && echo present || echo absent) / v6 $(ip6tables -nL REAPER_GKIO >/dev/null 2>&1 && echo present || echo absent)"
+ echo "  seen table        : $( [ -f /tmp/gk/seen.tsv ] && wc -l < /tmp/gk/seen.tsv || echo 0 ) rows"
+ echo "  armed stamp       : $( [ -f /tmp/gk/chains.ok ] && echo yes || echo no )"
+ echo "  front-chain jumps : v4 $(iptables -nL REAPER_HOOK_F 2>/dev/null | grep -c REAPER_GKF) / v6 $(ip6tables -nL REAPER_HOOK_F 2>/dev/null | grep -c REAPER_GKF) (REAPER_HOOK_F -> REAPER_GKF, one per bridge)"
+@@ -2237,7 +2256,8 @@ iptables -t mangle -nvxL REAPER_PBR 2>/dev/null | awk '/MARK set/ {printf "    v
+ ip -4 rule list 2>/dev/null | awk -F: '$1+0>=9000 && $1+0<=9199' | sed 's/^/    rule /'
+ ip -6 rule list 2>/dev/null | awk -F: '$1+0>=9000 && $1+0<=9199' | sed 's/^/    rule6 /'
+ [ -r /proc/blog/skip_wireguard_network ] && echo "  wg accel bypass   : $(grep -c . /proc/blog/skip_wireguard_network 2>/dev/null) net(s) listed ($(awk '$2=="new"' /tmp/reaper_pbr/skipnets 2>/dev/null | wc -l) added by policy routing)"
+-[ "$(nvram get reaper_pbr_enable 2>/dev/null)" = 1 ] && [ "$(iptables -t mangle -S PREROUTING 2>/dev/null | grep -c 'j REAPER_PBR')" = 0 ] && finding WARN "policy routing is enabled but its PREROUTING jump is missing (see 14e)"
++# 2026-12-28: with no rule in use (expect 0) there is no jump by design; a missing "expect" still warns
++[ "$(nvram get reaper_pbr_enable 2>/dev/null)" = 1 ] && [ "$(cat /tmp/reaper_pbr/expect 2>/dev/null)" != 0 ] && [ "$(iptables -t mangle -S PREROUTING 2>/dev/null | grep -c 'j REAPER_PBR')" = 0 ] && finding WARN "policy routing is enabled but its PREROUTING jump is missing (see 14e)"
+ _pbrx="$(cat /tmp/reaper_pbr/expect_rules 2>/dev/null)"; case "$_pbrx" in ''|*[!0-9]*) _pbrx=0;; esac
+ _pbrl="$(ip -4 rule show 2>/dev/null | grep -cE 'fwmark 0x[0-9a-fA-F]+/0x0*[fF]0000')"; case "$_pbrl" in ''|*[!0-9]*) _pbrl=0;; esac
+ [ "$(nvram get reaper_pbr_enable 2>/dev/null)" = 1 ] && [ "$_pbrx" -gt 0 ] && [ "$_pbrl" = 0 ] && finding WARN "policy routing marks are being set but NO ip rules are live ($_pbrl of $_pbrx) - IPv4 traffic pinned to a tunnel is following the main table OUT OF THE WAN and BLOCK rules are not blocking; something flushed the rule table and it was not re-asserted (see 14e)"
+@@ -2710,6 +2730,7 @@ function pe(m,d,t){split(t,T,":");return mn[m]*2629800+d*86400+T[1]*3600+T[2]*60
+   grep -E 'hostapd: .*STA .* (associated|disassociated)' "$SNAP" 2>/dev/null | awk '{m=$7; e=($0 ~ /disassociated/)?"d":"a"; if (seen[$1" "$2" "$3" "m" "e]++) next; if (e=="d") d[m]++; else a[m]++} END {for (k in d) printf "%6d %6d %s\n", d[k], a[k]+0, k}' | sort -rn | head -10 | awk '{printf "  disassoc=%-5s assoc=%-5s %s\n", $1, $2, $3}'
+   TOPD="$(grep -E 'hostapd: .*STA .* disassociated' "$SNAP" 2>/dev/null | awk '{if (seen[$1" "$2" "$3" "$7]++) next; print $7, $5}' | sort | uniq -c | sort -rn | head -1)"
+   set -- $TOPD
++  _wtop=""; [ "${1:-0}" -ge 200 ] && _wtop="$2"	# v1.3.66: the station the rule below names
+   if [ "${1:-0}" -ge 200 ]; then
+     # v1.3.7: span from the first CREDIBLE timestamp, not line 1 - the head of
+     # the log is stamped by the pre-NTP boot clock (months off, and the format
+@@ -2734,8 +2755,56 @@ function pe(m,d,t){split(t,T,":");return mn[m]*2629800+d*86400+T[1]*3600+T[2]*60
+   EXAPN="${3:-0}"
+   echo "  roamast kicks     : exap_deauth=${EXAPN:-0}   weak_signal=${4:-0}   radar=${5:-0}   channel_switch=${6:-0}"
+   [ "${EXAPN:-0}" -gt 0 ] && finding INFO "roamast [EXAP] deauthed ${EXAPN} station(s) - nvram disable_exap=1 stops that path only (Roaming Assistant keeps working) - see 7/19b"
+-  echo "  -- dhcp: top DISCOVER sources --"
+-  grep 'DHCPDISCOVER' "$SNAP" 2>/dev/null | awk '{print $NF}' | sort | uniq -c | sort -rn | head -5 | awk '{printf "  %6d %s\n", $1, $2}'
++  # REAPER-DIAG-WIFI-DAY-BEGIN
++  # v1.3.66 (field report 2026-12-28): what this section did not say about one device. (1) A station that asks for
++  # an address again and again while it stays connected: the list here counted DISCOVER lines only, and took the
++  # last word of the line for the station - that word is "available" when dnsmasq had no address to give. (2) A
++  # station that fails the group key change: the router disconnects it each time. (3) Disconnects in the last 24
++  # hours: the rule above needs 200 in the whole log. One pass over the snapshot; "the last 24 h" is measured back
++  # from the newest log line. The awk text holds no quote character and no name followed by a bracket.
++  _wl="$(tail -1 /tmp/syslog.log 2>/dev/null | awk "$AWKPE"'mn[$1]{print pe($1,$2,$3)}')"
++  case "$_wl" in ''|*[!0-9]*) _wl=0;; esac
++  WDAY="$(awk -v L="$_wl" "$AWKPE"'
++function smac(  i) { for (i = 5; i <= NF; i++) if (length($i) == 17 && substr($i, 3, 1) == ":" && $i ~ /^[0-9A-Fa-f:]*$/) return $i; return "" }
++{ day = 0 }
++L > 0 && mn[$1] { e = pe($1,$2,$3); if (e > L) e -= 31557600; if (L - e <= 86400) day = 1 }
++/dnsmasq-dhcp\[[0-9]*\]: DHCPDISCOVER\(/ { m = smac(); if (m != "") { dd[m]++; if ($0 ~ /no address available/) dn[m]++; if (day) { d1[m]++; if ($0 ~ /no address available/) n1[m]++ } } next }
++/dnsmasq-dhcp\[[0-9]*\]: DHCPOFFER\(/ { m = smac(); if (m != "") { of[m]++; if (day) o1[m]++ } next }
++/dnsmasq-dhcp\[[0-9]*\]: DHCPACK\(/ { m = smac(); if (m != "") { ak[m]++; if (day) a1[m]++ } next }
++/hostapd: .*STA .* WPA: group key handshake failed/ { gf[$7]++; gi[$7] = $5; if (day) g1[$7]++; next }
++/hostapd: .*STA .* IEEE 802.11: (associated|disassociated)/ {
++  ev = "a"; if ($0 ~ /disassociated/) ev = "d"
++  k = $1 " " $2 " " $3 " " $7 " " ev; if (k in seen) next; seen[k] = 1
++  if (day) { if (ev == "d") { x1[$7]++; xi[$7] = $5 } else j1[$7]++ }
++  next }
++END {
++  for (m in dd) printf "D %d %d %d %d %d %d %d %d %d %s\n", d1[m], dd[m], of[m], ak[m], dn[m], o1[m], a1[m], n1[m], j1[m], m
++  for (m in gf) printf "G %d %d %s %s\n", g1[m], gf[m], gi[m], m
++  for (m in x1) printf "X %d %s %s\n", x1[m], xi[m], m
++}' "$SNAP" 2>/dev/null)"
++  echo "  -- dhcp: stations asking for an address, most in the whole log first (then the last 24 h) --"
++  echo "$WDAY" | awk '$1 == "D" { printf "%d %d %d %d %d %d %d %d %s\n", $3, $4, $5, $6, $2, $7, $8, $9, $11 }' | sort -rn | head -5 | awk '{printf "  discover=%-6s offer=%-6s ack=%-6s no-address=%-4s | 24h: discover=%-5s offer=%-5s ack=%-5s no-address=%-4s %s\n", $1, $2, $3, $4, $5, $6, $7, $8, $9}'
++  # not for a station that got a lease for at least half of its requests: some appliances ask anew every few minutes
++  # by design and take the answer each time (metal, 2026-12-28)
++  echo "$WDAY" | awk '$1 == "D" && $2 >= 50 && $2 > 3 * $10 + 3 && 2 * $8 < $2 { printf "%d %d %d %d %d %s\n", $2, $7, $8, $9, $10, $11 }' | sort -rn | head -3 | while read -r _d1 _o1 _a1 _n1 _j1 _m; do
++    if [ "${_n1:-0}" -gt 0 ]; then
++      finding WARN "station $_m asked for an address $_d1 times in the last 24 h and the router had none to give $_n1 times - the DHCP range of its network is used up: widen the range or shorten the lease time (see 4b, 11, 19b)"
++    else
++      finding INFO "station $_m asked for an address $_d1 times in the last 24 h while it connected $_j1 time(s) (offers $_o1, leases $_a1) - it stays connected and keeps asking: the router's answers do not reach it, or it does not take them (see 19b)"
++    fi
++  done
++  echo "$WDAY" | awk '$1 == "G" { t += $3; d += $2; n++ } END { printf "  group key change  : failed %d time(s) in the log, %d in the last 24 h, %d station(s) - the router disconnects the station each time\n", t, d, n }'
++  echo "$WDAY" | awk '$1 == "G" { printf "%d %d %s %s\n", $2, $3, $4, $5 }' | sort -rn | head -5 | awk '{printf "  failed=%-5s (24h: %s) %s %s\n", $2, $1, $3, $4}'
++  echo "$WDAY" | awk '$1 == "G" && $2 >= 3 { printf "%d %s %s\n", $2, $4, $5 }' | sort -rn | head -3 | while read -r _g1 _i _m; do
++    finding INFO "station $_m on ${_i%:} failed the group key change $_g1 times in the last 24 h - the router disconnects it each time; a client that sleeps through the change does this. A longer Group Key Rotation Interval (Wi-Fi settings; 0 = never) makes it rarer (see 19b)"
++  done
++  echo "  -- wireless: disconnects in the last 24 h (top stations) --"
++  echo "$WDAY" | awk '$1 == "X" { printf "%d %s %s\n", $2, $3, $4 }' | sort -rn | head -5 | awk '{printf "  disassoc=%-5s %s %s\n", $1, $2, $3}'
++  echo "$WDAY" | awk '$1 == "X" && $2 >= 48 { printf "%d %s %s\n", $2, $3, $4 }' | sort -rn | head -3 | while read -r _x1 _i _m; do
++    [ "$_m" = "$_wtop" ] && continue
++    finding INFO "station $_m on ${_i%:} disconnected $_x1 times in the last 24 h - a connect / disconnect loop; the System Log lines just before each one say who ended it (see 19b)"
++  done
++  # REAPER-DIAG-WIFI-DAY-END
+   echo "  -- reaper events --"
+   set -- $CNTS; shift 6	# counts 7..18 are these twelve patterns, in this order
+   for PAT in 'reaper-nv:' 'reaped hung nvram' 'hwqos:' 'rwatch: FAILURE' 'rwatch: .*bounce' 'gatekeeper: enforcement chains missing' 'gatekeeper: device list' 'rwarden: .*FAILED' 'reaper_fw' 'reaper_pbr' 'REAPER-WARDEN' 'reaper: hook'; do
+diff --git a/release/src/router/www/Reaper_Diag.asp b/release/src/router/www/Reaper_Diag.asp
+index ee077700530..57cc94931e9 100644
+--- a/release/src/router/www/Reaper_Diag.asp
++++ b/release/src/router/www/Reaper_Diag.asp
+@@ -70,7 +70,7 @@ pre.sample .g{color:var(--jade)} pre.sample .r{color:var(--cb-alert-pale,#e0837d
+ 
+ <div class="pagehead">
+   <h1><#RDIAG_00#> <a href="https://github.com/TheUnboundDeveloper/AM-Reaper/blob/Uni-Main/docs/REAPER-GUIDE.md#413-diagnostics" target="_blank" rel="noopener noreferrer" title="<#RABT_43#>" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:8px;border-radius:50%;border:1px solid #4a4a4e;color:#8d897f;font:700 13px Arial,sans-serif;text-decoration:none;vertical-align:middle">?</a></h1>
+-  <span class="ver"><#RDIAG_01#> &middot; REAPER-DIAG v1.3.64</span>
++  <span class="ver"><#RDIAG_01#> &middot; REAPER-DIAG v1.3.66</span>
+ </div>
+ <p class="lede"><#RDIAG_02#></p>
+ 
+-- 
+2.25.1
+

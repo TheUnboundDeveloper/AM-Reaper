@@ -113,7 +113,8 @@ check("C-4 rules engine: only when the script hooks a nat chain and the hook is 
 sv = read("rc/services.c")
 a = sv.find("\nint start_nat_rules(void)\n")
 check("C-4 services: called after the nat-table restore, beside the guest reassert",
-      sv.count("reaper_fw_nat_reassert();") == 1
+      # 2026-12-18 (REAPER-NAT-REASSERT-WANDOWN): a second call in stop_nat_rules(), after the WAN-down redirect rules
+      sv.count("reaper_fw_nat_reassert();") == 2
       and 0 < sv.find('eval("iptables-restore", NAT_RULES)', a) < sv.find("reaper_guest_nat_reassert();", a) < sv.find("reaper_fw_nat_reassert();", a) < sv.find("\nint stop_nat_rules", a))
 rh = read("rc/rc.h")
 check("C-4 / C-3 rc.h: prototypes", "extern void reaper_fw_nat_reassert(void);" in rh

@@ -1,6 +1,6 @@
 # Reaper Quick Start: first setup after a factory reset
 
-> **Doc status:** current as of **v3.8.0** · 2026-11-16 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
 
 **Applies to:** every supported model, Reaper v3.4.2 and later, after a first flash or a factory reset.
 
@@ -64,7 +64,7 @@ When the banner no longer appears, the router is set up.
 
 ## Next steps
 
-- **Save a backup** once the router works the way you want: **Administration → Restore/Save/Upload Setting**, the *Backup & Restore* page, then **Download full backup** (guide section 2.5).
+- **Save a backup** once the router works the way you want: **Administration → Backup & Restore**, then **Download full backup** (guide section 2.5).
 - **Check for a firmware update:** **Administration → Firmware Upgrade** (guide section 2.11).
 - **Add protection:** Warden, Dreadwatch, Wallguard and Gatekeeper are off at factory. The guide describes each one (sections 4.2 and 4.3).
 - **Optional: watch name lookups.** On **Administration → DNS Failover**, switch on *LAN name resolution check* and click **Apply**. Once a minute the router checks that devices on your network can look up names. The status reads **Active** when they can, **Fault** when they cannot (the Internet status turns amber) and **Inactive** while the switch is off. It is off at factory, and each check sends one test lookup to the internet (guide section 4.14a).

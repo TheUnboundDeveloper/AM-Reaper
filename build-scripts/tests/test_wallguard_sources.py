@@ -32,7 +32,7 @@ def check(name, cond, detail=""):
 def lift(fn):
     m = re.search(r"^%s\(\) \{\n.*?^\}\n" % fn, sh, re.S | re.M)
     return m.group(0) if m else ""
-FN = lift("pdec") + lift("json_names") + lift("fetch") + lift("feed_ok")
+FN = lift("wl") + lift("pdec") + lift("json_names") + lift("fetch") + lift("feed_ok")   # 2026-12-20: wl = REAPER-ARGV (a key line is written by a here-document)
 check("pdec, json_names, fetch and feed_ok are in wallguard.sh", all(lift(f) for f in ("pdec", "json_names", "fetch", "feed_ok")))
 check("update() fetches through fetch() and names the two new reasons",
       'fetch "$L/$id.new" "$url" "$c" "$opt" "$id"; fr=$?' in sh and "none is saved for it" in sh and "held no names" in sh)

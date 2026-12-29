@@ -199,7 +199,7 @@ check("the restore's staged settings (a stock path) are created fresh, never thr
       'reaper_fopen_new("/tmp/settings_u.prf", 0600)' in web and 'fopen("/tmp/settings_u.prf", "w")' not in web)
 check("httpd opens the name map without following a link", "open(RDM_PATH, O_RDWR | O_NOFOLLOW)" in web)
 check("httpd's Gatekeeper and Connections lock files are opened O_NOFOLLOW",
-      web.count('open("/tmp/gk/rl.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600)') == 3 and   # + gk_rl_merge (review 2026-11-11, B-6)
+      web.count('open("/tmp/gk/rl.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600)') == 4 and   # + gk_rl_merge (review 2026-11-11, B-6), gk_rl_set_svc (2026-12-22, C-5)
       'open("/tmp/gk/rl.lock"' not in web.replace('open("/tmp/gk/rl.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600)', "") and
       'open("/tmp/reaper/reaper_conn.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600)' in web)
 rdm = rd("rdnsmapd/rdnsmapd.c")

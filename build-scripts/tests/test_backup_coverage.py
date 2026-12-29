@@ -95,6 +95,7 @@ FULL_ONLY = {   # in the full .rbk (all nvram + /jffs) only, on purpose
 }
 STOCK = {   # stock keys whose default Reaper changed: the router settings carry them like any stock setting
     "ASUS_EULA", "ASUS_NEW_EULA", "computer_name", "dns_norebind", "enable_samba", "enable_samba_tuxera",
+    "http_enable",   # 2 on every model since the 2026-12-20 review (G-3)
     "http_dut_redir", "message_loglevel", "nf_ftp", "qos_enable", "smbd_cpage", "smbd_cset", "smbd_enable", "st_max_user",
     "upnp_pinhole_enable", "wrs_cc_enable", "wrs_mals_enable", "wrs_protect_enable", "x_Setting",
 }

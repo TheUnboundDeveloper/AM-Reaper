@@ -8,6 +8,9 @@ an msleep() loop - uninterruptible, so D for that instant - and 12b read the sta
 (uptime - starttime) as if it were the time in D. Now the walk only collects candidates; each is read again 10 times
 over ~2 s: 10/10 = stuck (counted, WARN, wait point + top of the kernel stack), fewer = "D-brief", no finding.
 
+v1.3.65 (2026-12-27): the candidates are sampled together - ten waits for all of them, not ten for each (it took up
+to 16 s for eight candidates, 80 s where usleep is missing).
+
 The block is lifted from the tree and run against a fixture /proc (RDIAG_PROC) under sh and busybox ash.
 Exit 0 pass, 1 fail, 77 skipped (no router source tree).
 """
@@ -55,8 +58,8 @@ if m and SH:
         mk(104, "my proc", "S", "")
         def run(shell, cands):
             dstf = os.path.join(work, "dst.txt"); open(dstf, "w").write("".join("%s\n" % c for c in cands))
-            script = ('usleep() { :; }\nDST=0\nDSTF="%s"\nRDIAG_PROC="%s"\n' % (dstf, proc) + m.group(0)
-                      + 'echo "COUNTS $DST $DSTB"\n')
+            script = ('usleep() { echo w >> "%s.waits"; }\nDST=0\nDSTF="%s"\nRDIAG_PROC="%s"\n' % (dstf, dstf, proc) + m.group(0)
+                      + 'echo "COUNTS $DST $DSTB"\necho "WAITS $(cat "%s.waits" 2>/dev/null | wc -l)"\nrm -f "%s.waits"\n' % (dstf, dstf))
             sp = os.path.join(work, "t.sh"); open(sp, "w").write(script)
             cmd = [BB, "ash", sp] if shell == "busybox" else [shell, sp]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -75,11 +78,13 @@ if m and SH:
                   and any(l.startswith("  D-brief   pid=104 my proc in D 0/10") for l in lines), out)
             check("[%s] counts: 1 stuck, 3 brief; the candidate file removed; exit 0" % tag,
                   "COUNTS 1 3" in lines and not left and rc == 0, (out, rc, left))
+            check("[%s] four candidates are sampled together: ten waits in all (v1.3.65), not ten each" % tag,
+                  [l.split()[1] for l in lines if l.startswith("WAITS ")] == ["10"], out)
             out, rc, left = run(shell, ["102 1 kworker/1:0"] * 9)
             check("[%s] at most 8 candidates are re-sampled (2 s each), the rest said" % tag,
                   out.count("D-brief") == 8 and "  (further D-state candidates not re-sampled)" in out.splitlines(), out)
             out, rc, left = run(shell, [])
-            check("[%s] no candidate: nothing printed, counts 0 0" % tag, out.strip() == "COUNTS 0 0", out)
+            check("[%s] no candidate: nothing printed, no wait, counts 0 0" % tag, out.split() == ["COUNTS", "0", "0", "WAITS", "0"], out)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

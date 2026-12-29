@@ -81,7 +81,7 @@ check("the DNS REDIRECT (udp + tcp) is emitted for both families inside the quar
       and quar.index('"for T in iptables ip6tables; do\\n"', quar.index("# held devices: DNS to the sinkhole")) < quar.index(redir_u))
 check("the REDIRECT is emitted outside the quarantine branch nowhere", src.count("REDIRECT --to-ports \" GK_SINK_PORT") == 2)
 check("the REDIRECT follows the per-device RETURNs (a known device is never redirected)",
-      src.index("gk_emit_mac(f, mac, st, quarantine);") < q0 and 'REAPER_GKN -m mac --mac-source %s -j RETURN' in src)
+      src.index("gk_emit_mac(f, mac, st, svc == 1, quarantine);") < q0 and 'REAPER_GKN -m mac --mac-source %s -j RETURN' in src)
 check("the REDIRECT does not depend on gk_captive / http_enable (the port-80 redirect keeps its own gate)",
       quar.index(redir_u) < quar.index('"if [ \\"$(_nv gk_captive)\\" != \\"0\\" ] && [ \\"$GKHTTPEN\\" != \\"0\\" ]; then\\n"'))
 for T in ("iptables", "ip6tables"):
@@ -97,7 +97,7 @@ for T in ("iptables", "ip6tables"):
 head = src[src.index('"# ---- build ----\\n"', src.index("static void gk_gen_apply(void)")):q0]
 check("the admin escape hatch ($GKADMIN) is RETURNed first in both families, once: at the head of the chain, not again in the quarantine tail",
       '"for T in iptables ip6tables; do\\n"' in head and head.count('"  $T -A REAPER_GKI -p tcp --dport $GKADMIN -j RETURN\\n"') == 1
-      and head.index('"  $T -N REAPER_GKI\\n"') < head.index("--dport $GKADMIN -j RETURN") < head.index("gk_emit_mac(f, mac, st, quarantine);")
+      and head.index('"  $T -N REAPER_GKI\\n"') < head.index("--dport $GKADMIN -j RETURN") < head.index("gk_emit_mac(f, mac, st, svc == 1, quarantine);")
       and quar.count("--dport $GKADMIN -j RETURN") == 0
       and src[src.index("static void gk_gen_apply(void)"):].count("--dport $GKADMIN -j RETURN") == 1)
 

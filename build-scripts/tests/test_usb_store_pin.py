@@ -441,7 +441,7 @@ must_not(rwatch, '>> \\"$BASE/devhist.log', "rwatch: device history is never app
 must(rwatch, 'rstore ring \\"$BASE\\" - devhist.log 5000', 1, "rwatch: device history = rstore ring, the last 5000 lines")
 must(rwatch, 'rstore ring \\"$BASE\\" - chqhist.log 20000', 1, "rwatch: channel-quality history = rstore ring, the last 20000 lines")
 must_not(rwatch, '>> \\"$BASE/syslog.mirror', "rwatch: the syslog mirror is never appended by path")
-must(rwatch, 'rstore append \\"$BASE\\" - syslog.mirror 8388608', 2, "rwatch: the syslog mirror = rstore append with the 8 MB rotation (both branches)")
+must(rwatch, 'rstore append \\"$BASE\\" - syslog.mirror 8388608', 4, "rwatch: the syslog mirror = rstore append with the 8 MB rotation (first run, new lines, the old file's rest at a rotation, the new file; review 2026-12-20 H-B1)")
 must(rwatch, 'rstore put \\"$BASE\\" \\"rwatch/inc-$NOWD\\"', 1, "rwatch: an incident dump onto the store is assembled in RAM and put file by file")
 must(rwatch, 'rstore rmtree \\"$BASE\\" rwatch', 1, "rwatch: old dumps on the store are removed with rstore rmtree")
 must(rwatch, "DUMPROOT=/jffs/rwatch; DUMPST=0", 1, "rwatch: /jffs/rwatch (root's alone) keeps the direct path")

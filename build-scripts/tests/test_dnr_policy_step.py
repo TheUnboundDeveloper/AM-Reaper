@@ -54,7 +54,7 @@ check("one reader of DNS Director for both users (red_dd_each, red_dd_refused, r
       "static int red_dd_each(void (*cb)(const char *mac, int ok, void *arg), void *arg)" in reader
       and "static int red_dd_refused(int mode)" in reader and "static void red_policy_cb(" in reader, len(reader))
 check("the reader checks the 17-character shape before ether_atoe() and passes on the normalised address",
-      "!red_mac_shape(mac) || !ether_atoe(mac, ea)" in reader and "cb(ether_etoa(ea, macbuf), dnsf_router_ok(safe_atoi(mode)), arg);" in reader)
+      "!red_mac_shape(mac) || !ether_atoe(mac, ea)" in reader and "ether_etoa(ea, macbuf);" in reader and "cb(macbuf, dnsf_router_ok(safe_atoi(mode)), arg);" in reader)
 check("red_policy() reads the rules through the reader only (no second parser of dnsfilter_rulelist)",
       "red_dd_each(red_policy_cb, r);" in policy and "dnsfilter_rulelist" not in policy
       and 'if (red_dd_refused(nvram_get_int("dnsfilter_mode"))) {' in policy, policy[-700:])
@@ -75,7 +75,7 @@ acc = cut(red, "if (!policy_allows(&cfg, &a)) {", "continue;")
 check("rednsd logs a refusal (one line per address an hour), next to its counter",
       "n_ref_policy++;" in acc and "refused_note(&a);" in acc and "static void refused_note(const sockaddr_u *a)" in red
       and "3600000LL" in cut(red, "static void refused_note(", "\n}\n")
-      and 'logmsg(LOG_NOTICE, "refused %s - DNS Director sends this device to another DNS server", txt);' in red)
+      and 'logmsg(LOG_NOTICE, "refused %s - DNS Director or a VPN rule sends this device to another DNS server", txt);' in red)
 dg = rd(os.path.join(SRC, "others", "reaper_diag"))
 check("the diagnostics report counts the devices the offer leaves out (no addresses)",
       "option 162 offer  :" in dg and "'^dhcp-mac=set:rednodnr,'" in dg and "| sort -u | wc -l" in cut(dg, "option 162 offer  :", "\n"))
@@ -105,6 +105,9 @@ static int _vstrsep(char *buf, const char *sep, ...) { va_list ap; char **p; int
 static int ether_atoe(const char *a, unsigned char *e) { char *c = (char *)a; int i = 0; memset(e, 0, 6);
   for (;;) { e[i++] = (unsigned char)strtoul(c, &c, 16); if (!*c++ || i == 6) break; } return i == 6; }
 static char *ether_etoa(const unsigned char *e, char *a) { sprintf(a, "%02X:%02X:%02X:%02X:%02X:%02X", e[0], e[1], e[2], e[3], e[4], e[5]); return a; }
+/* rc/reaper_pbr.c (2026-12-22, REAPER-PBR-ENCDNS): who a tunnel's DNS server answers; t_mac / t_net = one each */
+static void reaper_pbr_dns_each(void (*cb)(const char *mac, const char *net, void *arg), void *arg)
+{ if (*nvram_safe_get("t_mac")) { cb(nvram_safe_get("t_mac"), NULL, arg); cb(nvram_safe_get("t_mac"), NULL, arg); } if (*nvram_safe_get("t_net")) cb(NULL, nvram_safe_get("t_net"), arg); }
 static int lan_subnet(char *b, size_t n) { snprintf(b, n, "192.168.50.0/24"); return 1; }
 static void red_dnr_state(char *buf, size_t sz) { snprintf(buf, sz, "%s", nvram_safe_get("t_state")); }
 static size_t red_adn(unsigned char *o, size_t sz, const char *name) { (void)sz; (void)name; o[0] = 1; return 1; }
@@ -205,6 +208,24 @@ if r.returncode == 0:
     check("text after the sixth group never reaches the dnsmasq config (one tag line, the normalised address)",
           oj.split("\n")[0] == "dhcp-mac=set:rednodnr,AA:BB:CC:DD:EE:07" and "server=" not in oj and oj.count("\n") == 2, oj)
 
+    # 2026-12-22 (review 2026-12-20 C-2, REAPER-PBR-ENCDNS): devices a tunnel's DNS server answers. The router's
+    # resolver asks over the WAN, so they are neither offered its encrypted DNS nor served by it.
+    bad = []
+    for name, kv in CASES:
+        kv = dict(kv, t_mac=B)
+        pol = run("pol", **kv); lan = run("lan", **kv)
+        if served(pol, B) or offered(lan, "lan", B) is not False or (pol + lan).count("-mac " + B) != 1 or "allow-mac " + B in pol: bad.append((name, pol, lan))
+        for mac in (A, C, X):
+            if offered(lan, "lan", mac) is not served(pol, mac): bad.append((name, mac, pol, lan))
+    check("ENCDNS: a tunnel's device is refused and not offered in every DNS Director state, also where a rule keeps it on the router; the others as before", not bad, bad[:1])
+    N0 = dict(dnsfilter_enable_x=0, lan_ipaddr="192.168.50.1", lan_netmask="255.255.255.0")
+    p1 = run("pol", t_net="192.168.50.99/32", **N0)
+    check("ENCDNS: an address no reservation resolves is refused by address", "deny-net 192.168.50.99/32\n" in p1, p1)
+    check("ENCDNS: ... and nothing is offered on the network it lies in (DHCP cannot tell which device will hold it)",
+          run("lan", t_net="192.168.50.99/32", **N0) == "" and run("lan", t_net="192.168.0.0/16", **N0) == "")
+    check("ENCDNS: another network keeps its offer", ",162," in run("lan", t_net="10.20.0.7/32", **N0) and ",162," in run("sdn", t_net="192.168.50.99/32", **N0)
+          and run("sdn", t_net="10.20.0.0/24", **N0) == "" and ",162," in run("lan", t_net="fd00:0:0:0:0:0:0:1/128", **N0))
+
     # the digest: 0 without a DNS Director part, changes with it
     d = lambda **kv: run("dg", **kv).strip()
     d_off = d(dnsfilter_enable_x=0, dnsfilter_mode=CUSTOM, dnsfilter_rulelist=three)
@@ -215,6 +236,9 @@ if r.returncode == 0:
     check("digest: 0 while DNS Director has no part (off, or on with no rule and the LAN served)", d_off == d_none == "00000000", (d_off, d_none))
     check("digest: set by a rule, changed by a rule's mode, set by a global mode that sends the LAN elsewhere",
           len({d_off, d_one, d_chg, d_glob}) == 4 and "00000000" not in (d_one, d_chg, d_glob), (d_one, d_chg, d_glob))
+
+    t = [d(dnsfilter_enable_x=0), d(dnsfilter_enable_x=0, t_mac=A), d(dnsfilter_enable_x=0, t_mac=B), d(dnsfilter_enable_x=0, t_net="192.168.50.99/32"), d(dnsfilter_enable_x=0, t_net="192.168.50.98/32")]
+    check("ENCDNS: the digest follows the tunnels' devices, so dnsmasq is restarted once when they change", len(set(t)) == 5 and t[0] == "00000000", t)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d failure(s)" % len(fails))

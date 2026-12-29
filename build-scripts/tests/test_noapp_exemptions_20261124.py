@@ -70,8 +70,11 @@ check("...and is still asked on start_apply and apply.cgi", wc.count("!reaper_ap
 check("apply.cgi: an apply by GET is refused for every User-Agent (the opt-in decision aside)",
       'if (!strcmp(action_mode, "apply") && !reaper_req_app && reaper_apply_needs_post("apply.cgi")) {' in wc
       and "FROM_BROWSER && reaper_apply_needs_post" not in wc)
-check("web.c never classifies the User-Agent to skip a check (it reads reaper_req_app in two places only)",
-      len(re.findall(r"\breaper_req_app\b", re.sub(r"/\*.*?\*/", "", wc, flags=re.S))) == 2)
+# 2026-12-28 (REAPER-APPDATA): a third read, in the narrow update.cgi handler. It skips no check: without the opt-in
+# the handler answers nothing (and httpd.c never reaches it), so the read ADDS a condition.
+check("web.c never classifies the User-Agent to skip a check (it reads reaper_req_app in three places only)",
+      len(re.findall(r"\breaper_req_app\b", re.sub(r"/\*.*?\*/", "", wc, flags=re.S))) == 3
+      and 'if (!reaper_req_app || !out || strcmp(out, "netdev") != 0)\n\t\treturn;' in wc)
 
 # ---- left alone on purpose
 check("left alone: the app's own reply headers and login reply format", "if(fromapp == FROM_DUTUtil || fromapp == FROM_MyASUS){" in hc

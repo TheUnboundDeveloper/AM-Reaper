@@ -149,7 +149,9 @@ a = svc.find("\nint start_nat_rules(void)\n")
 body = svc[a:svc.find("\nint stop_nat_rules", a)] if a > 0 else svc[a:a + 6000]
 check("start_nat_rules: the redirect is put back right after the table is restored",
       'rule_apply_checking("services", __LINE__, NAT_RULES, ret);\n#ifdef RTCONFIG_MULTILAN_CFG\n\treaper_guest_nat_reassert();' in svc
-      and svc.count("reaper_guest_nat_reassert();") == 1
+      # 2026-12-18 (REAPER-NAT-REASSERT-WANDOWN): one call here and one in stop_nat_rules() - the WAN-down redirect
+      # rules replace the nat table as well (test_nat_reassert_wandown_20261218.py)
+      and svc.count("reaper_guest_nat_reassert();") == 2 and body.count("reaper_guest_nat_reassert();") == 1
       and 0 < svc.find('eval("iptables-restore", NAT_RULES)', a) < svc.find("reaper_guest_nat_reassert();"))
 check("rc.h: prototype", "extern void reaper_guest_nat_reassert(void);" in read("rc/rc.h"))
 

@@ -1,6 +1,6 @@
 # Release Process — from source rung to published firmware
 
-> **Doc status:** current as of **v3.6.5** · 2026-11-02 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
 
 End-to-end path for a Reaper release, and what each workflow checks along the
 way. **Read "Cutting a rung" first** — every release problem we have actually
@@ -15,7 +15,7 @@ hit came from that step being done by hand and missing a piece.
 | | Where | Used for |
 |---|---|---|
 | **CI clean-room** (`public-build.yml`) | GitHub runners, container, from `patches/` only | **The release path.** Builds every model × variant from the published series, so what ships is provably what the repo describes. |
-| **Local** (`build-scripts/build_<model>.sh`) | WSL Ubuntu 20.04, canon clone | Fast iteration, metal validation before a fleet run, and the decomposed image diff (CI vs local) that catches container-only defects. Not the release path. |
+| **Local** (`build-scripts/build_be96u.sh`) | WSL Ubuntu 20.04, canon clone | Fast iteration, metal validation before a fleet run, and the decomposed image diff (CI vs local) that catches container-only defects. Not the release path. |
 
 The buildable tree (Asuswrt-Merlin base + proprietary Broadcom/ASUS prebuilts)
 is not in this repository — CI reconstructs the *source* from `patches/` and
@@ -40,7 +40,7 @@ on a PROD cut and you get a `_BETA` name you notice at once. An opt-*in* marker
 fails the other way round, silently.
 
 The marker is stamped into `EXTENDNO`, which is what the image filename, the
-dashboard version pill, the About page, the stock Firmware Upgrade page and the
+dashboard version pill, the About page, the Firmware page and the
 provenance record all derive from — so there is no second place to keep in step.
 It is uppercase on purpose: it exists to be spotted in a directory listing by
 someone who is not going to open anything, and `_BETA` is the only uppercase run
@@ -80,9 +80,8 @@ One command does all five, plus the sibling fan-out:
 marked claims against the repo and aborts on a mismatch — milliseconds, and it
 runs before anything is exported, so a stale doc is a five-second fix rather than
 something noticed after the rung is pinned. It then runs `cut_rung.sh` (the five
-artifacts above), then ports the rung onto the line's sibling branches (RT-BE86U,
-RT-BE88U and GT-BE98 Pro from `be96u-only`; GT-BE98, GT-BE19000, BQ16 and BQ16 Pro
-from `be96u-102.8`), then handles the
+artifacts above), then ports the rung onto the seven sibling branches from `be96u-only`,
+then handles the
 overlays — **in that order.** Regenerating an overlay before the port produces a
 patch that *reverts* the rung on every sibling, and it applies cleanly, so
 nothing downstream catches it. That is the 2026-08-10 regression, and the order
@@ -133,10 +132,9 @@ Two source-tree hashes are recorded per release, and they are not the same:
   the pinned base yields. **This is what CI computes and compares**, so this is
   the one that must be right. (The vendor WLCSM blob pair in
   `overlays/wlcsm-42015-blobs.tar.gz` lives under `release/src-rt-5.04behnd.4916`,
-  outside both hashed trees; CI copies it over the platform copy of a model whose
-  `spwenc.o` predates the 40585 caller check - the four 3006.102.8 models - while the
-  3006.102.10 models keep the base's 40585 pair, and either way asserts the model's own
-  tree carries both files.)
+  outside both hashed trees; CI would copy it over the platform copy of a model whose
+  `spwenc.o` predates the 40585 caller check. None does on this branch: every model keeps
+  the base's 40585 pair, and CI asserts the model's own tree carries both files.)
 
 They differ only by three vendored `openssh-sftp` `*.md` files that the series'
 doc-hunk exclusion strips. `cut_rung.sh` asserts that nothing else differs — if
@@ -152,7 +150,7 @@ the rung is not shippable.
 2. PROSE              provenance summary + models_note, CHANGELOG section
                       (release notes are extracted from the changelog)
 
-3. COMMIT + HUB       commit the lean repo; push canon AND the line's ported
+3. COMMIT + HUB       commit the lean repo; push canon AND the ported
                       branches to the bare hub -- skipped, the next cut keeps
                       the unpushed local tips (with a NOTE) and the hub lags
 

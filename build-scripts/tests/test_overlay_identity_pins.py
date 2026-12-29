@@ -37,9 +37,16 @@ def gate(d, *models):
 rc, out = gate(OV)
 check("the real overlays pass with the committed pins", rc == 0 and "overlay shape gate: pass" in out, out[-600:])
 pins = open(os.path.join(OV, "identity-pins.txt"), encoding="utf-8").read()
-check("the pins cover the four models that carry identity files inline, and no banner image",
+check("the pins cover the four models that carry identity files inline, and (since 2026-12-20) the banner images",
       all(("%s\t" % m) in pins for m in ("RT-BE86U", "RT-BE88U", "GT-BE98_PRO", "RT-BE92U"))
-      and "_REAPER_Header" not in pins and "release/src-rt/target.mak" in pins and "pktrunner.o\tblob " in pins)
+      and "_REAPER_Header.webp\tblob " in pins and "release/src-rt/target.mak" in pins
+      and "u-boot-2019.07/drivers/net/bcmbca/Makefile\tlines " in pins)
+# REAPER-OVL-BUILDOUT (review 2026-12-20 G-B3, BA8 2026-12-21): the build output the RT-BE88U and GT-BE98 Pro overlays
+# carried is gone, and no pin names it
+check("no overlay and no pin carries build output (pktrunner.o, bcmmcast.o, generate_bundle_itb, airiq, bdmf links)",
+      not any(x in pins for x in ("pktrunner.o", "bcmmcast.o", "generate_bundle_itb", "/airiq/", "bdmf_"))
+      and not any(x in open(os.path.join(OV, "%s.patch" % m), encoding="utf-8", errors="replace").read()
+                  for m in ("RT-BE88U", "GT-BE98_PRO") for x in ("pktrunner.o", "generate_bundle_itb", "/airiq/prebuilt/", "bdmf_")))
 
 work = tempfile.mkdtemp(prefix="ovpins_")
 try:
@@ -55,10 +62,10 @@ try:
         open(p, "w", encoding="utf-8", newline="\n").write(t2)
 
     d = fresh()
-    edit(d, "RT-BE88U", lambda t: re.sub(r"(pktrunner\.o\nindex [0-9a-f]+\.\.)([0-9a-f])", lambda m: m.group(1) + ("1" if m.group(2) != "1" else "2"), t, count=1))
+    edit(d, "RT-BE88U", lambda t: re.sub(r"(RT-BE88U_REAPER_Header\.webp\nnew file mode 100755\nindex [0-9a-f]+\.\.)([0-9a-f])", lambda m: m.group(1) + ("1" if m.group(2) != "1" else "2"), t, count=1))
     rc, out = gate(d, "RT-BE88U")
-    check("a closed object with another blob id fails (identity content CHANGED, with both ids)",
-          rc == 1 and "pktrunner.o: identity content CHANGED from its pin" in out and "was blob " in out, out[-500:])
+    check("a pinned binary with another blob id fails (identity content CHANGED, with both ids)",
+          rc == 1 and "RT-BE88U_REAPER_Header.webp: identity content CHANGED from its pin" in out and "was blob " in out, out[-500:])
 
     d = fresh()
     edit(d, "GT-BE98_PRO", lambda t: t.replace("BWDPI=n DUMP_OOPS_MSG=n", "BWDPI=y DUMP_OOPS_MSG=n", 1))
@@ -66,9 +73,10 @@ try:
     check("a flipped build flag in target.mak fails", rc == 1 and "release/src-rt/target.mak: identity content CHANGED" in out, out[-500:])
 
     d = fresh()
-    edit(d, "RT-BE88U", lambda t: t.replace("bcmmcast.o\nold mode 100644\nnew mode 100755", "bcmmcast.o\nold mode 100644\nnew mode 100644", 1))
+    edit(d, "RT-BE88U", lambda t: t.replace("RT-BE88U_REAPER_Header.webp\nnew file mode 100755", "RT-BE88U_REAPER_Header.webp\nnew file mode 100644", 1))
     rc, out = gate(d, "RT-BE88U")
-    check("a changed file mode fails", rc == 1 and "bcmmcast.o: identity content CHANGED" in out, out[-500:])
+    check("a changed file mode fails (a mode the banner rule allows: only the pin sees it)",
+          rc == 1 and "RT-BE88U_REAPER_Header.webp: identity content CHANGED" in out, out[-500:])
 
     d = fresh()
     extra = ("diff --git a/release/src/router/rc/prebuild/RT-BE88U/evil.o b/release/src/router/rc/prebuild/RT-BE88U/evil.o\n"
@@ -79,18 +87,46 @@ try:
     check("a new identity file nobody pinned fails", rc == 1 and "evil.o: identity file not pinned" in out, out[-500:])
 
     d = fresh()
-    def drop_itb(t):
+    def drop_uboot(t):
         blocks = re.split(r"(?m)^(?=diff --git )", t)
-        return "".join(b for b in blocks if "generate_bundle_itb" not in b.split("\n", 1)[0])
-    edit(d, "RT-BE88U", drop_itb)
-    rc, out = gate(d, "RT-BE88U")
+        return "".join(b for b in blocks if "drivers/net/bcmbca/Makefile" not in b.split("\n", 1)[0])
+    edit(d, "RT-BE86U", drop_uboot)
+    rc, out = gate(d, "RT-BE86U")
     check("a pinned file that left the overlay fails (a model difference vanished)",
-          rc == 1 and "generate_bundle_itb: pinned identity file is no longer in the RT-BE88U overlay" in out, out[-500:])
+          rc == 1 and "bcmbca/Makefile: pinned identity file is no longer in the RT-BE86U overlay" in out, out[-500:])
+
+    # REAPER-OVL-BUILDOUT: each kind of build output is refused by name, before any identity rule could accept it
+    P = "release/src-rt-5.04behnd.4916/"
+    def binblock(path):
+        return ("diff --git a/%s b/%s\nindex 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222\n"
+                "GIT binary patch\nliteral 1\nIcmZpX000310RR91\n\nliteral 1\nIcmZpX000310RR91\n\n" % (path, path))
+    cases = [
+        ("pktrunner.o (a link output)", binblock(P + "bcmdrivers/broadcom/char/pktrunner/impl2/pktrunner.o"), "pktrunner_dep.o"),
+        ("an airiq binary (built on no model)",
+         binblock(P + "bcmdrivers/broadcom/net/wl/impl103/main/components/apps/airiq/prebuilt/arm-glibc/airiq_service"), "RTCONFIG_AIRIQ"),
+        ("an object compiled from open source (a mode change of bcmmcast.o)",
+         "diff --git a/{0} b/{0}\nold mode 100644\nnew mode 100755\n".format(P + "bcmdrivers/opensource/char/mcast/impl1/bcmmcast.o"),
+         "compiled from the open source"),
+        ("the bootloader bundle script",
+         "diff --git a/{0} b/{0}\nindex 1111111..2222222 100755\n--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-a\n+b\n".format(
+             P + "bootloaders/build/work/generate_bundle_itb"), "generate_bundle_itb_base"),
+        ("a bdmf header link turned into a regular file",
+         "diff --git a/{0} b/{0}\ndeleted file mode 120000\nindex 1111111..0000000\n--- a/{0}\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+         "\\ No newline at end of file\n".format(P + "rdp/projects/BCM6813/target/bdmf/framework/bdmf_interface.h"), "symbolic link"),
+    ]
+    for name, block, why in cases:
+        d = fresh()
+        edit(d, "RT-BE88U", lambda t, b=block: t.rstrip("\n") + "\n" + b)
+        rc, out = gate(d, "RT-BE88U")
+        check("build output is refused: " + name, rc == 1 and "build output, not model identity" in out and why in out, out[-600:])
 
     d = fresh(); os.unlink(os.path.join(d, "identity-pins.txt"))
     rc, out = gate(d, "RT-BE86U", "GT-BE98")
-    check("no pin file: a model with identity files fails, one without (GT-BE98) still passes",
-          rc == 1 and "RT-BE86U: 1 problem" in out and "identity-pins.txt is missing" in out and "GT-BE98: OK" in out, out[-500:])
+    # 2026-12-20 (REAPER-OVL-PINIMG): banner images are pinned, so EVERY model has pinned files now - the GT-BE98,
+    # which passed here with no pin file while images were left out, fails like the others
+    check("no pin file: every model fails (each has at least its banner images to pin)",
+          rc == 1 and "RT-BE86U: 1 problem" in out and "GT-BE98: 1 problem" in out and out.count("identity-pins.txt is missing") == 2
+          and "GT-BE98: OK" not in out, out[-500:])
 
     d = fresh()
     edit(d, "GT-BE98_PRO", lambda t: t.replace("BWDPI=n DUMP_OOPS_MSG=n", "BWDPI=y DUMP_OOPS_MSG=n", 1))

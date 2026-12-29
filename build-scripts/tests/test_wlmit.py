@@ -89,6 +89,8 @@ int reaper_secure_dir(const char *path, unsigned int mode);	/* shared/reaper_tmp
 STUB_WLUTILS = r'''
 int wl_iovar_getint(char *ifname, char *iovar, int *val);
 int wl_iovar_setint(char *ifname, char *iovar, int val);	/* 2026-10-16: the node fit's direct move (reaper_bwfloor.c move_to) */
+int wl_ioctl(char *name, int cmd, void *buf, int len);	/* 2026-12-21 (REAPER-BWFLOOR-IOCTL): isup by WLC_GET_UP */
+int wl_iovar_get(char *ifname, char *iovar, void *bufptr, int buflen);	/* ...and dfs_status by its iovar */
 '''
 STUBS_C = r'''
 #include "rc.h"

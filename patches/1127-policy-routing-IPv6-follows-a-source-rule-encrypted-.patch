@@ -1,0 +1,601 @@
+From 370b20a681fda276764af3e055b7fddeeb30200f Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:17 -0500
+Subject: [PATCH] policy routing: IPv6 follows a source rule; encrypted DNS
+ stays inside the tunnel
+
+- A device's IPv6 traffic follows the source rule that routes its IPv4 traffic.
+- Encrypted DNS for devices no longer goes around the tunnel a rule sends them into.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/encdns.c               | 111 ++++++-
+ release/src/router/rc/reaper_pbr.c           | 297 ++++++++++++++++++-
+ release/src/router/www/Reaper_VPNRouting.asp |  10 +-
+ 3 files changed, 409 insertions(+), 9 deletions(-)
+
+diff --git a/release/src/router/rc/encdns.c b/release/src/router/rc/encdns.c
+index 476be93fa93..0335fe1dcb0 100644
+--- a/release/src/router/rc/encdns.c
++++ b/release/src/router/rc/encdns.c
+@@ -48,7 +48,7 @@
+ #define RED_CABUNDLE	"/etc/ssl/certs/ca-certificates.crt"
+ 
+ struct rb {
+-	char b[12288];
++	char b[24576];	/* 2026-12-22: room for the devices of the tunnels (REAPER-PBR-ENCDNS) */
+ 	size_t o;
+ };
+ 
+@@ -228,13 +228,92 @@ static int red_mac_shape(const char *s)
+ 	return 1;
+ }
+ 
+-/* cb(normalised MAC, 1 = rednsd serves it, arg) for every per-device rule; returns the number of rules */
++/* REAPER-PBR-ENCDNS (review 2026-12-20 C-2): the devices whose lookups belong to a tunnel's DNS server (a Policy
++   Routing or VPN Director source rule to a client that uses its own DNS only). The router's resolver asks over the
++   WAN, so its encrypted DNS must not answer them. Part of the same reader, so rednsd and the offer agree: refused and
++   not offered. A source entry no reservation resolves is a network: refused by address, and since DHCP cannot tell
++   which device will hold it, nothing is offered on the network it lies in. */
++struct red_tun {
++	int nm, nn;
++	char mac[256][18];
++	char net[128][48];
++};
++
++static void red_tun_cb(const char *mac, const char *net, void *arg)
++{
++	struct red_tun *t = arg;
++	int i;
++
++	if (mac) {
++		for (i = 0; i < t->nm; i++)
++			if (!strcmp(t->mac[i], mac))
++				return;
++		if (t->nm < 256)
++			snprintf(t->mac[t->nm++], sizeof(t->mac[0]), "%s", mac);
++	} else if (net) {
++		for (i = 0; i < t->nn; i++)
++			if (!strcmp(t->net[i], net))
++				return;
++		if (t->nn < 128)
++			snprintf(t->net[t->nn++], sizeof(t->net[0]), "%s", net);
++	}
++}
++
++static struct red_tun *red_tun_get(void)
++{
++	static struct red_tun t;
++
++	t.nm = t.nn = 0;
++	reaper_pbr_dns_each(red_tun_cb, &t);
++	return &t;
++}
++
++/* does one of those networks lie in, or around, the network the router's address addr is on? */
++static int red_tun_on(const struct red_tun *t, const char *addr)
++{
++	struct in_addr a, m, n;
++	char b[48], *sl;
++	int i, pl;
++
++	if (inet_pton(AF_INET, addr, &a) != 1)
++		return 0;
++	if (strcmp(addr, nvram_safe_get("lan_ipaddr")) || inet_pton(AF_INET, nvram_safe_get("lan_netmask"), &m) != 1)
++		m.s_addr = htonl(0xffffff00u);
++	for (i = 0; i < t->nn; i++) {
++		strcpy(b, t->net[i]);
++		if (!(sl = strchr(b, '/')))
++			continue;
++		*sl++ = 0;
++		pl = atoi(sl);
++		if (pl < 1 || pl > 32 || inet_pton(AF_INET, b, &n) != 1)
++			continue;
++		if (!((a.s_addr ^ n.s_addr) & m.s_addr & htonl(0xffffffffu << (32 - pl))))
++			return 1;
++	}
++	return 0;
++}
++
++static int red_dd_rules(void (*cb)(const char *mac, int ok, void *arg), void *arg, const struct red_tun *t);
++
++/* cb(normalised MAC, 1 = rednsd serves it, arg) for every device with a rule of its own - DNS Director's, then the
++   tunnels'; a tunnel wins over a DNS Director rule that keeps the device on the router. Returns their number. */
+ static int red_dd_each(void (*cb)(const char *mac, int ok, void *arg), void *arg)
++{
++	const struct red_tun *t = red_tun_get();
++	int i, n = red_dd_rules(cb, arg, t);
++
++	for (i = 0; i < t->nm; i++)
++		cb(t->mac[i], 0, arg);
++	return n + t->nm;
++}
++
++static int red_dd_rules(void (*cb)(const char *mac, int ok, void *arg), void *arg, const struct red_tun *t)
+ {
+ 	int n = 0;
+ #ifdef RTCONFIG_DNSFILTER
+ 	char *nv, *nvp, *rule, *name, *mac, *mode, macbuf[18];
+ 	unsigned char ea[ETHER_ADDR_LEN];
++	int i;	/* a tunnel's device: told once, by red_dd_each */
+ 
+ 	if (!nvram_get_int("dnsfilter_enable_x"))
+ 		return 0;
+@@ -249,12 +328,16 @@ static int red_dd_each(void (*cb)(const char *mac, int ok, void *arg), void *arg
+ 		   because DNS Director's text may hold anything after the sixth group */
+ 		if (vstrsep(rule, ">", &name, &mac, &mode) != 3 || !*mode || !red_mac_shape(mac) || !ether_atoe(mac, ea))
+ 			continue;
+-		cb(ether_etoa(ea, macbuf), dnsf_router_ok(safe_atoi(mode)), arg);
++		ether_etoa(ea, macbuf);
++		for (i = 0; i < t->nm && strcmp(t->mac[i], macbuf); i++) ;
++		if (i < t->nm)
++			continue;
++		cb(macbuf, dnsf_router_ok(safe_atoi(mode)), arg);
+ 		n++;
+ 	}
+ 	free(nv);
+ #else
+-	(void)cb; (void)arg;
++	(void)cb; (void)arg; (void)t;
+ #endif
+ 	return n;
+ }
+@@ -331,6 +414,13 @@ static void red_policy(struct rb *r)
+ #endif
+ 	}
+ #endif
++	{	/* the tunnels' networks (REAPER-PBR-ENCDNS) */
++		const struct red_tun *t = red_tun_get();
++		int k;
++
++		for (k = 0; k < t->nn; k++)
++			rb_add(r, "deny-net %s\n", t->net[k]);
++	}
+ }
+ 
+ static int red_enabled(void)
+@@ -553,9 +643,16 @@ static unsigned int red_dd_digest(void)
+ 	unsigned int h = 2166136261u;
+ 	int n = red_dd_each(red_dd_digest_cb, &h), lr = red_dd_refused(nvram_get_int("dnsfilter_mode"));
+ 
+-	if (!n && !lr)
++	const struct red_tun *t = red_tun_get();	/* read again: who the offer leaves out by address */
++	const char *s;
++	int i;
++
++	if (!n && !lr && !t->nn)
+ 		return 0;
+ 	h = (h ^ (unsigned int)lr) * 16777619u;
++	for (i = 0; i < t->nn; i++)
++		for (s = t->net[i]; *s; s++)
++			h = (h ^ (unsigned char)*s) * 16777619u;
+ 	return h ? h : 1;
+ }
+ 
+@@ -614,6 +711,8 @@ void rednsd_dnr_option(FILE *fp, const char *tag, const char *addr, int dd_mode)
+ 	red_dnr_state(st, sizeof(st));
+ 	if (sscanf(st, "%255s %d %d", name, &dot, &doh) != 3 || !(al = red_adn(adn, sizeof(adn), name)))
+ 		return;
++	if (red_tun_on(red_tun_get(), addr))	/* REAPER-PBR-ENCDNS: a device we cannot name must not be offered it */
++		return;
+ 	if (doh) {
+ 		if (!(k = red_dnr_instance(opt + n, sizeof(opt) - n, 1, adn, al, ip, 1)))
+ 			return;
+@@ -672,7 +771,7 @@ static const char *red_dnr_why(const char *want, const char *have)
+ 		return "is withdrawn";
+ 	if (sscanf(want, "%255s %d %d", wn, &wd, &wh) == 3 && sscanf(have, "%255s %d %d", hn, &hd, &hh) == 3 &&
+ 	    !strcmp(wn, hn) && wd == hd && wh == hh)
+-		return "stays offered: the devices it goes to changed (DNS Director)";
++		return "stays offered: the devices it goes to changed (DNS Director or a VPN rule)";
+ 	return "is offered";
+ }
+ 
+diff --git a/release/src/router/rc/reaper_pbr.c b/release/src/router/rc/reaper_pbr.c
+index f527972da7e..c91862e1e0a 100644
+--- a/release/src/router/rc/reaper_pbr.c
++++ b/release/src/router/rc/reaper_pbr.c
+@@ -257,6 +257,19 @@ static int ppbr_dns_exclusive(int code)
+ 	return 0;
+ }
+ 
++/* REAPER-PBR-ENCDNS: the same for a VPN Director rule's target. An OpenVPN client follows VPN Director only with
++ * Redirect set to it. */
++static int ppbr_vd_dns(const char *target)
++{
++	char nv[32];
++	const char *tbl;
++	int code, fc, wg;
++
++	if (!ppbr_target(target, &code, &tbl, &fc, &wg) || !ppbr_dns_exclusive(code)) return 0;
++	snprintf(nv, sizeof(nv), "vpn_client%d_rgw", code);
++	return code > 5 || nvram_get_int(nv) == 2;
++}
++
+ /* REAPER-PBR-DNSX (review 2026-12-13). Which clients get the lookup guard is decided when the script is generated,
+  * from the settings ppbr_dns_exclusive() reads. A change of one of them that no vpnrouting restart follows left the
+  * old guard standing: devices routed to a client that stopped using its own DNS had their lookups refused, and a
+@@ -431,6 +444,122 @@ static int ppbr_selector(char *buf4, char *buf6, size_t buflen,
+ 	return 0;   /* unknown selector type - drop */
+ }
+ 
++/* REAPER-PBR-V6DEV (review 2026-12-20 C-1). A source rule names an IPv4 address, so it wrote an IPv4 mark only and the
++ * device's IPv6 traffic left by the WAN past its tunnel, Kill switch or not. A DHCP reservation says which device
++ * holds the address: its IPv6 traffic gets the same mark by hardware address. An entry that covers the whole main
++ * network takes all IPv6 from the main bridge. Every target, not the tunnels alone: a device kept on the WAN by a
++ * rule above a wider one must keep its IPv6 there as well. Where no reservation names the device the entry stays IPv4
++ * only, and the script records it (PPBR_DIR/v4only, read by the page). */
++
++/* is this IPv4 address inside "a.b.c.d[/n]"? */
++static int ppbr_v4_in(const char *ip, const char *net)
++{
++	char b[32], *sl;
++	struct in_addr a, m;
++	int pl = 32;
++
++	if (!ip || strlen(net) >= sizeof(b)) return 0;
++	strcpy(b, net);
++	if ((sl = strchr(b, '/')) != NULL) { *sl = 0; pl = atoi(sl + 1); }
++	if (pl < 0 || pl > 32 || inet_pton(AF_INET, ip, &a) != 1 || inet_pton(AF_INET, b, &m) != 1) return 0;
++	return pl == 0 || ((ntohl(a.s_addr) ^ ntohl(m.s_addr)) >> (32 - pl)) == 0;
++}
++
++static int ppbr_v4_single(const char *net)
++{
++	const char *sl = strchr(net, '/');
++	return !sl || atoi(sl + 1) == 32;
++}
++
++/* the reservations in force on the main network; malloc'd. The own list counts only while its switch is on. */
++static char *ppbr_resv(void)
++{
++	return nvram_get_int("dhcp_static_x") == 1 ? reaper_resv_all() : strdup(reaper_resv_ext());
++}
++
++/* the next usable record of a reservation list: its MAC (capitals) and address, or NULL at the end */
++static char *ppbr_resv_next(char **p, char **ip)
++{
++	char *rec;
++	struct in_addr a;
++	int i;
++
++	while (*p && (rec = strsep(p, "<")) != NULL) {
++		if (strlen(rec) < 19 || rec[17] != '>') continue;
++		rec[17] = 0;
++		*ip = rec + 18;
++		(*ip)[strcspn(*ip, ">")] = 0;
++		if (!ppbr_mac_shape(rec) || inet_pton(AF_INET, *ip, &a) != 1) continue;
++		for (i = 0; i < 17; i++) rec[i] = toupper((unsigned char)rec[i]);
++		return rec;
++	}
++	return NULL;
++}
++
++/* does the entry cover the whole main network? */
++static int ppbr_v4_lan(const char *net)
++{
++	struct in_addr a, m, lo, hi;
++	char l[16], h[16];
++
++	if (inet_pton(AF_INET, nvram_safe_get("lan_ipaddr"), &a) != 1 || inet_pton(AF_INET, nvram_safe_get("lan_netmask"), &m) != 1)
++		return 0;
++	lo.s_addr = a.s_addr & m.s_addr;
++	hi.s_addr = a.s_addr | ~m.s_addr;
++	return inet_ntop(AF_INET, &lo, l, sizeof(l)) && inet_ntop(AF_INET, &hi, h, sizeof(h)) && ppbr_v4_in(l, net) && ppbr_v4_in(h, net);
++}
++
++/* The IPv6 marks of one IPv4 source entry. Returns 1 when they cover every device the entry names. */
++static int ppbr_v6_lines(FILE *f, const char *ent, int code)
++{
++	char *list, *p, *mac, *ip;
++	int hit = 0;
++
++	if (ppbr_v4_lan(ent)) {
++		fprintf(f, "pbr_rule ip6tables -t mangle -A $C6 -i \"$PBRLAN\" -m mark --mark 0x0/$MASK -j MARK --set-xmark 0x%X0000/$MASK\n", code);
++		return 1;
++	}
++	p = list = ppbr_resv();
++	while ((mac = ppbr_resv_next(&p, &ip)) != NULL) {
++		if (!ppbr_v4_in(ip, ent)) continue;
++		fprintf(f, "pbr_rule ip6tables -t mangle -A $C6 -i \"$PBRLAN\" -m mark --mark 0x0/$MASK -m mac --mac-source %s -j MARK --set-xmark 0x%X0000/$MASK\n", mac, code);
++		hit = 1;
++	}
++	free(list);
++	return hit && ppbr_v4_single(ent);
++}
++
++/* add a word to a blank-separated list, once, whole or not at all */
++static void ppbr_word(char *out, size_t ol, const char *w)
++{
++	size_t l = strlen(out), n = strlen(w);
++	const char *q = out;
++
++	while ((q = strstr(q, w)) != NULL) {
++		if ((q == out || q[-1] == ' ') && (q[n] == ' ' || !q[n])) return;
++		q += n;
++	}
++	if (l + n + 2 <= ol) snprintf(out + l, ol - l, "%s%s", l ? " " : "", w);
++}
++
++/* what the IPv6 marks were built from: who holds which address, the main network, IPv6 on or off */
++static unsigned int ppbr_resv_digest(void)
++{
++	unsigned int h = 2166136261u;
++	char *list, *p, *mac, *ip, b[80];
++	const char *s;
++
++	snprintf(b, sizeof(b), "%s/%s/%d", nvram_safe_get("lan_ipaddr"), nvram_safe_get("lan_netmask"), ipv6_enabled() ? 1 : 0);
++	for (s = b; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
++	p = list = ppbr_resv();
++	while ((mac = ppbr_resv_next(&p, &ip)) != NULL) {
++		for (s = mac; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
++		for (s = ip; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
++	}
++	free(list);
++	return h;
++}
++
+ /* the blog skip-list helpers the generated script uses (P6). add: record
+  * whether the entry pre-existed so teardown only removes what we added. */
+ static void ppbr_emit_skip_helpers(FILE *f)
+@@ -657,6 +786,9 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 	int wg_lanwide = 0;          /* a WG rule with a non-source selector (P6) */
+ 	int wg_rules = 0;
+ 	char wantbuf[2048] = "";    /* the bypass entries the new config wants (v3.3.4 prune) */
++	static char v4said[2048];    /* REAPER-PBR-V6DEV: what the log line below last named */
++	char v4only[2048] = "";      /* the source entries whose devices' IPv6 the rule cannot reach */
++	char v4br[2048] = "";        /* of those: one address per entry whose tunnel answers its own lookups, Kill switch on */
+ 
+ 	memset(used, 0, sizeof(used));
+ 	memset(used_fc, 0, sizeof(used_fc));
+@@ -728,7 +860,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 		  "  while $T -D " REAPER_HOOK_IN " -j REAPER_PBRD 2>/dev/null; do :; done\n"
+ 		  "  $T -F REAPER_PBRD 2>/dev/null; $T -X REAPER_PBRD 2>/dev/null\n"
+ 		  "done\n"
+-		  "rm -f " PPBR_DIR "/expect " PPBR_DIR "/expect_rules " PPBR_DIR "/expect_rules6 " PPBR_DIR "/failcount\n"
++		  "rm -f " PPBR_DIR "/expect " PPBR_DIR "/expect_rules " PPBR_DIR "/expect_rules6 " PPBR_DIR "/failcount " PPBR_DIR "/v4only " PPBR_DIR "/resv " PPBR_DIR "/resv.asked\n"
+ 		  "exit 0\n");
+ 		fclose(f);
+ 		if (rename(tmp, path) != 0) { unlink(tmp); return 0; }
+@@ -816,6 +948,14 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 					fprintf(rb, "pbr_rule iptables -t mangle -A $C4 -m mark --mark 0x0/$MASK %s -j MARK --set-xmark 0x%X0000/$MASK\n",
+ 					        sel4, code);
+ 				}
++				if (sel4[0] && !strcmp(seltype, "src") && !ppbr_v6_lines(rb, ent, code) && code != 11) {
++					ppbr_word(v4only, sizeof(v4only), ent);
++					if (tbl && fc && ppbr_dns_exclusive(code)) {
++						char ab[32];
++						snprintf(ab, sizeof(ab), "%.*s", (int)strcspn(ent, "/"), ent);
++						ppbr_word(v4br, sizeof(v4br), ppbr_v4_in(nvram_safe_get("lan_ipaddr"), ent) ? "lan" : ab);
++					}
++				}
+ 				if (sel6[0]) {
+ 					if (!strncmp(sel6, "-m set", 6))
+ 						/* only when the v6 set exists (see ppbr_selector) */
+@@ -848,6 +988,14 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 		free(list);
+ 	}
+ 
++	/* said once per state, and not for the recovery script (built from the previous list) */
++	if (!ipv6_enabled()) v4only[0] = '\0';
++	if (strcmp(path, PPBR_ROLLBACK ".rules")) {
++		if (v4only[0] && strcmp(v4only, v4said))
++			reaper_log(LOG_WARNING, "reaper_pbr", "IPv4 only: the IPv6 traffic of %.300s does not follow its rule, because no DHCP reservation names every device - reserve the address or use a MAC rule", v4only);
++		strlcpy(v4said, v4only, sizeof(v4said));
++	}
++
+ 	/* ---- swap-in (v3.3.4, review R07 second half) ----
+ 	 * The new chain is built under the name the live chain does NOT have
+ 	 * (REAPER_PBR <-> REAPER_PBR_N), complete with its selector rules, and
+@@ -1088,6 +1236,9 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 		  "_pg() {\n"
+ 		  "  _g=\"-A REAPER_PBRD -m mark --mark 0x${1}0000/" PPBR_MASK " -p udp -m udp --dport 53 -j REJECT\n"
+ 		  "-A REAPER_PBRD -m mark --mark 0x${1}0000/" PPBR_MASK " -p tcp -m tcp --dport 53 -j REJECT --reject-with tcp-reset\n"
++		  /* REAPER-PBR-ENCDNS (review 2026-12-20 C-2): the router's own encrypted DNS too. rednsd itself refuses the
++		   * device on 853 and 443 (rc/encdns.c red_tun_get); this closes the seconds before it has the new list. */
++		  "-A REAPER_PBRD -m mark --mark 0x${1}0000/" PPBR_MASK " -p tcp -m tcp --dport 853 -j REJECT --reject-with tcp-reset\n"
+ 		  "\"\n"
+ 		  "}\n");
+ 		for (i = 1; i <= 10; i++) {
+@@ -1099,6 +1250,22 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 				fprintf(f, "; _g4=\"$_g4$_g\"");
+ 			fputc('\n', f);
+ 		}
++		/* REAPER-PBR-V6DEV: an IPv4-only entry whose tunnel answers its own lookups, Kill switch on: nothing marks its
++		 * device's IPv6, so IPv6 lookups to the router are refused from the whole bridge the address is on. Every
++		 * device there asks over IPv4 instead. */
++		if (v4br[0])
++			fprintf(f,
++			  "_pbs=''\n"
++			  "for _a in %s; do\n"
++			  "  if [ \"$_a\" = lan ]; then _b=\"$PBRLAN\"; else _b=\"$(ip -4 route get \"$_a\" 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | head -1)\"; fi\n"
++			  "  case \"$_b\" in br[0-9]*) ;; *) continue;; esac\n"
++			  "  case \" $_pbs \" in *\" $_b \"*) continue;; esac\n"
++			  "  _pbs=\"$_pbs $_b\"\n"
++			  "  _g6=\"$_g6-A REAPER_PBRD -i $_b -p udp -m udp --dport 53 -j REJECT\n"
++			  "-A REAPER_PBRD -i $_b -p tcp -m tcp --dport 53 -j REJECT --reject-with tcp-reset\n"
++			  "-A REAPER_PBRD -i $_b -p tcp -m tcp --dport 853 -j REJECT --reject-with tcp-reset\n"
++			  "\"\n"
++			  "done\n", v4br);
+ 		fprintf(f,
+ 		  "for T in iptables ip6tables; do\n"
+ 		  "  case $T in iptables) _g=\"$_g4\";; *) _g=\"$_g6\";; esac\n"
+@@ -1115,6 +1282,7 @@ static int ppbr_gen(const char *path, int teardown_only, const ppbr_cfg_t *cfg)
+ 		 * line is data, whatever a setting holds (ppbr_dnsx_add keeps it to one line). */
+ 		ppbr_dnsx_line(dx, sizeof(dx));
+ 		fprintf(f, "cat > " PPBR_DIR "/dnsx <<'REAPERDNSXEOF'\n%s\nREAPERDNSXEOF\n", dx);
++		fprintf(f, "echo '%s' > " PPBR_DIR "/v4only\necho %08x > " PPBR_DIR "/resv\nrm -f " PPBR_DIR "/resv.asked\n", v4only, ppbr_resv_digest());
+ 	}
+ 
+ 	fprintf(f,
+@@ -1346,6 +1514,133 @@ void reaper_pbr_dns_refresh(void)
+ 	file_unlock(lock);
+ }
+ 
++/* REAPER-PBR-ENCDNS (review 2026-12-20 C-2). Do this device's lookups belong to a tunnel's DNS server? Policy Routing
++ * first (its first matching rule decides, as in the mark chain), then VPN Director (its WAN rules win, as in the
++ * DNSVPN chains). ip may be NULL: a device known by its hardware address only. */
++static int ppbr_dns_tunnel(const char *rl, const char *vd, const char *mac, const char *ip)
++{
++	char *b, *p, *rec, *en, *desc, *type, *val, *proto, *port, *tg, *src, *dst, *ent;
++	const char *tbl;
++	int code, fc, wg, hit = -1, wan = 0;
++
++	p = b = strdup(rl);
++	while (hit < 0 && p && (rec = strsep(&p, "<")) != NULL) {
++		int m = 0;
++		if (vstrsep(rec, ">", &en, &desc, &type, &val, &proto, &port, &tg) != 7 || strcmp(en, "1") || !ppbr_target(tg, &code, &tbl, &fc, &wg))
++			continue;
++		if (!strcmp(type, "mac")) m = !strcasecmp(val, mac);
++		else if (!strcmp(type, "src"))
++			while (!m && (ent = strsep(&val, ",")) != NULL)
++				m = ppbr_v4_in(ip, ent + strspn(ent, " "));
++		if (m) hit = ppbr_dns_exclusive(code);
++	}
++	free(b);
++	if (hit >= 0 || !ip) return hit > 0;
++	p = b = strdup(vd);
++	while (p && (rec = strsep(&p, "<")) != NULL) {
++		if (vstrsep(rec, ">", &en, &desc, &src, &dst, &tg) != 5 || atoi(en) == 0 || !*src || *dst || !ppbr_v4_in(ip, src))
++			continue;
++		if (!strcmp(tg, "WAN")) wan = 1;
++		else if (ppbr_vd_dns(tg)) hit = 1;
++	}
++	free(b);
++	return hit > 0 && !wan;
++}
++
++/* one source entry of a tunnel that answers its devices' lookups: told as a network unless a reservation already
++ * names its one device */
++static void ppbr_dns_net(const char *ent, void (*cb)(const char *mac, const char *net, void *arg), void *arg)
++{
++	char norm[64], *list, *p, *mac, *ip;
++	int known = 0;
++
++	ent += strspn(ent, " ");
++	if (strchr(ent, ':') ? !ppbr_norm_v6(ent, norm, sizeof(norm)) : !ppbr_norm_v4(ent, norm, sizeof(norm)))
++		return;
++	if (!strchr(ent, ':') && ppbr_v4_single(ent)) {
++		p = list = ppbr_resv();
++		while (!known && (mac = ppbr_resv_next(&p, &ip)) != NULL)
++			known = ppbr_v4_in(ip, ent);
++		free(list);
++	}
++	if (!known) cb(NULL, norm, arg);
++}
++
++/* Who must not use the router's encrypted DNS because a tunnel's DNS server answers them: cb(mac, NULL) for a device
++ * known by its hardware address (a MAC rule, or a source rule on a reserved address), cb(NULL, network) for a source
++ * entry no reservation resolves. rc/encdns.c turns them into rednsd's deny list and the DHCP option 162 offer. */
++void reaper_pbr_dns_each(void (*cb)(const char *mac, const char *net, void *arg), void *arg)
++{
++	char *rl, *vd, *b, *p, *rec, *en, *desc, *type, *val, *proto, *port, *tg, *src, *dst, *ent, *resv, *q, *mac, *ip;
++	const char *tbl;
++	int i, code, fc, wg;
++
++	for (i = 1; i <= 10 && !ppbr_dns_exclusive(i); i++) ;
++	if (i > 10) return;			/* no client answers its devices' lookups: nothing to tell */
++	rl = strdup(nvram_match("reaper_pbr_enable", "1") ? reaper_pbr_rl_get() : "");
++	if ((vd = malloc(8000)) != NULL)
++		amvpn_get_policy_rules(-1, vd, 8000, VPNDIR_PROTO_OPENVPN);
++	if (!rl || !vd) { free(rl); free(vd); return; }
++
++	q = resv = ppbr_resv();
++	while ((mac = ppbr_resv_next(&q, &ip)) != NULL)
++		if (ppbr_dns_tunnel(rl, vd, mac, ip)) cb(mac, NULL, arg);
++	free(resv);
++
++	p = b = strdup(rl);
++	while (p && (rec = strsep(&p, "<")) != NULL) {
++		if (vstrsep(rec, ">", &en, &desc, &type, &val, &proto, &port, &tg) != 7 || strcmp(en, "1")
++		    || !ppbr_target(tg, &code, &tbl, &fc, &wg) || !ppbr_dns_exclusive(code))
++			continue;
++		if (!strcmp(type, "mac") && ppbr_mac_shape(val)) {
++			char up[18];
++			int known = 0;
++			for (i = 0; i < 18; i++) up[i] = toupper((unsigned char)val[i]);
++			q = resv = ppbr_resv();
++			while (!known && (mac = ppbr_resv_next(&q, &ip)) != NULL)
++				known = !strcmp(mac, up);
++			free(resv);
++			if (!known && ppbr_dns_tunnel(rl, vd, up, NULL)) cb(up, NULL, arg);
++		} else if (!strcmp(type, "src"))
++			while ((ent = strsep(&val, ",")) != NULL)
++				ppbr_dns_net(ent, cb, arg);
++	}
++	free(b);
++	p = b = strdup(vd);
++	while (p && (rec = strsep(&p, "<")) != NULL)
++		if (vstrsep(rec, ">", &en, &desc, &src, &dst, &tg) == 5 && atoi(en) != 0 && *src && !*dst && ppbr_vd_dns(tg))
++			ppbr_dns_net(src, cb, arg);
++	free(b);
++	free(rl);
++	free(vd);
++}
++
++/* REAPER-PBR-V6DEV: end of every dnsmasq start, which is where a changed reservation lands. The IPv6 marks name the
++ * devices the reservations named when the script was built: when they differ, rc is asked once per state for the same
++ * rebuild the watchdog asks for. In the background: the caller may be rc itself. */
++void reaper_pbr_resv_sync(void)
++{
++	char now[16], b[32] = "";
++	struct stat st;
++	time_t t;
++
++	if (!nvram_match("reaper_pbr_active", "1") || !strstr(reaper_pbr_rl_get(), ">src>")
++	    || f_read_string(PPBR_DIR "/resv", b, sizeof(b)) <= 0)
++		return;
++	snprintf(now, sizeof(now), "%08x", ppbr_resv_digest());
++	if (!strncmp(b, now, 8)) return;
++	b[0] = '\0';
++	f_read_string(PPBR_DIR "/resv.asked", b, sizeof(b));
++	/* REAPER-PBR-RESV-REASK (2026-12-27): asked for this state already - unless that was 5 minutes ago or more (or the
++	 * clock was set back since) and the rules still are not built for it: that request was lost, ask again. A build
++	 * and the teardown take the mark away. */
++	t = time(NULL);
++	if (!strncmp(b, now, 8) && stat(PPBR_DIR "/resv.asked", &st) == 0 && t >= st.st_mtime && t - st.st_mtime < 300) return;
++	f_write_string(PPBR_DIR "/resv.asked", now, 0, 0600);
++	logmessage("reaper_pbr", "a DHCP reservation, the LAN address or the IPv6 switch changed - asking for the rules to be rebuilt");
++	(void)(system("(sleep 1; service start_vpnrouting0) >/dev/null 2>&1 &") == 0);
++}
++
+ /* Run the recovery script from rc, then put the DNS lines back in step with the list it restored. PBR_RC
+  * keeps the script from asking rc for that rebuild itself (it does when cron runs it at the deadline): rc is
+  * the caller here and would be waiting on its own answer. locked = the caller already holds VPNROUTING_LOCK. */
+diff --git a/release/src/router/www/Reaper_VPNRouting.asp b/release/src/router/www/Reaper_VPNRouting.asp
+index 7ab7397c0e4..5967a01351f 100644
+--- a/release/src/router/www/Reaper_VPNRouting.asp
++++ b/release/src/router/www/Reaper_VPNRouting.asp
+@@ -34,6 +34,7 @@ h1,h2,h3{font-family:var(--hdr);letter-spacing:.04em;color:var(--bone);margin:0}
+ .statuspill.off{color:var(--steel);border-color:var(--line-soft)}
+ /* R14 (review 2026-09-12, owner call 2026-09-13): the Status column is the TARGET's state; while the rule itself is off, or the master switch is, it is not a live verdict - grey it */
+ .st.idle{opacity:.4}
++.v4n{color:var(--amber);font-size:11.5px;line-height:1.35;margin-top:3px;white-space:normal}
+ .mastertg{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--bone)}
+ .lede{max-width:80ch;margin:6px 0 16px;position:relative;padding-right:40px}
+ .lede b{color:var(--bone);font-weight:600}
+@@ -321,7 +322,12 @@ var WKS=[0,0,0,0,0], OKS=[0,0,0,0,0];   /* v3.1.3: each client's Killswitch (wgc
+    or VPN Director), 1 = only the routes its server pushes (Redirect No), 2 = TAP (its routing table is never filled,
+    so a rule to it has no effect). Since the same day "oks" is the EFFECTIVE Killswitch (0 in modes 1 and 2). */
+ var OMODE=[0,0,0,0,0];
+-function cfgArrays(j){ if(j.wg)WGON=j.wg; if(j.ov)OVON=j.ov; if(j.wks)WKS=j.wks; if(j.oks)OKS=j.oks; if(j.omode)OMODE=j.omode; }
++function cfgArrays(j){ if(j.wg)WGON=j.wg; if(j.ov)OVON=j.ov; if(j.wks)WKS=j.wks; if(j.oks)OKS=j.oks; if(j.omode)OMODE=j.omode; if(j.v4only!==undefined)V4ONLY=String(j.v4only).split(' '); }
++var V4ONLY=[];   /* source entries whose device's IPv6 the running rules cannot reach (rc/reaper_pbr.c) */
++function v4Note(r){
++  if(r.seltype!=='src' || !r.en || !masterOn || r.target==='WAN') return '';
++  return (r.selval||'').split(',').some(function(e){ e=e.trim(); return e && V4ONLY.indexOf(e)>=0; }) ? '<div class="v4n">'+esc(`<#RVR_115#>`)+'</div>' : '';
++}
+ function renderTargets(){
+   var sel=document.getElementById('e_target'); if(!sel) return;
+   for(var i=0;i<sel.options.length;i++){ var o=sel.options[i], v=o.value, m, show=true;
+@@ -375,7 +381,7 @@ function render(){
+     tr.innerHTML =
+       '<td><span class="tg'+(r.en?' on':'')+'" data-i="'+idx+'"></span></td>'+
+       '<td>'+ (r.desc? esc(r.desc) : '<span style="color:var(--steel)">&mdash;</span>') +'</td>'+
+-      '<td class="sel">'+ selText(r) +'</td>'+
++      '<td class="sel">'+ selText(r) + v4Note(r) +'</td>'+
+       '<td><span class="tgt '+tgtClass(r.target)+'"'+'>'+ tgtLabel(r.target) +'</span></td>'+
+       '<td>'+ ((r.en && masterOn) ? tgtStatus(r) : tgtStatus(r).replace('class="st', 'class="st idle')) +'</td>'+
+       '<td style="white-space:nowrap"><button class="rowedt" data-e="'+idx+'">'+esc(`<#CTL_modify#>`)+'</button><button class="rowdel" data-d="'+idx+'">&times;</button></td>';
+-- 
+2.25.1
+

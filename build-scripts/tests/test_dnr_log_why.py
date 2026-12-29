@@ -53,7 +53,7 @@ try:
     if r.returncode == 0:
         def w(want, have):
             return subprocess.run([x, want, have], capture_output=True, text=True).stdout.strip()
-        STAY = "stays offered: the devices it goes to changed (DNS Director)"
+        STAY = "stays offered: the devices it goes to changed (DNS Director or a VPN rule)"
         N = "myhome.asuscomm.com"
         CASES = [
             ("nothing to publish any more", "", N + " 1 1", "is withdrawn"),

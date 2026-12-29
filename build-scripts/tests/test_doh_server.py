@@ -410,6 +410,10 @@ static void rb_add(struct rb *r, const char *fmt, ...) { (void)r; (void)fmt; }
 /* REAPER-DNR-STEP (2026-11-22): no DNS Director part in this harness - test_dnr_policy_step.py runs the real reader */
 static int red_dd_each(void (*cb)(const char *mac, int ok, void *arg), void *arg) { (void)cb; (void)arg; return 0; }
 static int red_dd_refused(int mode) { (void)mode; return 0; }
+/* 2026-12-22 (REAPER-PBR-ENCDNS): no tunnel answers a device here; that side is in test_dnr_policy_step.py */
+struct red_tun { int nm, nn; char mac[1][18]; char net[1][48]; };
+static struct red_tun *red_tun_get(void) { static struct red_tun t; return &t; }
+static int red_tun_on(const struct red_tun *t, const char *addr) { (void)addr; return t->nn; }
 ''' % {"dir": tmp.replace("\\", "/"), "ca": P("good.pem")} + rcfn + dnr + r'''
 int main(int argc, char **argv) {
   NA = argc; NV = argv; RED_CERT = nvram_safe_get("t_cert"); RED_KEY = nvram_safe_get("t_key");

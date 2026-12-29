@@ -115,6 +115,8 @@ try:
           'notify_rc("start_reaper_fw_lists");' in web and 'if (access(RPBR_LISTS_SCRIPT, F_OK) != 0) {' in web and "E_NOLISTS" in web)
     check("both verbs sit behind the request-token gate of the handler (source order)",
           web.index("int why = reaper_gate();", web.index("\ndo_reaper_pbr_cgi(char *url, FILE *stream)")) < web.index('if (strcmp(action, "lists") == 0) {') < web.index('if (strcmp(action, "lists_update") == 0) {'))
+except SystemExit:
+    pass	# nothing left to run; the failed check is reported below, with exit 1
 finally:
     shutil.rmtree(td, ignore_errors=True)
 

@@ -151,6 +151,8 @@ int main(int argc, char **argv)
     s = script("lf.sh", "#!/bin/sh\necho hi\n")
     _, r = run(s, "lf", 0, "crlf")
     check("Unix line endings are not flagged", "crlf=0" in r.stdout, r.stdout)
+except SystemExit:
+    pass	# nothing left to run; the failed check is reported below, with exit 1
 finally:
     time.sleep(0.2)
     shutil.rmtree(work, ignore_errors=True)

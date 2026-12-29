@@ -1,0 +1,454 @@
+From 64666fd061bcfc7694ebb6d156d8bbdf74f56886 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:11 -0500
+Subject: [PATCH] gatekeeper: Internet-only and guest-pass devices reach only
+ the router's basic services
+
+- Such a device gets DNS, DHCP and time from the router and nothing else, with a per-device
+  allowance.
+- An AiMesh node is exempt only while it is online.
+- The daemon's self-check does less work at the same pace.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/gkd/Makefile      |   7 ++
+ release/src/router/gkd/gkd.c         | 119 +++++++++++++++++++++------
+ release/src/router/rc/gatekeeper.c   |  88 ++++++++++++++++++--
+ release/src/router/www/Reaper_GK.asp |   8 +-
+ 4 files changed, 186 insertions(+), 36 deletions(-)
+
+diff --git a/release/src/router/gkd/Makefile b/release/src/router/gkd/Makefile
+index f55e1abedbc..c8ca6b70253 100644
+--- a/release/src/router/gkd/Makefile
++++ b/release/src/router/gkd/Makefile
+@@ -21,6 +21,13 @@ CFLAGS += -I$(SRCBASE)/shared/bcmwifi/include -DTYPEDEF_FLOAT_T
+ CFLAGS += -I$(SRCBASE)/common/include
+ endif
+ 
++# REAPER-GKD-EB3 (T2 2026-12-21): wlioctl.h for the association list asked of the driver (WLC_GET_ASSOCLIST) - the
++# paths and defines rc builds the same header with (rc/Makefile)
++ifeq ($(HND_ROUTER_AX),y)
++CFLAGS += -DWL11AC_80P80 -DWL11AC_160 -DBCMDONGLEHOST
++CFLAGS += -I$(SRCBASE)/../components/proto/include -I$(SRCBASE)/../components/wlioctl/include -I$(SRCBASE)/../components/math/include
++endif
++
+ OBJS = gkd.o
+ 
+ all: gkd
+diff --git a/release/src/router/gkd/gkd.c b/release/src/router/gkd/gkd.c
+index c76b0b7f1d1..46506982bf6 100644
+--- a/release/src/router/gkd/gkd.c
++++ b/release/src/router/gkd/gkd.c
+@@ -40,6 +40,8 @@
+ #include <shared.h>
+ #include <json.h>	/* json-c (REAPER-GK-MESHBAND); Makefile adds -I$(TOP)/json-c */
+ #include <reaper_alert.h>	/* 2026-12-09 Alerts (REAPER-ALERTS): a new device */
++#include <wlioctl.h>	/* REAPER-GKD-EB3: WLC_GET_ASSOCLIST, struct maclist */
++#include <wlutils.h>	/* REAPER-GKD-EB3: wl_ioctl() (libshared) */
+ 
+ #define GK_DIR        "/tmp/gk"
+ #define SEEN_TSV      GK_DIR "/seen.tsv"
+@@ -49,6 +51,8 @@
+ #define POLL_SECS     10
+ #define WL_REFRESH    3        /* assoclist sweep every POLL_SECS * WL_REFRESH */
+ #define HEAL_EVERY    3        /* self-heal probe every POLL_SECS * HEAL_EVERY (v1.7.1 L5) */
++#define GK_MAXSTA     256      /* REAPER-GKD-EB3: stations one interface can report in one association list */
++#define GK_PRES_EVERY 3        /* the node presence look every POLL_SECS * GK_PRES_EVERY (REAPER-AIMESH-PRESENCE) */
+ #define MAX_DEV       512      /* v2.6.3: was 256; the rule list itself is no longer size-capped */
+ #define DEV_TTL       (24*3600) /* evict a device unseen this long (v1.7.1 L4) */
+ #define LEASE_DIR     "/var/lib/misc"   /* dnsmasq.leases + dnsmasq-<sdn>.leases (v2.6.2) */
+@@ -209,7 +213,12 @@ static void scan_arp(long now)
+ static void scan_ndp(long now)
+ {
+ 	/* IPv6-only devices never show in ARP; merge the v6 neighbour table. */
+-	FILE *p = reaper_popen_bounded("ip -6 neigh show 2>/dev/null", 6, NULL);	/* review 2026-11-17 (D-3): time-limited */
++	FILE *p;
++	/* REAPER-GKD-EB3 (review 2026-12-20 P-06): with IPv6 switched off there is no neighbour table worth a shell and an
++	 * `ip` every 10 s (link-local entries are skipped below anyway) */
++	if (nvram_match("ipv6_service", "disabled"))
++		return;
++	p = reaper_popen_bounded("ip -6 neigh show 2>/dev/null", 6, NULL);	/* review 2026-11-17 (D-3): time-limited */
+ 	char line[256], ex[256];
+ 	if (!p) return;
+ 	gk_exempt_load(ex, sizeof(ex));
+@@ -406,26 +415,39 @@ static void scan_wl(void)
+ 	for (i = 0; i < ndev; i++) devs[i].wl_hit = devs[i].mesh_hit = 0;
+ 	while ((e = readdir(dh)) != NULL) {
+ 		int unit = -1, sub = -1;
+-		char cmd[128], line[128];
+-		FILE *p;
+ 		if (sscanf(e->d_name, "wl%d.%d", &unit, &sub) != 2 &&
+ 		    sscanf(e->d_name, "wl%d", &unit) != 1)
+ 			continue;
+ 		if (strchr(e->d_name, ':')) continue;
+-		/* hardening (S6): d_name reaches a shell via popen() below; the sscanf
++		/* hardening (S6): d_name reached a shell via popen() here (an ioctl now, REAPER-GKD-EB3 - kept as is); the sscanf
+ 		 * only prefix-matches "wl%d", so reject any name bearing a char outside
+ 		 * a safe set (rmcpd anchors ^wl[0-9]+(\.[0-9]+)?$ for the same scan). */
+ 		if (e->d_name[strspn(e->d_name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")] != '\0')
+ 			continue;
+-		snprintf(cmd, sizeof(cmd), "wl -i %s assoclist 2>/dev/null", e->d_name);
+-		p = reaper_popen_bounded(cmd, 8, NULL);	/* review 2026-11-17 (D-3): 8 s, then the command is killed */
+-		if (!p) continue;
+-		while (fgets(line, sizeof(line), p)) {
+-			char mac[64];
+-			if (sscanf(line, "assoclist %63s", mac) != 1) continue;
+-			if (!valid_mac(mac)) continue;
+-			{
+-				dev_t_gk *d = find_dev(mac);
++		/* REAPER-GKD-EB3 (review 2026-12-20 P-06): the driver's association list asked directly (WLC_GET_ASSOCLIST) - the
++		 * list `wl -i <if> assoclist` prints, without a shell and a `wl` per interface every 30 s (18 process starts a
++		 * round on a router with nine networks). An interface that is down answers with an error and adds nothing, as
++		 * the command printed nothing for it. */
++		{
++			static unsigned char mbuf[sizeof(struct maclist) + GK_MAXSTA * sizeof(struct ether_addr)];
++			struct maclist *ml = (struct maclist *)mbuf;
++			unsigned int k, cnt;
++
++			memset(mbuf, 0, sizeof(mbuf));
++			ml->count = GK_MAXSTA;
++			if (wl_ioctl(e->d_name, WLC_GET_ASSOCLIST, ml, sizeof(mbuf)) != 0)
++				continue;
++			cnt = ml->count;
++			if (cnt > GK_MAXSTA)
++				cnt = GK_MAXSTA;
++			for (k = 0; k < cnt; k++) {
++				const unsigned char *a = (const unsigned char *)&ml->ea[k];
++				char mac[18];
++				dev_t_gk *d;
++
++				snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", a[0], a[1], a[2], a[3], a[4], a[5]);
++				if (!valid_mac(mac)) continue;
++				d = find_dev(mac);
+ 				if (d) {
+ 					snprintf(d->band, sizeof(d->band), "%s", unit_band(unit));
+ 					d->wired = 0;
+@@ -433,7 +455,6 @@ static void scan_wl(void)
+ 				}
+ 			}
+ 		}
+-		fclose(p);
+ 	}
+ 	closedir(dh);
+ 	scan_mesh();	/* REAPER-GK-MESHBAND: the node's clients and the Wi-Fi tracker, after our own radios */
+@@ -612,21 +633,55 @@ static void expire_guests(void)
+  * came out interleaved and SDN_FF lost a bridge's WAN ACCEPT (new VLAN
+  * connections dropped until restart_sdn). Serialized, a heal that finds the
+  * chains already rebuilt by the firewall tail does nothing. */
++/* REAPER-GKD-ARMED-BEGIN (built on the host by test_gkd_eb3_20261221.py)
++ * REAPER-GKD-EB3 (review 2026-12-20 P-06, X2): the armed test reads ONE dump of each table - the filter and nat tables
++ * of both families and ebtables' FORWARD chain - and answers the same eight questions from it: the chains REAPER_GKF,
++ * REAPER_GKI and REAPER_GKN (IPv4), REAPER_GKN and REAPER_GKF (IPv6), the jump to REAPER_GKF in the front chain
++ * REAPER_HOOK_F and to REAPER_GKI in REAPER_HOOK (v2.6.2 / C-4: a chain without its jump is not enforcement), and an
++ * ebtables rule of Gatekeeper's. It was one shell with eight listings and three greps (about twelve process starts)
++ * every 30 s; it is five dumps in one shell now. The 30 s cadence stays (X2: a held device must not get a longer window
++ * after a foreign flush). Sections are marked by lines that start with '@', which no table dump writes. */
++static int gk_armed_parse(FILE *p)
++{
++	char line[512];
++	int sec = 0, gkf4 = 0, gki4 = 0, gkn4 = 0, gkn6 = 0, gkf6 = 0, hookf = 0, hook = 0, eb = 0;
++
++	while (fgets(line, sizeof(line), p)) {
++		if (line[0] == '@') {
++			sec = !strncmp(line, "@NAT4", 5) ? 1 : !strncmp(line, "@F6", 3) ? 2 : !strncmp(line, "@NAT6", 5) ? 3 :
++			      !strncmp(line, "@EB", 3) ? 4 : 9;
++			continue;
++		}
++		line[strcspn(line, "\r\n")] = '\0';
++		switch (sec) {
++		case 0:
++			if (!strcmp(line, "-N REAPER_GKF")) gkf4 = 1;
++			else if (!strcmp(line, "-N REAPER_GKI")) gki4 = 1;
++			else if (!strncmp(line, "-A REAPER_HOOK_F ", 17) && strstr(line, " -j REAPER_GKF")) hookf = 1;
++			else if (!strncmp(line, "-A REAPER_HOOK ", 15) && strstr(line, " -j REAPER_GKI")) hook = 1;
++			break;
++		case 1: if (!strcmp(line, "-N REAPER_GKN")) gkn4 = 1; break;
++		case 2: if (!strcmp(line, "-N REAPER_GKF")) gkf6 = 1; break;
++		case 3: if (!strcmp(line, "-N REAPER_GKN")) gkn6 = 1; break;
++		case 4: if (strstr(line, "REAPER_GK")) eb = 1; break;
++		}
++	}
++	return gkf4 && gki4 && gkn4 && gkn6 && gkf6 && hookf && hook && eb;
++}
++/* REAPER-GKD-ARMED-END */
++
+ static int chains_armed(void)
+ {
+-	/* one shell fork for the whole armed check (was five); the && chain
+-	 * short-circuits identically and the result is true iff all six pass.
+-	 * v2.6.2: chain EXISTENCE is not enforcement - the jump that reaches the
+-	 * chain lives in the shared front chain REAPER_HOOK_F (rc/reaper_hook.h),
+-	 * so assert that too; a lost jump with a live chain used to read "armed"
+-	 * forever. */
+-	return system("iptables -nL REAPER_GKF >/dev/null 2>&1 && "
+-	              "iptables -nL REAPER_GKI >/dev/null 2>&1 && "
+-	              "iptables -t nat -nL REAPER_GKN >/dev/null 2>&1 && "
+-	              "ip6tables -t nat -nL REAPER_GKN >/dev/null 2>&1 && "	/* 2026-10-07 IPv6 A4 */
+-	              "ip6tables -nL REAPER_GKF >/dev/null 2>&1 && "
+-	              "iptables -nL REAPER_HOOK_F 2>/dev/null | grep -q REAPER_GKF && "
+-	              "ebtables -L FORWARD 2>/dev/null | grep -q REAPER_GK") == 0;
++	FILE *p = reaper_popen_bounded("iptables -S 2>/dev/null; echo @NAT4; iptables -t nat -S 2>/dev/null; echo @F6; "
++	                               "ip6tables -S 2>/dev/null; echo @NAT6; ip6tables -t nat -S 2>/dev/null; echo @EB; "
++	                               "ebtables -L FORWARD 2>/dev/null", 8, NULL);
++	int r;
++
++	if (!p)
++		return 0;
++	r = gk_armed_parse(p);
++	fclose(p);
++	return r;
+ }
+ 
+ /* run a rule script under the firewall lock; unless_armed skips it when the
+@@ -955,6 +1010,16 @@ static void amas_watch(long now)
+ 		}
+ 	}
+ 
++	/* REAPER-AIMESH-PRESENCE (review 2026-12-20 G-1): a node is exempt while it is online. The applet looks every
++	 * half minute while a node is paired, and leaves at once when nothing changed (one process); when a node
++	 * came back or went, it refills the set and asks rc for the rebuild of the node rules. */
++	{
++		static int pres_tick;
++
++		if ((++pres_tick % GK_PRES_EVERY) == 0 && strchr(nvram_safe_get("cfg_relist"), ':'))
++			eval("/sbin/reaper_aimesh_sync", "-q");
++	}
++
+ 	/* cfg_onboarding.h: 1=OFF 2=AVAILABLE 3=REQ 4=LOCKED. The window used to
+ 	 * open on anything except 1, which includes AVAILABLE - the ordinary AiMesh
+ 	 * SEARCH an admin runs from Network Map. Nothing is joining in that state,
+diff --git a/release/src/router/rc/gatekeeper.c b/release/src/router/rc/gatekeeper.c
+index 3a262675f71..de9c419e771 100644
+--- a/release/src/router/rc/gatekeeper.c
++++ b/release/src/router/rc/gatekeeper.c
+@@ -14,6 +14,8 @@
+  *     or blocked device may only reach DHCP, DNS and HTTP (the captive
+  *     "awaiting approval" page); everything else to the router is dropped,
+  *     which also fences the admin UI off from unapproved devices.
++ *     REAPER-GKIO (review 2026-12-20 C-5): and "internet-only" / guest devices reach a short list of the router's
++ *     own services (REAPER_GKIO), not all of them, unless their row in the list carries the mark that allows it.
+  *   iptables/ip6tables nat PREROUTING  REAPER_GKN  - captive redirect. Unknown
+  *     MACs get tcp/80 DNAT'd to httpd, whose pre-auth intercept serves the
+  *     waiting page (OS captive-portal probes are plain HTTP, so phones pop
+@@ -51,6 +53,7 @@
+ 
+ #define GK_DIR    "/tmp/gk"
+ #define GK_APPLY  GK_DIR "/apply.sh"
++#define GK_IO_SW  GK_DIR "/gkio.sw"	/* REAPER-GKIO: the switches REAPER_GKIO was built from (gk_io_refresh) */
+ #define GK_STAMP  GK_DIR "/chains.ok"	/* gkd's "armed" marker; keep in lockstep with gkd.c CHAIN_STAMP */
+ /* 2026-10-20 (security review F-6): the DNS SINKHOLE for held devices. In
+  * quarantine mode a held device could still use the router's resolver - every
+@@ -97,7 +100,7 @@ static int gk_valid_mac(const char *m)
+ }
+ 
+ /* emit one per-MAC rule line into every chain that takes it */
+-static void gk_emit_mac(FILE *f, const char *mac, int state, int quarantine)
++static void gk_emit_mac(FILE *f, const char *mac, int state, int svc, int quarantine)
+ {
+ 	switch (state) {
+ 	case 0:	/* blocked: nothing, anywhere */
+@@ -176,6 +179,11 @@ static void gk_emit_mac(FILE *f, const char *mac, int state, int quarantine)
+ 			   "  for A in $(gk_v6pfx \"$NIF\"); do ip6tables -A REAPER_GKF -m mac --mac-source %s -d \"$A\" -j DROP; done\n"
+ 			   "done\n",
+ 			   mac, mac, mac, mac, mac);
++		/* REAPER-GKIO: the router itself. This MAC goes through REAPER_GKIO, which RETURNs what the device needs and
++		 * drops the rest; the RETURN after the jump then ends REAPER_GKI for it, ahead of the quarantine tail. With
++		 * the mark in its row (svc, the page's "Allow router services") only the RETURN is written. */
++		if (!svc)
++			fprintf(f, "for T in iptables ip6tables; do $T -A REAPER_GKI -m mac --mac-source %s -j REAPER_GKIO; done\n", mac);
+ 		fprintf(f, "for T in iptables ip6tables; do\n"
+ 			   "  $T -A REAPER_GKF -m mac --mac-source %s -j RETURN\n"
+ 			   "  $T -A REAPER_GKI -m mac --mac-source %s -j RETURN\n"
+@@ -364,13 +372,17 @@ static void gk_gen_sink(const char *gkifs)
+  * (gkd.c amas_watch). */
+ static void gk_emit_relist(FILE *f)
+ {
+-	char seen[REAPER_AIMESH_MAX][18];
+-	int nseen, dropped = 0, i;
++	char seen[REAPER_AIMESH_MAX][18], door[REAPER_AIMESH_MAX][18];
++	int nseen, ndoor = 0, dropped = 0, i;
+ 
+ 	/* 2026-11-01: the registry parser is shared (rc/reaper_aimesh.c), so the rules engine and Policy
+ 	 * Routing exempt exactly the MACs Gatekeeper does. Their shared set is refreshed here too: gkd re-runs
+ 	 * this script whenever the registry changes. */
+-	nseen = reaper_aimesh_macs(seen, REAPER_AIMESH_MAX, &dropped);
++	/* REAPER-AIMESH-PRESENCE (review 2026-12-20 G-1): the nodes that are ONLINE (or were, within the grace). An
++	 * address of a node that is offline is a device like any other here, with one door: see below. The applet
++	 * compares the list these rows are written from with the one that holds, and asks for this rebuild. */
++	nseen = reaper_aimesh_macs_live(seen, REAPER_AIMESH_MAX, &dropped, door, &ndoor);
++	reaper_aimesh_gk_mark(seen, nseen, door, ndoor);
+ 	fprintf(f, "# ---- AiMesh infrastructure (cfg_relist): never held at the gate ----\n");
+ 	fprintf(f, "[ -x /sbin/reaper_aimesh_sync ] && /sbin/reaper_aimesh_sync >/dev/null 2>&1\n");
+ 	if (dropped)
+@@ -392,6 +404,15 @@ static void gk_emit_relist(FILE *f)
+ 			"for T in iptables ip6tables; do $T -t nat -A REAPER_GKN -i $LANIF -m mac --mac-source %s -j RETURN; done\n"
+ 			"ebtables -A REAPER_GK --logical-in $LANIF -s %s -j RETURN\n",
+ 			seen[i], seen[i], seen[i], seen[i]);
++	/* REAPER-AIMESH-DOOR: a node that is offline may reach the mesh daemon on the router (cfg_server, TCP and UDP
++	 * 7788, IPv4 only) and nothing else. Its report there - a session proved with the mesh's group key - is what
++	 * puts it back among the nodes above; without the door, a node that was off for longer than the grace could
++	 * never report while unknown devices are held. Input only: nothing in the forward, nat or bridge chains. */
++	for (i = 0; i < ndoor; i++)
++		fprintf(f,
++			"iptables -A REAPER_GKI -i $LANIF -m mac --mac-source %s -p tcp --dport 7788 -j RETURN\n"
++			"iptables -A REAPER_GKI -i $LANIF -m mac --mac-source %s -p udp --dport 7788 -j RETURN\n",
++			door[i], door[i]);
+ 	fprintf(f, "echo %d > " GK_DIR "/relist.n\n", nseen);
+ 	if (nseen)
+ 		fprintf(f, "logger -p user.info -t gatekeeper 'AiMesh registry: %d infrastructure MAC(s) exempt'\n", nseen);
+@@ -640,6 +661,7 @@ static void gk_gen_apply(void)
+ 		   "for T in iptables ip6tables; do\n"
+ 		   "  $T -F REAPER_GKF 2>/dev/null; $T -X REAPER_GKF 2>/dev/null\n"
+ 		   "  $T -F REAPER_GKI 2>/dev/null; $T -X REAPER_GKI 2>/dev/null\n"
++		   "  $T -F REAPER_GKIO 2>/dev/null; $T -X REAPER_GKIO 2>/dev/null\n"	/* after the chain that jumps to it */
+ 		   "done\n"
+ 		   "iptables -t nat -F REAPER_GKN 2>/dev/null; iptables -t nat -X REAPER_GKN 2>/dev/null\n"
+ 		   "ip6tables -t nat -F REAPER_GKN 2>/dev/null; ip6tables -t nat -X REAPER_GKN 2>/dev/null\n"
+@@ -667,6 +689,36 @@ static void gk_gen_apply(void)
+ 		   "iptables -t nat -N REAPER_GKN\n"
+ 		   "ip6tables -t nat -N REAPER_GKN\n"
+ 		   "ebtables -N REAPER_GK -P RETURN\n", f);
++	/* REAPER-GKIO (review 2026-12-20 C-5): what an internet-only or guest-pass device may use of the router itself.
++	 * It had a plain RETURN here, so the "sealed" device kept the login by plain HTTP, SSH, a USB disk's shares, the
++	 * media server and UPnP. First the answers to what the router asked the device (only those: --ctdir REPLY, as in
++	 * REAPER_GUI). Then ping and ICMP errors, IGMP (an IPTV box's channel requests), DHCP, DNS - with the sinkhole's
++	 * port, which a device approved a moment ago still has in its translated flows - and, each while its own switch
++	 * is on, encrypted DNS, the time server and discovery (avahi, IPv4 only). The admin port stands ahead of all
++	 * this in REAPER_GKI. The switches are read when the script runs; GK_IO_SW keeps what was read, for
++	 * gk_io_refresh(). */
++	fputs("_ion=\"$(_nv ntpd_enable)\"; _iot=\"$(_nv reaper_dot_srv)\"; _ioh=\"$(_nv reaper_doh_srv)\"; _iom=\"$(_nv reaper_mdns_reflect)\"\n"
++	      "echo \"$_ion|$_iot|$_ioh|$_iom\" > " GK_IO_SW "\n"
++	      "for T in iptables ip6tables; do\n"
++	      "  $T -N REAPER_GKIO\n"
++	      "  $T -A REAPER_GKIO -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j RETURN\n"
++	      "done\n"
++	      "iptables -A REAPER_GKIO -p icmp -j RETURN\n"
++	      "iptables -A REAPER_GKIO -p igmp -j RETURN\n"
++	      "iptables -A REAPER_GKIO -p udp --dport 67 -j RETURN\n"
++	      "ip6tables -A REAPER_GKIO -p icmpv6 -j RETURN\n"
++	      "ip6tables -A REAPER_GKIO -p udp --dport 547 -j RETURN\n"
++	      "for T in iptables ip6tables; do\n"
++	      "  for P in 53 " GK_SINK_PORT "; do\n"
++	      "    $T -A REAPER_GKIO -p udp --dport $P -j RETURN\n"
++	      "    $T -A REAPER_GKIO -p tcp --dport $P -j RETURN\n"
++	      "  done\n"
++	      "  [ \"$_iot\" != 1 ] || $T -A REAPER_GKIO -p tcp --dport 853 -j RETURN\n"
++	      "  [ \"$_ioh\" != 1 ] || $T -A REAPER_GKIO -p tcp --dport 443 -j RETURN\n"
++	      "  [ \"$_ion\" != 1 ] || $T -A REAPER_GKIO -p udp --dport 123 -j RETURN\n"
++	      "done\n"
++	      "[ \"$_iom\" = 0 ] || iptables -A REAPER_GKIO -p udp --dport 5353 -j RETURN\n"
++	      "for T in iptables ip6tables; do $T -A REAPER_GKIO -j DROP; done\n", f);
+ 
+ #ifdef RTCONFIG_CFGSYNC
+ 	/* AiMesh infrastructure first: ahead of per-device rules AND the
+@@ -680,10 +732,10 @@ static void gk_gen_apply(void)
+ 	if (buf) {
+ 		for (tok = strtok_r(buf, "<", &sp); tok; tok = strtok_r(NULL, "<", &sp)) {
+ 			char mac[18] = "";
+-			int st = -1;
+-			if (sscanf(tok, "%17[^>]>%d", mac, &st) != 2) continue;
++			int st = -1, svc = 0;
++			if (sscanf(tok, "%17[^>]>%d>%*[^>]>%d", mac, &st, &svc) < 2) continue;	/* REAPER-GKIO: a fourth field, 1 = router services allowed */
+ 			if (!gk_valid_mac(mac) || st < 0 || st > 3) continue;
+-			gk_emit_mac(f, mac, st, quarantine);
++			gk_emit_mac(f, mac, st, svc == 1, quarantine);
+ 		}
+ 		free(buf);
+ 	}
+@@ -783,6 +835,9 @@ static void gk_gen_apply(void)
+ 		   "  ip6tables -t nat -I PREROUTING 1 -i $I -j REAPER_GKN\n"
+ 		   "  ebtables -I FORWARD 1 --logical-in $I -j REAPER_GK\n"
+ 		   "done\n"
++		   /* REAPER-NAT-HEAD (review 2026-12-20 C-B1): the jumps above went in at position 1 - the Reaper nat jumps
++		    * go back in their order (guest, Gatekeeper, engine). No percent sign in it: this is a format. */
++		   REAPER_NAT_HEAD_RUN
+ 		   REAPER_HOOK_RUN
+ 		   /* v2.6.5: remember the prefix set the rules were built against so gkd can
+ 		    * re-apply when a bridge's delegated prefix changes */
+@@ -872,7 +927,8 @@ static void gk_teardown_rules(void)
+ 		/* every jump is gone before the chains are flushed and deleted */
+ 		"for T in iptables ip6tables; do "
+ 		"$T -F REAPER_GKF 2>/dev/null; $T -X REAPER_GKF 2>/dev/null; "
+-		"$T -F REAPER_GKI 2>/dev/null; $T -X REAPER_GKI 2>/dev/null; done; "
++		"$T -F REAPER_GKI 2>/dev/null; $T -X REAPER_GKI 2>/dev/null; "
++		"$T -F REAPER_GKIO 2>/dev/null; $T -X REAPER_GKIO 2>/dev/null; done; "
+ 		"iptables -t nat -F REAPER_GKN 2>/dev/null; iptables -t nat -X REAPER_GKN 2>/dev/null; "
+ 		"ip6tables -t nat -F REAPER_GKN 2>/dev/null; ip6tables -t nat -X REAPER_GKN 2>/dev/null; "
+ 		"ebtables -F REAPER_GK 2>/dev/null; ebtables -X REAPER_GK 2>/dev/null; "
+@@ -987,3 +1043,19 @@ void gk_refresh(void)
+ 	else
+ 		reaper_log(LOG_INFO, "gatekeeper", "network set changed - enforcement re-applied on every bridge");
+ }
++
++/* REAPER-GKIO: a switch REAPER_GKIO follows was saved, and its service handler (rednsd, mdns) does not rebuild the
++ * firewall. Re-apply only when a switch differs from what the last apply read; nothing to do otherwise. */
++void gk_io_refresh(void)
++{
++	char had[64] = "", now[64];
++
++	if (!nvram_match("gk_enable", "1") || !f_exists(GK_IO_SW))
++		return;
++	f_read_string(GK_IO_SW, had, sizeof(had));
++	had[strcspn(had, "\r\n")] = '\0';
++	snprintf(now, sizeof(now), "%s|%s|%s|%s", nvram_safe_get("ntpd_enable"), nvram_safe_get("reaper_dot_srv"),
++		 nvram_safe_get("reaper_doh_srv"), nvram_safe_get("reaper_mdns_reflect"));
++	if (strcmp(had, now))
++		gk_refresh();
++}
+diff --git a/release/src/router/www/Reaper_GK.asp b/release/src/router/www/Reaper_GK.asp
+index 24f9d0092cf..ce1397e2af4 100644
+--- a/release/src/router/www/Reaper_GK.asp
++++ b/release/src/router/www/Reaper_GK.asp
+@@ -94,7 +94,7 @@ td.mac{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--
+ .st.inet{color:var(--amber)} .st.inet i{background:var(--amber)}
+ .st.guest{color:var(--bone-dim)} .st.guest i{background:var(--bone-dim)}
+ .st.block{color:var(--danger)} .st.block i{background:var(--danger)}
+-.rowsel{background:var(--panel-2);border:1px solid var(--line-soft);border-radius:7px;color:var(--bone-dim);font-family:var(--body);font-size:11.5px;padding:4px 8px}
++.rowsel{width:var(--selw-rowsel,auto);background:var(--panel-2);border:1px solid var(--line-soft);border-radius:7px;color:var(--bone-dim);font-family:var(--body);font-size:11.5px;padding:4px 8px}
+ .duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px;max-width:1120px}
+ .duo .card{margin:0}
+ .setrow{display:flex;align-items:center;gap:12px;padding:9px 2px;border-bottom:1px solid var(--line-soft)}
+@@ -186,6 +186,7 @@ td.mac{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--
+   <ul>
+     <li><#RGK_41#></li>
+     <li><#RGK_42#></li>
++    <li><#RGK_65#></li>
+     <li><#RGK_43#></li>
+     <li><#RGK_44#></li>
+   </ul>
+@@ -365,6 +366,8 @@ function gkSortVal(d, k){
+ var GKSORTER = rp.sorter('rgk_sort', {name:'text', mac:'text', conn:'text', state:'num', last:'num'}, gkSortVal, function(){ gkRender(); });
+ function gkOrder(devs){ return GKSORTER.on() ? GKSORTER.order(devs).map(function(i){ return devs[i]; }) : devs; }
+ function gkSortHead(){ GKSORTER.head(); }
++/* every row's access menu is as wide as the longest entry any row can have */
++rp.selWidth('rowsel', [`<#RGK_11#>`, `<#RGK_06#>`, `<#RGK_07#>`, `<#RGK_13#>`, `<#RGK_62#>`, `<#RGK_63#>`, `<#RGK_55#>`]);
+ 
+ function gkRender(){
+   var j = GK.st;
+@@ -383,6 +386,7 @@ function gkRender(){
+     if(q && nm.toLowerCase().indexOf(q) < 0 && d.mac.toLowerCase().indexOf(q) < 0) continue;
+     var lbl = stName[d.state] || '?';
+     if(d.state === 3 && d.expiry) lbl += ' &middot; ' + gkLeft(d.expiry) + ` <#RGK_54#>`;
++    if(d.svc === 1) lbl += ` <span class="chip"><#RGK_64#></span>`;	/* REAPER-GKIO: the router's own services allowed for it */
+     rows += '<tr><td class="dev">' + gkEsc(nm) + '</td><td class="mac">' + gkEsc(d.mac) + '</td>'
+       + '<td>' + gkConn(d) + '</td>'
+       + '<td><span class="st ' + stCls[d.state] + '"><i></i>' + lbl + '</span></td>'
+@@ -391,6 +395,7 @@ function gkRender(){
+       + '<option value="" selected disabled>...</option>'
+       + `<option value="1"><#RGK_11#></option><option value="2"><#RGK_06#></option>`
+       + `<option value="3"><#RGK_07#></option><option value="0"><#RGK_13#></option>`
++      + (d.state === 2 || d.state === 3 ? (d.svc === 1 ? `<option value="svc0"><#RGK_63#></option>` : `<option value="svc1"><#RGK_62#></option>`) : '')
+       + `<option value="-1"><#RGK_55#></option>`
+       + '</select></td></tr>';
+   }
+@@ -417,6 +422,7 @@ function gkAct(url){
+ }
+ function gkSet(mac, state){
+   if(String(state) === '-1'){ gkAct('/reaper_gk.cgi?action=remove&mac=' + encodeURIComponent(mac)); return; }
++  if(/^svc[01]$/.test(String(state))){ gkAct('/reaper_gk.cgi?action=svc&mac=' + encodeURIComponent(mac) + '&on=' + String(state).charAt(3)); return; }
+   gkAct('/reaper_gk.cgi?action=set&mac=' + encodeURIComponent(mac) + '&state=' + state);
+ }
+ function gkToggle(){
+-- 
+2.25.1
+

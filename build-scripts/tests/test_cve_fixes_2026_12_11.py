@@ -259,24 +259,24 @@ check("CVE-2026-146431: the factor and the blinded key are wiped before they are
 ssh = rd(SRC, "rc", "ssh.c")
 chk = cut(ssh, "static void check_host_keys()\n{")
 check("REAPER-SSH-ECDSA-REKEY: the helper is called before the ECDSA key is made, and the mark is written after it",
-      order(chk, "reaper_ssh_ecdsa_rekey();", 'eval("dropbearkey", "-t", "ecdsa", "-f", "/jffs/.ssh/dropbear_ecdsa_host_key");',
-            'if (!ssh_ecdsa_stuck && !reaper_ssh_ecdsa_marked() && f_exists(SSH_ECDSA_KEY))', 'f_write_string(SSH_ECDSA_MARK, SSH_ECDSA_GEN, 0, 0600);',
-            'eval("dropbearkey", "-t", "ed25519"') and chk.count("reaper_ssh_ecdsa_rekey();") == 1)
+      order(chk, "reaper_ssh_ecdsa_rekey(1);", 'eval("dropbearkey", "-t", "ecdsa", "-f", "/jffs/.ssh/dropbear_ecdsa_host_key");',
+            'if (!ssh_ecdsa_stuck && !reaper_ssh_ecdsa_marked() && f_exists(SSH_ECDSA_KEY) &&', 'f_write_string(SSH_ECDSA_MARK, SSH_ECDSA_GEN, 0, 0600)',
+            'eval("dropbearkey", "-t", "ed25519"') and chk.count("reaper_ssh_ecdsa_rekey(1);") == 1)
 check("REAPER-SSH-ECDSA-REKEY: the names are the ones dropbear and the page use; the set-aside name of the test images is one dropbear never loads",
       '#define SSH_ECDSA_KEY\t"/jffs/.ssh/dropbear_ecdsa_host_key"\n' in ssh and '#define SSH_ECDSA_OLD\t"/jffs/.ssh/dropbear_ecdsa_host_key.pre-fix"\n' in ssh
       and '#define SSH_ECDSA_MARK\t"/jffs/.ssh/.reaper_ecdsa_rekey"\n' in ssh)
 # REAPER-SSH-OLDKEY-GONE (owner 2026-12-13: the old key is deleted, on every router, by itself)
-rk = cut(ssh, "static void reaper_ssh_ecdsa_rekey(void)\n{")
+rk = cut(ssh, "static void reaper_ssh_ecdsa_rekey(int making)\n{")
 check("REAPER-SSH-OLDKEY-GONE: the old key is never renamed any more - it is removed, and so is a copy a test image set aside",
       "rename(" not in ssh and order(rk, "unlink(SSH_ECDSA_OLD)", "unlink(SSH_ECDSA_PUBOLD)", "unlink(SSH_ECDSA_KEY);", "unlink(SSH_ECDSA_PUB);"))
 check("REAPER-SSH-OLDKEY-GONE: the mark has a generation, and only a mark of this generation leaves a key alone",
       '#define SSH_ECDSA_GEN\t"2\\n"' in ssh and "b[0] == SSH_ECDSA_GEN[0];" in ssh
       and "if (f_exists(SSH_ECDSA_KEY) && !reaper_ssh_ecdsa_marked()) {" in rk and "f_exists(SSH_ECDSA_MARK)" not in ssh)
 check("REAPER-SSH-OLDKEY-GONE: with SSH switched off the old key still goes (no key is made there), before start_sshd returns",
-      order(ssh[ssh.find("int start_sshd(void)"):], 'if (!nvram_get_int("sshd_enable")) {', "reaper_ssh_ecdsa_rekey();", "return 0;", "if (getpid() != 1) {",
+      order(ssh[ssh.find("int start_sshd(void)"):], 'if (!nvram_get_int("sshd_enable")) {', "reaper_ssh_ecdsa_rekey(0);", "return 0;", "if (getpid() != 1) {",
             "check_host_keys();"))
 check("REAPER-SSH-ECDSA-REKEY: keys in RAM (no JFFS) are not touched by it",
-      order(chk, 'eval("dropbearkey", "-t", "ecdsa", "-f", "/etc/dropbear/dropbear_ecdsa_host_key");', "nojffs = 1;", "if (!nojffs) {", "reaper_ssh_ecdsa_rekey();"))
+      order(chk, 'eval("dropbearkey", "-t", "ecdsa", "-f", "/etc/dropbear/dropbear_ecdsa_host_key");', "nojffs = 1;", "if (!nojffs) {", "reaper_ssh_ecdsa_rekey(1);"))
 
 # ---------------------------------------------------------------------------------------------- kernel
 KD = sorted(glob.glob(os.path.normpath(os.path.join(SRC, "..", "..", "src-rt-5.04behnd.*", "kernel", "linux-4.19"))))

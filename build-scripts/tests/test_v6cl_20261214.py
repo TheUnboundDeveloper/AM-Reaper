@@ -18,7 +18,7 @@ test writes: grouping independent of input order, the address filter, one MAC on
 every bound, whole addresses only in a short buffer, and 150 random tables against a Python model and against a
 Python copy of the stock grouping. (3) Cost: 1024 neighbours grouped in well under 50 ms.
 Exit 0 pass, 1 fail, 77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC = .../release/src/router)."""
-import ipaddress, os, random, re, shutil, subprocess, sys, tempfile
+import ipaddress, json, os, random, re, shutil, subprocess, sys, tempfile
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("REAPER_ROUTER_SRC", "")
 if not SRC or not os.path.isfile(os.path.join(SRC, "httpd", "reaper_v6cl.c")):
@@ -59,7 +59,7 @@ for nm, txt in (("data_arrays.c", da), ("web-broadcom-am.c", am), ("httpd.h", hh
     check("%s: none of the stock list's names left" % nm, not left, left)
 check("Makefile: the new object is linked into httpd", re.search(r"^OBJS \+= reaper_v6cl\.o\b", mk, re.M) is not None)
 
-cr = body(da, "static int rv6cl_client_rows(webs_t wp)\n{")
+cr = body(da, "static int rv6cl_client_rows(webs_t wp, int net)\n{")   # 2026-12-20 (B-B1): the leases page's rows carry their network
 check("IPv6 array: rows from the list in memory, with names", "rv6cl_rows(&rows, 1)" in cr)
 check("IPv6 array: MAC of the one shape only, addresses joined as before",
       'if (!rv6cl_mac_ok(rows[i].mac) || !rv6cl_addrs(&rows[i], addrs, sizeof(addrs), ", "))\n\t\t\tcontinue;' in cr)
@@ -73,6 +73,36 @@ check("IPv6 array: IPv6 off = an empty client array in both forms", ej.count("if
 check("IPv6 array: no signal to dnsmasq and no sleep any more", "SIGUSR2" not in ej and "usleep" not in ej and "SIGUSR2" not in cr)
 check("Leases page: asks for the client array alone",
       'var ipv6clientarray = [[]];\n<% get_ipv6net_array("clients"); %>' in pg and "<% get_ipv6net_array(); %>" not in pg)
+
+# ---- 2026-12-20 (review B-B1, REAPER-LEASE-V6NET): the leases page joins IPv6 addresses on network AND MAC
+check("B-B1: the leases page's rows carry the VLAN number of the row's bridge (-1 = no enabled network owns it); the other readers keep three fields",
+      'ret += websWrite(wp, "[\\"%s\\", \\"%s\\", \\"%s\\", \\"%d\\"],", host_esc, rows[i].mac, addrs, k < nnets ? nets[k].vlan : -1);' in cr
+      and 'ret += websWrite(wp, "[\\"%s\\", \\"%s\\", \\"%s\\"],", host_esc, rows[i].mac, addrs);' in cr
+      and "for (k = 0; k < nnets && strcmp(nets[k].br, rows[i].br); k++)" in cr
+      and ej.count("rv6cl_client_rows(wp, 1);") == 1 and ej.count("rv6cl_client_rows(wp, 0);") == 1
+      and ej.find("rv6cl_client_rows(wp, 1);") < ej.find("var ipv6cfgarray"))
+bn = body(da, "static int rv6cl_brnets(struct rlease_net *nets, int max)\n{")
+check("B-B1: a bridge's number is the one the lease rows use (0 = the main network, else the network's VLAN)",
+      "nets[n++].vlan = i ? pmtl[i].vid : 0;" in bn and "if (!pmtl[i].enable || !pmtl[i].nw_t.br_ifname[0])" in bn
+      and "int vlan = i ? pmtl[i].vid : 0;" in da)
+a, b = pg.find("var V6 = {};"), pg.find("function v6lines(")
+check("B-B1: the page's join is found", 0 < a < b and "ip6: V6[v6key(multi ? r[4] : '0', r[1])] || ''};" in pg)
+NODE = shutil.which("node")
+if 0 < a < b and NODE:
+    js = ('var ipv6clientarray = [["pc", "AA:BB:CC:00:00:01", "2001:db8:1::10", "0"], ["x", "aa:bb:cc:00:00:01", "2001:db8:52::666", "52"],'
+          ' ["iot", "aa:bb:cc:00:00:02", "2001:db8:52::20", "52"], ["old", "aa:bb:cc:00:00:03", "2001:db8:1::30"],'
+          ' ["stray", "aa:bb:cc:00:00:04", "2001:db8:9::40", "-1"], []];\n' + pg[a:b] +
+          'console.log(JSON.stringify([V6[v6key("0", "aa:bb:cc:00:00:01")], V6[v6key("", "AA:BB:CC:00:00:01")], V6[v6key("52", "aa:bb:cc:00:00:01")],'
+          ' V6[v6key("52", "aa:bb:cc:00:00:02")], V6[v6key("0", "aa:bb:cc:00:00:02")], V6[v6key("0", "aa:bb:cc:00:00:03")], V6[v6key("-1", "aa:bb:cc:00:00:04")],'
+          ' V6[v6key("0", "aa:bb:cc:00:00:04")], Object.keys(V6).length]));\n')
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True)
+    want = ["2001:db8:1::10", "2001:db8:1::10", "2001:db8:52::666", "2001:db8:52::20", None, None, None, None, 3]
+    try: got = json.loads(r.stdout)
+    except ValueError: got = r.stderr[:300]
+    check("B-B1: the same MAC on a second network does not replace the main network's addresses; a row without a network, or on no network, joins nothing",
+          got == want, got)
+elif not NODE:
+    print("note: no node - the page's join was not run")
 
 check("Wireless Log: addresses per station from the list in memory",
       "if (v6on && rv6cl_addrs_of_mac(ea, ipentry_ipv6, sizeof(ipentry_ipv6)) > 0) {" in am)

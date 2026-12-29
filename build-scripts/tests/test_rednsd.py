@@ -736,7 +736,7 @@ check("defaults: reaper_dot_srv is off", has("shared/defaults.c", '{ "reaper_dot
 check("rc: start/stop and the config writer (encdns.c), wired into boot, stop, the service verb, dnsmasq, firewall and certificate refresh",
       has("rc/encdns.c", "void start_rednsd(void)", "void stop_rednsd(void)", "void rednsd_refresh(void)", '"/tmp/rednsd"', "rednsd.conf")
       and has("rc/services.c", "start_rednsd();\t/* reaper 2026-10-21", "stop_rednsd();\t/* reaper 2026-10-21", 'strcmp(script, "rednsd") == 0',
-              "rednsd_refresh();\n\tTRACE_PT(", "rednsd_cert_changed();")
+              "rednsd_refresh();\n\treaper_pbr_resv_sync();", "rednsd_cert_changed();")
       and read("rc/services.c").count("rednsd_cert_changed();") == 2
       and has("rc/firewall.c", "rednsd_refresh();") and has("rc/Makefile", "OBJS += encdns.o")
       and has("rc/rwatch.c", "service restart_rednsd"))

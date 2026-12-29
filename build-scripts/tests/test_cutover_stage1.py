@@ -100,7 +100,7 @@ BWDPI_DATA = ["getAiProtectionEvent.asp", "getIPSChart.asp", "getIPSDetailEvent.
 NFS_PAGES = {"Advanced_AiDisk_NFS.asp": "Reaper_Samba.asp"}
 PLAIN_PAGES = {"Main_GameServer_Content.asp": "Reaper_NAT.asp"}
 PLAIN = ["getTraffic.asp", "ajax_wl_channel.asp", "ajax_wl_ready.asp", "ajax/ajax_wl_ready.asp", "ajax_wlc_pre_auth_state.asp",
-         "ajax_wlc_state.asp", "get_release_note0.asp", "getsl.asp", "ajax_openvpn_client_status.xml", "ParentalControl.css",
+         "ajax_wlc_state.asp", "get_release_note0.asp", "getsl.asp", "ParentalControl.css",	# REAPER-APPDATA (2026-12-28): ajax_openvpn_client_status.xml installs again
          "css/effect.css", "css/adaptive_mobile_WHITE.css", "RWD_UI/rwd_component_ROG.css", "RWD_UI/rwd_component_TUF.css",
          "fonts/ROG_Fonts-Regular.otf", "fonts/ROG_Fonts-Regular.woff", "aimesh/aimesh_topology_v4.css",
          "js/weekSchedule/schedule_ui_ROG.css", "calendar/fullcalendar.css"] + \

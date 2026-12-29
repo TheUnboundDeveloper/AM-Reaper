@@ -1,6 +1,6 @@
 # Release Checklist — local rung → published firmware
 
-> **Doc status:** current as of **v3.7.1** · 2026-11-04 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
 
 Work top to bottom. Every box is something that has broken a release at least
 once when skipped.
@@ -11,7 +11,7 @@ order. Replace `vX.Y.Z` throughout with the version you are cutting.
 **The split to keep in your head:** everything in phases 1–6 needs the firmware
 source, so it can only happen locally. Everything from phase 8 needs only the
 published inputs (`patches/` + `overlays/`), which is why CI can do it. The
-sibling port sits firmly in the first group — it needs canon *and* its line's
+sibling port sits firmly in the first group — it needs canon *and* the
 sibling branches at once, and neither is on GitHub. From v4.0.0 there is one line
 (branch `Dev-Uni`, all eight models); it runs this list once per version.
 
@@ -19,9 +19,8 @@ sibling branches at once, and neither is on GitHub. From v4.0.0 there is one lin
 
 ## Phase 1 — Preconditions
 
-- [ ] Canon is on its line's branch with **no uncommitted tracked changes** —
-      `be96u-only` in `/home/reaper/asuswrt-be96u`, `be96u-102.8` in the worktree
-      `/home/reaper/wt-102.8`:
+- [ ] Canon is on `be96u-only` in `/home/reaper/asuswrt-be96u` with **no uncommitted tracked
+      changes**:
       `git -C <canon> status --short --untracked-files=no`
 - [ ] The rung is **already committed on canon**, including the `version.conf`
       bump — `EXTENDNO=Reaper_vX.Y.Z`. `cut_fleet.sh` refuses to run otherwise.
@@ -39,8 +38,8 @@ sibling branches at once, and neither is on GitHub. From v4.0.0 there is one lin
       workflow edit — including a *deletion* — **before** the cut or **after** the
       publish, never between. The Actions token can neither create nor update a
       file in that directory, and the `tag` job pushes a tag at the SHA the run was
-      *dispatched from*: if main has since gained or lost a workflow file, that
-      tag's tree disagrees with main and the push is refused with
+      *dispatched from*: if the release branch has since gained or lost a workflow file, that
+      tag's tree disagrees with the branch and the push is refused with
       `refusing to allow a GitHub App to create or update workflow …`. Cost is
       the whole publish leg. There is no `permissions:` key that grants this —
       only a human credential can push a workflow change. (Bit v2.4.5:
@@ -56,9 +55,8 @@ wsl -d Ubuntu-20.04 -u reaper -- \
   --version vX.Y.Z
 ```
 
-This runs, in the only safe order: `cut_rung.sh` → port the line's siblings
-(RT-BE86U, RT-BE88U and GT-BE98 Pro from `be96u-only`; GT-BE98, GT-BE19000, BQ16 and
-BQ16 Pro from `be96u-102.8`) → **then** the overlays. Order is not negotiable — regenerating overlays before
+This runs, in the only safe order: `cut_rung.sh` → port the seven siblings
+from `be96u-only` → **then** the overlays. Order is not negotiable — regenerating overlays before
 the port writes an overlay that *reverts* the rung on every sibling, and it
 applies cleanly, so nothing downstream would catch it.
 
@@ -119,10 +117,10 @@ the overlay.
 
 ```bash
 git -C /home/reaper/asuswrt-be96u push hub \
-  be96u-only be96u-102.8 rt-be86u rt-be88u gt-be98 gt-be98-pro gt-be19000 bq16 bq16-pro
+  be96u-only rt-be86u rt-be88u gt-be98 gt-be98-pro gt-be19000 bq16 bq16-pro
 ```
 
-- [ ] Both canon branches **and every ported branch** are in the bare hub
+- [ ] The canon branch **and every ported branch** are in the bare hub
 
 > Do not skip it. `cut_fleet.sh` moves each local sibling ref onto `hub/<branch>`
 > when the local is behind. If this rung's sibling commits never reach the hub,

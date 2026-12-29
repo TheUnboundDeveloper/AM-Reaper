@@ -296,13 +296,12 @@ wallguardc() {
            and "--list" not in calls and ("check --db %s.new" % TBL) in calls,
            "[%s] first run: changed; wallguardc compiled one list per feed (bit = position in RW_DIDS, --subtree) and checked the table before it was installed (got %s)" % (tag, calls[-300:]))
         gzp = os.path.join(wjffs, "dns.nx.gz")
-        ok(os.path.exists(gzp) and gzip.open(gzp, "rt").read().splitlines() == [
-               "reaper-hitlog=/tmp/dreadwatch/dns.hits", "# feed phish", "reaper-nx=/c2.example/", "# feed urlhaus", "reaper-nx=/evil2.example/",
-               "reaper-nx=/space.example/", "# feed urlhaus,phish", "reaper-nx=/evil.example/"]
+        # 2026-12-20 (review E-P5, REAPER-WARDEN-CACHEWRITE): the copy in the v3.x reaper-nx= form is no longer written
+        ok(not os.path.exists(gzp)
            and not os.path.exists(os.path.join(wjffs, "dns.nx")) and os.path.exists(os.path.join(wtmp, "dns.upd"))
            and open(os.path.join(wjffs, "dns.k.sum")).read().strip() == hashlib.md5(("\n".join(kl) + "\n").encode()).hexdigest()
            and open(os.path.join(wtmp, "dns.count")).read().strip() == "4" and open(os.path.join(wtmp, "dns.first")).read().strip() in names(kl),
-           "[%s] first run: the older reaper-nx= form is still kept gzipped for a downgrade (no uncompressed copy), the feeds list's checksum, the count and a sample name for httpd, the stamp" % tag)
+           "[%s] first run: no copy in the older reaper-nx= form is written any more (gzipped or not), the feeds list's checksum, the count and a sample name for httpd, the stamp" % tag)
         ok(not os.path.exists(os.path.join(wjffs, "dns.cache")),
            "[%s] the older firmware's address= copy is retired once the counted copy exists (a downgrade then rebuilds its own)" % tag)
         fm = {l.split()[0]: l.split() for l in open(os.path.join(wjffs, "dns.feeds")).read().splitlines()}
@@ -424,7 +423,15 @@ wallguardc() {
         # from a 03:00 reboot until the 04:33 run. The rebuild restores it, when absent, from the mtime of the copy it built from
         updp = os.path.join(wtmp, "dns.upd")
         if os.path.exists(updp): os.unlink(updp)
+        # 2026-12-20 (review E-P5, REAPER-WARDEN-CACHEWRITE): the update no longer writes a copy in the v3.x reaper-nx= form;
+        # one an older firmware left is what an upgrade finds, and it goes once the feeds list is there to build from
+        def legacy():
+            with gzip.open(os.path.join(wjffs, "dns.nx.gz"), "wt") as gh:
+                gh.write("reaper-hitlog=/tmp/dreadwatch/dns.hits\n" + "".join("reaper-nx=/%s/\n" % n for n in names(kb)))
+        ok(not os.path.exists(os.path.join(wjffs, "dns.nx.gz")), "[%s] a full update leaves no v3.x-form copy on /jffs" % tag)
+        legacy()
         rc_, calls, tbl, cnt, first = rebuild(shell)
+        ok(not os.path.exists(os.path.join(wjffs, "dns.nx.gz")), "[%s] boot: a v3.x-form copy left by an older firmware is removed once the feeds list is there" % tag)
         ok(rc_ == 0 and len(kb) >= 4 and tbl == exp and cnt == str(len(kb)) and first == kb[0].split()[1]
            and "build --subtree --out" in calls and "--kfile " in calls and "--kids urlhaus phish c2 crypto ransom certpl threatview threatfox other legacy" in calls
            and "check --db" in calls,
@@ -432,7 +439,7 @@ wallguardc() {
         gz_mt = str(int(os.stat(os.path.join(wjffs, "dns.k.gz")).st_mtime))
         ok(os.path.exists(updp) and open(updp).read().strip() == gz_mt,
            "[%s] boot: the List-updated stamp is restored from the gzipped copy's time (got %r, want %s)" % (tag, open(updp).read().strip() if os.path.exists(updp) else None, gz_mt))
-        os.unlink(os.path.join(wjffs, "dns.k.gz")); clear_tmp(); os.unlink(updp)
+        os.unlink(os.path.join(wjffs, "dns.k.gz")); clear_tmp(); os.unlink(updp); legacy()
         rc_, calls, tbl, cnt, first = rebuild(shell)
         # (the older copy is grouped by feed, so its order differs from the feeds list's priority order)
         ok(rc_ == 0 and tbl is not None and sorted(tbl) == sorted("legacy " + n for n in names(kb)) and "other legacy" in calls and cnt == str(len(kb)) and first in names(kb),
@@ -488,8 +495,10 @@ ok("_dvalid() { awk '(NF == 3 || NF == 4) && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9A-Fa-
 hd = rw[rw.index("static void rw_hits_dir(void)"):rw.index("static const char rw_nx_rebuild_sh[] =")]
 ok('getpwnam("nobody")' in hd and "lstat(RW_HITS_DIR, &st) != 0 || !S_ISDIR(st.st_mode)" in hd and "chown(RW_HITS_DIR, u, g)" in hd and "0700" in hd,
    "rw_hits_dir: a real directory (never through a link), owned by dnsmasq's run user, 0700")
-ok('"[ -f " RW_DNSSH " ] && sh " RW_DNSSH " fold\\n"' in rw and rw.index('"[ -f " RW_DNSSH " ] && sh " RW_DNSSH " fold\\n"') < rw.index('"iptables -nL RW_DROP >/dev/null 2>&1 || exit 0\\n"'),
-   "fold.sh banks the domain hits first, ahead of its IP-counter early exits")
+# 2026-12-20 (REAPER-WARDEN-NOZERO): fold.sh has modes; the domain hits are banked first in every one but "rebuilt"
+ok('"[ \\"$MODE\\" = rebuilt ] || { [ -f " RW_DNSSH " ] && sh " RW_DNSSH " fold; }\\n"' in rw
+   and rw.index('" RW_DNSSH " fold; }\\n"') < rw.index('"if iptables -nL RW_DROP >/dev/null 2>&1; then\\n"'),
+   "fold.sh banks the domain hits first, ahead of everything about the IP counters")
 ok(rw.index("rw_dns_sync();") < rw.index("if (!is_routing_enabled())"), "start_rwarden: the dnsmasq sync runs before the early returns (the off case included)")
 ok('"  CURLG=\\"$CURLG --proto =https --proto-redir =https\\"\\n"' in rw, "update.sh: the geo fetch is redirect-pinned to https like the others")
 ok("function ok(d) { return d ~ /^[a-z0-9]([a-z0-9-]{0,62}\\\\.)+[a-z][a-z0-9-]{0,62}$/ }" in rw and "NF == 1 { print tolower($1) }' | grep -E" not in rw

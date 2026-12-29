@@ -1,6 +1,6 @@
 # Source Availability & Written Offer (GPL v2 & v3)
 
-> **Doc status:** current as of **v3.6.5** · 2026-11-02 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
 
 This document is how **Reaper** satisfies the "complete corresponding source"
 obligation of the GNU General Public License — **version 2** for the base and the
@@ -45,13 +45,13 @@ source tree byte-for-byte under `release/src/router` (verified with
 `git am --keep-cr`, plus the hash-pinned `overlays/openssl-3.5-source.tar.gz` for the
 OpenSSL 3.5 source tree; see [`../patches/README.md`](../patches/README.md)). The
 vendor's own `libnvram.so`/`libwlcsm.so` pair (a closed Broadcom component) is carried
-unmodified: ASUS's 102_40585 pair, which the 3006.102.10 base carries, or, for a model whose
-platform tree comes from an older ASUS GPL (every 3006.102.8 model), the pair from ASUS's
-public 9.0.0.6.102_42015 firmware, shipped as `overlays/wlcsm-42015-blobs.tar.gz`, hash-pinned. That
+unmodified: ASUS's 102_40585 pair, which the base carries and every model on this branch takes.
+The pair from ASUS's public 9.0.0.6.102_42015 firmware (`overlays/wlcsm-42015-blobs.tar.gz`,
+hash-pinned) stays for a platform tree that predates it; none does on this branch. That
 reconstructed tree, built per `DEV-SETUP.md`, is the complete corresponding
 source for the GPL portions of the RT-BE96U image.
 
-**The sibling models** are that same tree plus up to four more inputs from
+**The sibling models** are that same tree plus up to three more inputs from
 [`../overlays/`](../overlays/), each SHA-256 pinned beside it and applied by the
 clean-room build ([`../build-scripts/ci/container_build.sh`](../build-scripts/ci/container_build.sh)):
 
@@ -71,9 +71,6 @@ clean-room build ([`../build-scripts/ci/container_build.sh`](../build-scripts/ci
   RTL8372 switch (RT-BE86U, GT-BE98, GT-BE98 Pro, GT-BE19000). One prebuilt object,
   `RTL_OBJS.o`, linked into u-boot. ASUS distributes it as an object file in its
   boot-loader release, and Reaper has no source for it; it is carried unmodified.
-- **`hndnvram-40585.sh`** — the 3006.102.8 line only (v3.6.3). The Wi-Fi start-up script
-  from ASUS GPL 102_40585 (Asuswrt-Merlin `d7c6a53e440`), carried as published and swapped in over the
-  known older copy in those models' platform trees.
 
 The RT-BE96U, RT-BE88U and both BQ16 models take no u-boot archive. With these
 applied, the reconstructed tree for a sibling is the complete corresponding source
@@ -132,7 +129,7 @@ incorporate any change upstream. It is **not** conditioned on any future event.
 Reaper firmware images are **publicly hosted in this GitHub repository.** A
 flashable build for every model in the ASUS RT-BE Series (RT-BE96U / RT-BE86U /
 RT-BE88U / GT-BE98 / GT-BE98 Pro; the GT-BE19000 from v3.1.4, the ZenWiFi BQ16 from v3.3.2 and the
-ZenWiFi BQ16 Pro from v3.3.4, as prereleases) is published on
+ZenWiFi BQ16 Pro from v3.3.4) is published on
 the [**Releases**](https://github.com/TheUnboundDeveloper/AM-Reaper/releases)
 page — one per-model release per version (`v<version>-<MODEL>`), each carrying
 both variants plus a `SHA256SUMS-<MODEL>-<version>.txt`. The in-tree
@@ -147,7 +144,7 @@ receives the source alongside the image, with no separate request or written
 offer required.
 
 **Which file.** Pick your **model**, then the **variant** — `Standard` (no AI
-Advisor) or the `…_MCP` **AI Advisor** image (the optional, off-by-default MCP
+Advisor) or the **AI Advisor** image, the one without `noMCP` in its name (the optional, off-by-default MCP
 build). Verify the download against the release's `SHA256SUMS` file before
 flashing. Recovery `_loader.pkgtb` images are not published (see the release
 process notes); they are available on request if you need one.

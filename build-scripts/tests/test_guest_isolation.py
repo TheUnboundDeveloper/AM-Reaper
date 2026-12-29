@@ -1167,7 +1167,7 @@ check("hook.sh: REAPER_GUI / REAPER_GUF right after Warden, ahead of Gatekeeper 
       and hook.find("-j REAPER_GUF\\n") < hook.find("if $T -nL REAPER_GKF >/dev/null") < hook.find("-j REAPER_FWF"))
 _fw_case = hook[hook.find("      FORWARD)"):hook.find("      OUTPUT)")]
 check("hook.sh: REAPER_GUA (chosen devices, the layer's one ACCEPT) LAST in the FORWARD front chain, after the rules engine, only when it exists",
-      _fw_case.count('$T -nL REAPER_GUA >/dev/null 2>&1 && $T -A \\"$C\\" -j REAPER_GUA\\n') == 1
+      _fw_case.count('$T -nL REAPER_GUA >/dev/null 2>&1 && _ha $T -A \\"$C\\" -j REAPER_GUA\\n') == 1   # 2026-12-20 C-4: _ha tries twice
       and _fw_case.find("-j REAPER_FWF\\n") < _fw_case.find("-j REAPER_GUA\\n") and hook.count("REAPER_GUA >/dev/null") == 1)
 check("source: chosen devices / discovery read from the network's own apgN keys, never for a portal; AiMesh list from reaper_aimesh_macs",
       "if (!portal && m->sdn_t.apg_idx > 0) {" in gsrc and 'snprintf(key, sizeof(key), "apg%d_rg_devs", m->sdn_t.apg_idx);' in gsrc
@@ -1180,8 +1180,8 @@ check("source: a skipped device is logged only when the list of them changes; th
       'reaper_log(LOG_WARNING, "reaper", "guest isolation: chosen device(s) left out - %s", skipall);' in gsrc
       and 'f_write_string(RG_DIR "/resv.sig", sig, 0, 0);' in gsrc)
 fw = read("rc/firewall.c")
-check("re-applied at the end of every firewall build, under the lock held there",
-      "\treaper_guest_apply(1);\n#endif\n\tfile_unlock(llock);" in fw)
+check("re-applied at the end of every firewall build, under the lock held there (then the one hook.sh run, REAPER-HOOK-ONCE)",
+      "\treaper_guest_apply(1);\n#endif\n\treaper_hook_defer_end();" in fw and fw.find("\treaper_hook_defer_end();") < fw.find("\tfile_unlock(llock);", fw.find("\treaper_hook_defer_end();")))
 svc = read("rc/services.c")
 check("re-applied after every guest-network change and delete",
       "\t\tif (action & RC_SERVICE_START)\n\t\t\treaper_guest_apply(0);" in svc and "\t\treaper_guest_apply(0);	/* 2026-11-12: a deleted network leaves" in svc)

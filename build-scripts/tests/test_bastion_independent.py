@@ -40,7 +40,7 @@ check("Warden's apply runs only with Warden on",
       "if (warden && !f_exists(REAPER_FW_BUILT_MARK))" in st and "\telse if (warden) {\n" in st   # 2026-12-13 REAPER-RW-LOCK: the run moved inside the lock
       and 'int wbad = !reaper_script_ok(RW_APPLY) || system("sh " RW_APPLY) != 0;' in st and st.count('system("sh " RW_APPLY)') == 1)
 check("the 15-minute checkpoint banks Dreadwatch's hits through dns.sh when Warden is off",
-      'eval("cru", "a", "rwarden_ck", warden ? "*/15 * * * * sh " RW_FOLD : "*/15 * * * * sh " RW_DNSSH " fold");' in st)
+      'eval("cru", "a", "rwarden_ck", warden ? "2-59/15 * * * * sh " RW_FOLD : "2-59/15 * * * * sh " RW_DNSSH " fold");' in st)   # 2026-12-20 (P-25): minutes 2, 17, 32, 47
 check("the list schedule is set for either tool", 'eval("cru", "a", "rwarden", line);' in st)
 
 up = rw[rw.index("static void rw_gen_update(int warden)"):rw.index("static void rw_gen_fold(void)")]
@@ -60,7 +60,7 @@ check("page JSON: enable = Dreadwatch's switch", '"  EN=0; [ \\"$(_nv rwarden_dn
 sp = rw[rw.index("void stop_rwarden(void)"):rw.index("static int rw_seed_has(")]
 check("stop: Dreadwatch alone banks through dns.sh fold, root-owned 0700 only",
       'const char *sh = warden ? RW_FOLD : nvram_match("rwarden_dns", "1") ? RW_DNSSH : NULL;' in sp
-      and 'system(warden ? "sh " RW_FOLD " 2>/dev/null" : "sh " RW_DNSSH " fold 2>/dev/null");' in sp)
+      and 'system(warden ? "sh " RW_FOLD " stop 2>/dev/null" : "sh " RW_DNSSH " fold 2>/dev/null");' in sp)   # 2026-12-20: fold.sh stop = also the copy on /jffs
 check("stop: Dreadwatch's counters reset on its own switch only (turning Warden off keeps them)",
       'if (!nvram_match("rwarden_dns", "1")) {\n\t\tunlink(RW_DNS_CTRS);' in sp)
 

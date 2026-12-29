@@ -1,6 +1,6 @@
 # Verifying a Reaper Build — a Guide for Reviewers
 
-> **Doc status:** current as of **v4.2.0** · 2026-12-19 <!--@stamp-->
+> **Doc status:** current as of **v4.5.0** · 2026-12-29 <!--@stamp-->
 
 This document explains, for someone who does not trust us and shouldn't have to,
 how to confirm that a published Reaper firmware image was built from exactly the
@@ -73,7 +73,7 @@ git checkout ca72a61f8bc          # 3006.102.10 for v3.6.0 and later; a7ebfa133a
 # --- (b) Apply this repo's published patches ----------------------------------
 git config user.email you@example.com && git config user.name reviewer
 git am --keep-cr /path/to/AM-Reaper/patches/[0-9]*.patch
-# The OpenSSL 3.5 source (release/src/router/openssl-3.5, 5,767 files) is not in the series - it is
+# The OpenSSL 3.5 source (release/src/router/openssl-3.5, 5,785 files) is not in the series - it is
 # 129 MB as a patch. It ships as a hash-pinned archive; unpack it after the series is applied:
 sha256sum -c /path/to/AM-Reaper/overlays/openssl-3.5-source.sha256   # run in that overlays/ dir
 tar -xzf /path/to/AM-Reaper/overlays/openssl-3.5-source.tar.gz         # from the tree root
@@ -85,7 +85,7 @@ tar -xzf /path/to/AM-Reaper/overlays/openssl-3.5-source.tar.gz         # from th
 # from overlays/wlcsm-42015-blobs.tar.gz over its router-sysdep.<model>/{wlan/nvram,wlcsm}/prebuilt/
 # copies.
 #   --keep-cr matters: a few third-party files are CRLF and the series
-#   fails without it. This applies all 1117 <!--@patchcount--> patches (through v4.2.0 <!--@treever-->).
+#   fails without it. This applies all 1136 <!--@patchcount--> patches (through v4.5.0 <!--@treever-->).
 
 # --- (c) Hash the corresponding source and compare ----------------------------
 git rev-parse HEAD:release/src/router
@@ -100,12 +100,11 @@ git rev-parse HEAD:release/src/router
 #   release/src-rt is identical. Compare against source_tree_from_series.
 #
 #   To check an EARLIER release instead, apply only its patch_count patches:
-#     ls patches/[0-9]*.patch | head -406 | xargs git am --keep-cr   # v2.3.7
-#     ls patches/[0-9]*.patch | head -325 | xargs git am --keep-cr   # v2.1.5
-#   The 3006.102.10 line's series was regenerated from ca72a61f8bc at v3.6.0, so there
-#   an entry before v3.6.0 names its own `base` (a7ebfa133a) and a `series_ref`: take
-#   patches/ from that commit of this repository. On the 3006.102.8 line every earlier
-#   release is a prefix of the current series.
+#     ls patches/[0-9]*.patch | head -1081 | xargs git am --keep-cr   # v4.0.0
+#     ls patches/[0-9]*.patch | head -857 | xargs git am --keep-cr    # v3.6.0
+#   The series was regenerated from ca72a61f8bc at v3.6.0, so an entry before v3.6.0
+#   names its own `base` (a7ebfa133a) and a `series_ref`: take patches/ from that commit
+#   of this repository.
 
 # --- (d) Confirm the image you downloaded is the published one ----------------
 sha256sum RT-BE96U_3006_102.8_Reaper_v2.1.2_nand_squashfs.pkgtb
@@ -117,9 +116,10 @@ If **(d)** matches, the image you hold is the one that was built. That is the fu
 chain: **base → patches → source tree → image.**
 
 To verify an **earlier** release, apply only its first *N* patches
-(`patch_count` in the manifest) — e.g. `0001`–`0292` for v2.1.0 — and compare to
-that release's tree hash. The series is strictly additive, so each release is a
-prefix of the next.
+(`patch_count` in the manifest) — e.g. `0001`–`1081` for v4.0.0 — and compare to
+that release's tree hash. From v3.6.0 the series is strictly additive, so each release from
+v3.6.0 on is a prefix of the next; an older release is replayed from the series at its
+`series_ref` commit on base `a7ebfa133a`.
 
 > **Use the `patch_count` from the manifest, not a number remembered from an older
 > copy of this document.** The 2026-08-09 series repair restored three commits that
@@ -142,7 +142,7 @@ Asuswrt-Merlin update, we cherry-pick it onto our branch rather than moving our
 base, so the reproduction recipe in §3 stays identical from release to release. A
 new upstream release is taken by a deliberate rebase: v3.6.0 moved the 3006.102.10 line
 from `a7ebfa133a` (3006.102.8-beta2) to `ca72a61f8bc` (3006.102.10) and regenerated its
-series; the 3006.102.8 line stays on `a7ebfa133a`. Each release's manifest entry names its
+series; the 3006.102.8 line stayed on `a7ebfa133a` until it ended at v3.9.0. Each release's manifest entry names its
 base. (It is also why you
 never have to "guess whether it's beta2" — the base is one fixed commit,
 documented in [`SOURCE-AVAILABILITY.md`](SOURCE-AVAILABILITY.md) and every release
@@ -238,8 +238,8 @@ The image SHA-256s are in the release's `SHA256SUMS-*.txt`. They are **also**
 supposed to be in the manifest, but in practice are populated only for
 v2.1.0–v2.1.5, v2.3.1 and v2.4.3 — so treat the `SHA256SUMS` file attached to a
 release as the authoritative image record, and do not infer from an empty `images`
-list that a release never shipped. The newest published release is **v3.1.0** <!--@pubver-->
-(all five main models, 2026-09-08 <!--@pubdate-->); later rungs appear as `_BETA` pre-releases
+list that a release never shipped. The newest published release is **v4.0.0** <!--@pubver-->
+(all eight models, 2026-12-09 <!--@pubdate-->); later rungs appear as `_BETA` pre-releases
 or stay source rungs, and image hashes the manifest records for a source rung are locally
 built artifacts, not published downloads. The published images come from the CI
 clean-room run and get their own `SHA256SUMS-*.txt` per model at publish time.

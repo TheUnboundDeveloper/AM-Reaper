@@ -814,6 +814,13 @@ static int file_lock(const char *n) { (void)n; return 7; }
 static void file_unlock(int l) { (void)l; }
 static void start_httpd(void) { }
 static void gk_rl_migrate(void) { }
+static int f_read_string(const char *p, char *b, int n)	/* gk_io_refresh (REAPER-GKIO) */
+{
+	FILE *f = fopen(p, "r"); int l = 0;
+	if (f) { l = (int)fread(b, 1, n - 1, f); fclose(f); }
+	b[l > 0 ? l : 0] = 0;
+	return l;
+}
 static const char *gk_rl_get(void) { return nvram_safe_get("h_gk_rl"); }
 static char *rw_list_get(const char *name)
 {
@@ -834,6 +841,19 @@ static int reaper_aimesh_macs(char macs[][18], int max, int *dropped)
 	}
 	return n;
 }
+/* 2026-12-20 REAPER-AIMESH-PRESENCE (review G-1): Gatekeeper asks for the nodes that are online. Here every paired
+ * node is online; h_aimesh_door names the addresses of nodes that are not (test_aimesh_presence.py has the rest). */
+static int reaper_aimesh_macs_live(char macs[][18], int max, int *dropped, char door[][18], int *ndoor)
+{
+	char *l = strdup(nvram_safe_get("h_aimesh_door")), *t, *sp = NULL;
+	int nd = 0;
+	for (t = strtok_r(l, " ", &sp); t; t = strtok_r(NULL, " ", &sp))
+		if (nd < max) snprintf(door[nd++], 18, "%s", t);
+	free(l);
+	*ndoor = nd;
+	return reaper_aimesh_macs(macs, max, dropped);
+}
+static void reaper_aimesh_gk_mark(char macs[][18], int n, char door[][18], int nd) { (void)macs; (void)n; (void)door; (void)nd; }
 
 typedef struct { char ifname[IFNAMSIZ]; char br_ifname[IFNAMSIZ]; char addr[INET_ADDRSTRLEN]; char netmask[INET_ADDRSTRLEN];
 		 char subnet[INET_ADDRSTRLEN]; unsigned prefixlen; char dns[2][INET_ADDRSTRLEN]; } SUBNET_T;
@@ -878,6 +898,7 @@ static void rw_dns_sync(void) { }
 static void rw_gen_stats(void) { }
 static void rw_gen_fold(void) { }
 static void rw_gen_blocks(void) { }
+static void rw_gen_prearm(void) { }	/* REAPER-WARDEN-PREARM: test_t3_lows_20261222.py runs the real one */
 static void rw_gen_update(int w) { (void)w; }
 static void rw_gen_dns(void) { }
 static void rw_dns_exempt_sync(void) { }	/* v3.8.4 (REAPER-DREAD-EXEMPT): test_dreadwatch_exempt.py runs the real one */
@@ -1050,7 +1071,9 @@ def three_ways(comp, binp, nv, conf, label):
     pre = open(ROOT + "/nf.json").read()
     pertule = strip_shim(script, comp)
     check("%s: the per-rule reference really is per rule (no restore left)" % label,
-          "-restore" not in pertule and ("_rwb" not in pertule if comp == "rw" else "_gkb" not in pertule))
+          # 2026-12-20 (REAPER-NAT-HEAD, review C-B1): the shared helper that puts the Reaper nat jumps in their order
+          # carries a restore of its own (one nat commit for the order) - not part of the layer's build
+          "-restore" not in pertule.replace("| $1-restore --noflush", "") and ("_rwb" not in pertule if comp == "rw" else "_gkb" not in pertule))
     results = {}
     for way, text, refuse in (("per-rule", pertule, False), ("batched", script, False), ("refused", script, True)):
         open(ROOT + "/nf.json", "w").write(pre)
@@ -1093,6 +1116,64 @@ check("Warden: the batched build runs NO per-rule iptables add for its own chain
       ipb == 0 and ipr > 100, "%d vs %d" % (ipb, ipr))
 three_ways("rw", rwb, dict(rwarden_enable="1", rwarden_geo="cn ru", rwarden_dir="both"), {"reject": [["4", "addrtype"]]},
            "Warden with a v4 rule the kernel rejects")
+# ---- 2026-12-20 (review C-B4 / P-07, plan X9; REAPER-WARDEN-V6OFF): no IPv6 half of Warden while IPv6 is switched off.
+# The switch is read when apply.sh RUNS (it is written once and run again by every firewall restart).
+def wchains(stt, fam):
+    return sorted(c for c in stt["ipt"][fam]["filter"] if c.startswith("RW_") or c == "REAPER_WARDEN")
+V6NV = dict(rwarden_enable="1", rwarden_geo="cn ru", rwarden_dir="both", rwarden_self="1", **LISTS)
+r6, _, _ = three_ways("rw", rwb, dict(V6NV, ipv6_service="disabled"), {}, "Warden with IPv6 off")
+s6 = json.loads(r6["batched"][1])
+check("IPv6 off: no Warden chain in ip6tables, the whole set in iptables",
+      wchains(s6, "6") == [] and wchains(s6, "4") == ["REAPER_WARDEN", "RW_DROP", "RW_ODROP", "RW_OUT", "RW_SDROP", "RW_SELF"], (wchains(s6, "6"), wchains(s6, "4")))
+check("IPv6 off: no IPv6 country set; the IPv4 ones are there, and the three base sets stay (the feed set empty)",
+      not [x for x in s6["ipset"] if x.startswith("rw_g6_")] and {"rw_g_cn", "rw_g_ru", "rw_allow6", "rw_ban6", "rw_threat6"} <= set(s6["ipset"])
+      and s6["ipset"]["rw_threat6"] == [], sorted(s6["ipset"]))
+check("IPv6 off: the manual IPv6 entries are still loaded (they block from the moment IPv6 is on again)",
+      s6["ipset"]["rw_ban6"] == ["2001:db8:dead::1"] and s6["ipset"]["rw_allow6"] == ["2001:db8:50::/64"], (s6["ipset"]["rw_ban6"], s6["ipset"]["rw_allow6"]))
+check("IPv6 off: the note that the IPv6 lists were never fetched is on /jffs", os.path.exists(ROOT + "/jffs/rwarden/v6off"))
+# IPv6 on -> off -> on, the same apply.sh each time
+r7, _, _ = three_ways("rw", rwb, dict(V6NV, ipv6_service="dhcp6"), {}, "Warden with IPv6 on")
+s7 = json.loads(r7["batched"][1])
+check("IPv6 on: both stacks carry the same Warden chains, and the IPv6 country sets exist",
+      wchains(s7, "6") == wchains(s7, "4") and {"rw_g6_cn", "rw_g6_ru"} <= set(s7["ipset"]) and not os.path.exists(ROOT + "/jffs/rwarden/v6off"), wchains(s7, "6"))
+def again():
+    json.dump({"ip6": IP6}, open(ROOT + "/conf.json", "w"))
+    if os.path.exists(ROOT + "/syslog"): os.unlink(ROOT + "/syslog")
+    rc, _c = run([STUB + "/sh", ROOT + "/x.sh"])
+    return rc, json.loads(state()), (open(ROOT + "/syslog").read() if os.path.exists(ROOT + "/syslog") else "")
+nv_set("ipv6_service", "disabled")
+rc, s8, lg = again()
+check("IPv6 switched off under a running Warden: its IPv6 chains are unhooked and removed, the IPv6 country sets destroyed, the IPv4 half untouched",
+      rc == 0 and wchains(s8, "6") == [] and wchains(s8, "4") == wchains(s7, "4") and not [x for x in s8["ipset"] if x.startswith("rw_g6_")]
+      and not [r for c in ("REAPER_HOOK", "REAPER_HOOK_F", "REAPER_HOOK_O") for r in s8["ipt"]["6"]["filter"].get(c, {}).get("rules", []) if "REAPER_WARDEN" in r or "RW_SELF" in r]
+      and s8["ipt"]["4"] == s7["ipt"]["4"], (rc, wchains(s8, "6"), [x for x in s8["ipset"] if "6" in x]))
+check("... with one log line, and the note written", lg.count("IPv6 is switched off: Warden's IPv6 rules and address sets are removed") == 1
+      and os.path.exists(ROOT + "/jffs/rwarden/v6off"), lg[-300:])
+rc, s9, lg = again()
+check("... a second run with IPv6 off: nothing to remove, no second log line, the same state", rc == 0 and "IPv6 is switched off" not in lg and s9 == s8, lg[-200:])
+if os.path.exists(ROOT + "/tmp/rwarden/update.sh"):   # the test must not start the real updater in the background
+    os.chmod(ROOT + "/tmp/rwarden/update.sh", 0o600)
+nv_set("ipv6_service", "dhcp6")
+rc, s10, lg = again()
+check("IPv6 switched on again: the IPv6 chains are back at once (as on a router that never had it off), the note is gone, one log line says the lists are fetched",
+      rc == 0 and wchains(s10, "6") == wchains(s7, "6") and {"rw_g6_cn", "rw_g6_ru"} <= set(s10["ipset"]) and not os.path.exists(ROOT + "/jffs/rwarden/v6off")
+      and lg.count("IPv6 is switched on: Warden's IPv6 rules are in place and its IPv6 lists are being fetched") == 1, (rc, wchains(s10, "6"), lg[-300:]))
+rc, s11, lg = again()
+check("... and not again at the next run", rc == 0 and "IPv6 is switched on" not in lg and wchains(s11, "6") == wchains(s7, "6"), lg[-200:])
+ap6 = open(ROOT + "/tmp/rwarden/apply.sh").read()
+rw6 = rw   # rc/rwarden.c, read at the top
+check("source: only the literal 'disabled' is off (a setting that could not be read keeps the IPv6 half); the updater is started in the background, once",
+      ap6.count('V6ON=1; [ "$(_nv ipv6_service)" = disabled ] && V6ON=0') == 1 and ap6.count("( sleep 30; sh ") == 1
+      and ap6.count('if [ "$V6ON" = 1 ]; then\nip6tables -N RW_DROP; ip6tables -F RW_DROP') == 1)
+up6 = rw6[rw6.index("static void rw_gen_update(int warden)"):rw6.index("static void rw_gen_fold(void)")]
+check("update.sh: no IPv6 fetch, no IPv6 country set, no IPv6 row in the saved copy, and no 'not blocked' line for them while IPv6 is off",
+      "\t  RW_SH_V6ON\t/* REAPER-WARDEN-V6OFF" in up6
+      and '"if [ \\"$V6ON\\" = 1 ] && $CURL \'%s\' -o $TMP 2>/dev/null; then\\n"' in up6
+      and '"[ \\"$V6ON\\" = 1 ] || : > $NEW6\\n"' in up6
+      and up6.count('"if [ \\"$V6ON\\" = 1 ]; then\\n"\t/* REAPER-WARDEN-V6OFF */\n\t\t\t  "ipset create rw_g6_%s') == 1
+      and '"[ \\"$V6ON\\" = 1 ] && ipset create rw_g6_%s hash:net family inet6 maxelem " RW_GEO_MAXELEM_S " -exist\\n"' in up6
+      and '"  [ \\"$V6ON\\" = 1 ] || case \\"$s\\" in rw_threat6|rw_g6_*) continue;; esac\\n"' in up6
+      and '"  [ \\"$V6ON\\" = 1 ] || case $s in rw_g6_*) continue;; esac\\n"' in up6)
 four = "".join("<%s>%d" % (m, s) for m, s in zip(macs(4, 0x10), [0, 1, 2, 3]))
 twenty = "".join("<%s>%d" % (m, i % 4) for i, m in enumerate(macs(20, 0x40)))
 _, ipr, ipb = three_ways("gk", gkb, dict(gk_enable="1", h_gk_rl=four), {}, "Gatekeeper quarantine, 4 devices, 2 networks, AiMesh")
@@ -1107,6 +1188,72 @@ rr, _, _ = three_ways("gk", gkb, dict(gk_enable="1", h_gk_rl=four), {"reject": [
 check("Gatekeeper: the rejected rule still fails ALONE and is counted (failcount equal to the per-rule run, non-zero)",
       json.loads(rr["batched"][1])["fc"]["tmp/gk/failcount"] not in (None, "0"))
 three_ways("gk", gkb, dict(gk_enable="1", h_gk_rl=four), {"no_v6_nat": True}, "Gatekeeper on a kernel without ip6 nat")
+
+# ---- 2026-12-22 REAPER-GKIO (review 2026-12-20 C-5): what an internet-only / guest-pass device reaches of the router.
+# The chains of the batched run, walked packet by packet.
+def gki(stt, fam, mac, proto, dport=None, reply=False, chain="REAPER_GKI"):
+    """verdict of one packet in the chain: 'RETURN' (the router's own INPUT rules decide) or 'DROP'; None = end of chain"""
+    for r in stt["ipt"][fam]["filter"][chain]["rules"]:
+        o, i = {}, 0
+        while i < len(r):
+            if r[i].startswith("-") and i + 1 < len(r) and not r[i + 1].startswith("-"):
+                if r[i] != "-m": o[r[i]] = r[i + 1]
+                i += 2
+            else: i += 1
+        known = {"-j", "-p", "--dport", "--mac-source", "--ctstate", "--ctdir", "-i"}
+        assert set(o) <= known, ("the walk does not know", r)
+        if "-i" in o and o["-i"] != "br0": continue
+        if "--mac-source" in o and o["--mac-source"].upper() != mac.upper(): continue
+        if "-p" in o and o["-p"] != proto: continue
+        if "--ctdir" in o and not (reply and o["--ctdir"] == "REPLY"): continue
+        if "--dport" in o:
+            lo, _, hi = o["--dport"].partition(":")
+            if dport is None or not int(lo) <= dport <= int(hi or lo): continue
+        if o["-j"] in ("RETURN", "DROP"): return o["-j"]
+        v = gki(stt, fam, mac, proto, dport, reply, o["-j"])
+        if v == "DROP": return v
+    return "RETURN" if chain == "REAPER_GKI" else None
+def batched(nv):
+    """one run of the script as shipped (three_ways compares the ways once, below)"""
+    setup(nv, {})
+    run([gkb, "start"])
+    json.dump({"ip6": IP6}, open(ROOT + "/conf.json", "w"))
+    rc, _c = run([STUB + "/sh", ROOT + "/tmp/gk/apply.sh"])
+    return json.loads(state())
+M = macs(6, 0x70)
+five = "<%s>2>0<%s>3>1999999999<%s>2>0>1<%s>1>0<%s>0>0" % tuple(M[:5])
+SW = dict(ntpd_enable="1", reaper_dot_srv="1", reaper_doh_srv="1", reaper_mdns_reflect="1")
+OFF = dict(ntpd_enable="0", reaper_dot_srv="0", reaper_doh_srv="0", reaper_mdns_reflect="0")
+SHARES = [("tcp", 445), ("tcp", 139), ("tcp", 21), ("tcp", 22), ("tcp", 80), ("tcp", 8200), ("udp", 1900), ("tcp", 5000), ("tcp", 7788), ("udp", 9999), ("udp", 137)]
+for gd in ("0", "1"):
+    lab = "quarantine" if gd == "0" else "alert only"
+    nvon = dict(SW, gk_enable="1", gk_default=gd, https_lanport="8443", http_enable="1", h_gk_rl=five)
+    son = json.loads(three_ways("gk", gkb, nvon, {}, "GKIO %s, switches on" % lab)[0]["batched"][1]) if gd == "0" else batched(nvon)
+    sof = batched(dict(nvon, **OFF))
+    for who, mac in (("internet-only", M[0]), ("guest pass", M[1])):
+        bad = [(f, x) for s in (son, sof) for f in "46" for x in SHARES if gki(s, f, mac, *x) != "DROP"]
+        check("GKIO %s: %s device: shares, SSH, plain HTTP, media server, UPnP, mesh port are refused (both stacks)" % (lab, who), not bad, bad)
+        need = [("4", "udp", 67), ("6", "udp", 547), ("6", "icmpv6", None), ("4", "icmp", None), ("4", "igmp", None)] \
+             + [(f, p, d) for f in "46" for p in ("udp", "tcp") for d in (53, 5300)] + [(f, "tcp", 8443) for f in "46"]
+        bad = [x for s in (son, sof) for x in need if gki(s, x[0], mac, x[1], x[2]) != "RETURN"]
+        check("GKIO %s: %s device: address, name lookups, ping, IPTV requests and the sign-in port pass" % (lab, who), not bad, bad)
+        sw = [(f, p, d) for f in "46" for p, d in (("tcp", 853), ("tcp", 443), ("udp", 123))] + [("4", "udp", 5353)]
+        check("GKIO %s: %s device: encrypted DNS, time and discovery pass while their switches are on" % (lab, who), not [x for x in sw if gki(son, x[0], mac, x[1], x[2]) != "RETURN"])
+        check("GKIO %s: %s device: ... and are refused while they are off" % (lab, who), not [x for x in sw if gki(sof, x[0], mac, x[1], x[2]) != "DROP"])
+        check("GKIO %s: %s device: the answer to what the router asked it passes on any port" % (lab, who), all(gki(sof, f, mac, "tcp", 40000, True) == "RETURN" for f in "46"))
+    for who, mac in (("with the mark", M[2]), ("full", M[3])):
+        check("GKIO %s: a device %s keeps every router service" % (lab, who), not [(f, x) for f in "46" for x in SHARES if gki(sof, f, mac, *x) != "RETURN"])
+    check("GKIO %s: a blocked device keeps its plain drop, DNS included" % lab, all(gki(son, f, M[4], "udp", 53) == "DROP" for f in "46"))
+    check("GKIO %s: an unknown device is not touched by the change" % lab,
+          gki(son, "4", M[5], "tcp", 445) == ("DROP" if gd == "0" else "RETURN") and gki(son, "4", M[5], "udp", 53) == "RETURN")
+check("GKIO: the mark opens the router only, the device's LAN seal stays", "-d" in [t for r in sof["ipt"]["4"]["filter"]["REAPER_GKF"]["rules"] if M[2] in r and "DROP" in r for t in r])
+check("GKIO: the switches the chain was built from are kept", open(ROOT + "/tmp/gk/gkio.sw").read() == "0|0|0|0\n", open(ROOT + "/tmp/gk/gkio.sw").read())
+check("GKIO: both teardowns remove the chain after the one that jumps to it", all(
+      t.index("$T -X REAPER_GKI 2>/dev/null") < t.index("$T -X REAPER_GKIO 2>/dev/null") for t in (gg, sl(gk, "static void gk_teardown_rules(void)", "static void gk_stop(int teardown);"))))
+_sv = rd("rc/services.c")
+check("GKIO: the discovery and encrypted DNS services re-apply when a switch changed, and only then",
+      "start_mdns();\n\t\tgk_io_refresh();" in _sv and "start_rednsd();\n\t\tgk_io_refresh();" in _sv
+      and "\tif (strcmp(had, now))\n\t\tgk_refresh();\n" in gk)
 three_ways("gk", gkb, dict(gk_enable="1", http_enable="0", gk_captive="1", h_gk_rl=four), {}, "Gatekeeper HTTP-only admin")
 
 # flows: one teardown per arm must end where the old double teardown ended

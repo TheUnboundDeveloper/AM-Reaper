@@ -42,6 +42,7 @@ def code(t):
     """the text without its C comments (a comment may quote a rule that is gone)"""
     return re.sub(r"/\*.*?\*/", " ", t, flags=re.S)
 SYNC = '[ -x /sbin/reaper_aimesh_sync ] && /sbin/reaper_aimesh_sync >/dev/null 2>&1'
+SYNC_T = SYNC.replace("sync >", "sync -t >")  # 2026-12-27 REAPER-AIMESH-TICKSKIP: the watcher's form (the layer scripts keep SYNC)
 
 # 2026-11-08 (owner: next release, decided 2026-11-01): the cap is 256 MACs (was 64, about 16 tri-band nodes)
 m = re.search(r"^#define REAPER_AIMESH_MAX (\d+)", rch, re.M)
@@ -91,12 +92,13 @@ else:
     check("gcc available to compile the parser", bool(shutil.which("gcc")))
 
 # --- consumers
+# 2026-12-20 (REAPER-AIMESH-PRESENCE, review G-1): the nodes that are online; test_aimesh_presence.py has the rest
 check("Gatekeeper uses the shared parser (no registry parser of its own) and refreshes the set",
-      "nseen = reaper_aimesh_macs(seen, REAPER_AIMESH_MAX, &dropped);" in gk and "get_cfg_relist" not in gk
+      "nseen = reaper_aimesh_macs_live(seen, REAPER_AIMESH_MAX, &dropped, door, &ndoor);" in gk and "get_cfg_relist" not in gk
       and SYNC in gk and "ebtables -A REAPER_GK --logical-in $LANIF -s %s -j RETURN" in gk)
 # 2026-12-11: the node rules of Gatekeeper's four surfaces, cut from the registry writer
 gkr = gk[gk.index("static void gk_emit_relist(FILE *f)"):gk.index("#endif /* RTCONFIG_CFGSYNC */")] if "static void gk_emit_relist(FILE *f)" in gk else ""
-gkn = [l.strip() for l in code(gkr).splitlines() if "%s" in l and "RETURN" in l]
+gkn = [l.strip() for l in code(gkr).splitlines() if "%s" in l and "RETURN" in l and "7788" not in l]	# 7788: an offline node's one door
 check("Gatekeeper: a node RETURNs on the MAIN bridge only - input, forward, nat and the bridge filter all name it",
       gkn == ['"  $T -A REAPER_GKI -i $LANIF -m mac --mac-source %s -j RETURN\\n"',
               '"  $T -A REAPER_GKF -i $LANIF -m mac --mac-source %s -j RETURN\\n"',
@@ -134,7 +136,7 @@ left = [(n, l.strip()[:120]) for n, t in (("rc/gatekeeper.c", gkr), ("rc/reaper_
         if ("REAPER_AIMESH_SET" in l and "-j RETURN" in l and "-i " not in l) or (n == "rc/gatekeeper.c" and "%s" in l and "RETURN" in l and "$LANIF" not in l)]
 check("no node RETURN without the main bridge is left in Gatekeeper, the rules engine, Policy Routing or the Encrypted DNS block", bool(gkr) and not left, left)
 check("rwatch refreshes the set every tick (gkd only runs with Gatekeeper on)",
-      rw.index(SYNC) > rw.index('"STATE=" RWATCH_STATE "\\n"') if SYNC in rw else False)
+      rw.index(SYNC_T) > rw.index('"STATE=" RWATCH_STATE "\\n"') if SYNC_T in rw else False)
 check("the applet is declared, registered and has its /sbin link; the set name is one constant",
       "extern int reaper_aimesh_sync_main(int argc, char *argv[]);" in rch and '#define REAPER_AIMESH_SET "reaper_aimesh"' in rch
       and '{ "reaper_aimesh_sync",	reaper_aimesh_sync_main		},' in rcc

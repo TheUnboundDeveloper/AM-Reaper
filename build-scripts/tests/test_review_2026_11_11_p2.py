@@ -230,6 +230,9 @@ int main(void) {
     # ------------------------------------------------------------ no restart request from inside rc's own handler
     allowed = {("reaper_fwlog.c", "restart_rflog")}   # sent from the watchdog process, never from PID 1
     bare = []
+    # 2026-12-20: in reaper_aimesh.c the Gatekeeper refresh sits inside `if (getpid() != 1 && ...) { ...once a minute... }`,
+    # so its guard is further above the call than the 300 characters the other files need
+    WIN = {"reaper_aimesh.c": 700}
     for f in ("reaper_fw.c", "reaper_fwlog.c", "rwarden.c", "wallguard.c", "encdns.c", "reaper_meshchan.c", "reaper_aimesh.c"):
         p = os.path.join(SRC, "rc", f)
         if not os.path.isfile(p):
@@ -238,7 +241,7 @@ int main(void) {
         for m in re.finditer(r'notify_rc(?:_and_wait)?\("([a-z_0-9]+)', c):
             if (f, m.group(1)) in allowed:
                 continue
-            if "getpid() == 1" not in c[max(0, m.start() - 900):m.start()] and "getpid() != 1" not in c[max(0, m.start() - 300):m.start()]:
+            if "getpid() == 1" not in c[max(0, m.start() - 900):m.start()] and "getpid() != 1" not in c[max(0, m.start() - WIN.get(f, 300)):m.start()]:
                 bare.append("%s:%s" % (f, m.group(1)))
     check("rc: every restart request in the Reaper engines is guarded against running inside rc itself (it would wait 15 s and be dropped)", not bare, bare)
 

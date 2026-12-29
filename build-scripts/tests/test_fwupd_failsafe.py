@@ -133,7 +133,9 @@ def state(nv):
 nv, calls, out = run("1", torn=True, wget="fail")
 check("mesh run fails after the teardown: ends as a failed run AND restarts the unit",
       state(nv) == ("1", "1") and "REBOOT" in calls and not any("restart_upgrade" in c for c in calls), (nv, calls, out))
-nv, calls, out = run("1", torn=True, size="5")
+nv, calls, out = run("1", torn=True, size="5")		# REAPER-FWUPD-CAP (2026-12-22): more than the named size = the download itself fails
+check("mesh run, more arrives than the manifest names: a failed download, restarts the unit", state(nv) == ("1", "1") and "REBOOT" in calls, (nv, calls, out))
+nv, calls, out = run("1", torn=True, size="9999999")
 check("mesh run, the image fails verification after the teardown: restarts the unit", state(nv) == ("1", "3") and "REBOOT" in calls, (nv, calls, out))
 
 # 2. ... and only then

@@ -123,11 +123,20 @@ def s4(tmp):
            '"ip6tables -A REAPER_WARDEN -j RETURN\\n"')
 
 
-@scenario("RW_ODROP dropped from the counter-zeroing loop", "omits RW_ODROP")
+# 2026-12-20 (REAPER-WARDEN-NOZERO): there is no counter-zeroing loop any more - fold.sh banks differences. The two
+# regressions of this class now: a script that zeroes a counter again, and a reader whose total leaves RW_ODROP out.
+@scenario("a generated script zeroes a rule counter again", "zeroes rule counters again")
 def s5(tmp):
     mutate(tmp, "rc/rwarden.c",
-           "for C in RW_DROP RW_SDROP RW_ODROP REAPER_WARDEN RW_OUT RW_SELF; do",
-           "for C in RW_DROP RW_SDROP REAPER_WARDEN RW_OUT RW_SELF; do")
+           '\t  "rm -f \\"$T\\".* \\"$RAMB.tmp\\"\\n"\n',
+           '\t  "rm -f \\"$T\\".* \\"$RAMB.tmp\\"\\n"\n\t  "iptables -Z RW_ODROP 2>/dev/null\\n"\n')
+
+
+@scenario("RW_ODROP dropped from the shared reader's total", "total no longer takes")
+def s5b(tmp):
+    mutate(tmp, "rc/rwarden.c",
+           '(ch==\\"RW_DROP\\"||ch==\\"RW_SDROP\\"||ch==\\"RW_ODROP\\") && / DROP /',
+           '(ch==\\"RW_DROP\\"||ch==\\"RW_SDROP\\") && / DROP /')
 
 
 @scenario("the viewer collapses all three prefixes into one badge (today's regression)",

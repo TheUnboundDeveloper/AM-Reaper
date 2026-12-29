@@ -134,6 +134,7 @@ FAKE = r'''
 iptables() {
   [ "$1" = "-S" ] || return 0
   case "$2" in
+    "") printf '%s\n' "$FX_ALL";;
     INPUT) printf '%s\n' "$FX_INPUT";;
     FORWARD) printf '%s\n' "$FX_FORWARD";;
     OUTPUT) printf '%s\n' "$FX_OUTPUT";;
@@ -144,6 +145,9 @@ iptables() {
 
 def run_sh(script, env):
     e = dict(os.environ); e.update(env)
+    # 2026-12-27 REAPER-WATCH-3D-ONEDUMP: rwatch 3d reads every chain out of ONE `iptables -S`; the whole table is
+    # the fixtures in a row plus the three front chains (fx(): "the hooks are present")
+    e["FX_ALL"] = "\n".join(v for k, v in sorted(env.items()) if k.startswith("FX_")) + "\n-N REAPER_HOOK\n-N REAPER_HOOK_F\n-N REAPER_HOOK_O"
     p = subprocess.run([SH, "-c", script], capture_output=True, text=True, env=e, timeout=30)
     if p.returncode != 0 and p.stderr:
         die("lifted shell failed:\n%s\n--- script\n%s" % (p.stderr, script))
@@ -154,10 +158,14 @@ def hook_pos(chain, hook, fixtures, fex=""):
     return run_sh(script, fixtures).strip()
 
 fc_rule = between(rwatch_sh, "_fc_rule() {", "\n}\n", "rwatch _fc_rule")
+DUMP = "  _fd=$($T -S 2>/dev/null)\n"
+ok(DUMP in rwatch_sh and rwatch_sh.index("for T in iptables ip6tables; do\n" + DUMP) < rwatch_sh.index("  for HP in INPUT:"),
+   "rwatch 3d: one table dump per family, taken before the chains are read")
+ok('$T -nL "$C"' not in rw_loop and '$T -S "$H"' not in rw_loop, "rwatch 3d: the front-chain loop starts no iptables per chain")
 
 def rwatch_verdict(fixtures, fex=""):
     script = (FAKE + 'T=iptables; FEX="%s"; CHDRIFT=""; FCTOL=""; UP=99999; HEALGRACE=0; CHRULES=""; CHRN=0\n' % fex
-              + hook_fc + "\n" + fc_rule + "\n" + rw_loop + '\necho "DRIFT=$CHDRIFT"\necho "TOL=$FCTOL"\n')
+              + hook_fc + "\n" + fc_rule + "\n" + DUMP + rw_loop + '\necho "DRIFT=$CHDRIFT"\necho "TOL=$FCTOL"\n')
     out = run_sh(script, fixtures)
     d = re.search(r"^DRIFT=(.*)$", out, re.M); t = re.search(r"^TOL=(.*)$", out, re.M)
     return (d.group(1).strip() if d else "?", t.group(1).strip() if t else "?")
@@ -239,7 +247,7 @@ ok("FORWARD" in drift, "rwatch 3d: ACCEPT in front_exempt no longer hides the ta
 
 # ---- the drift line names the rules (field suggestion 1)
 script = (FAKE + 'T=iptables; FEX=""; CHDRIFT=""; FCTOL=""; UP=99999; HEALGRACE=0; CHRULES=""; CHRN=0\n'
-          + hook_fc + "\n" + fc_rule + "\n" + rw_loop + '\necho "R=$CHRULES"\n')
+          + hook_fc + "\n" + fc_rule + "\n" + DUMP + rw_loop + '\necho "R=$CHRULES"\n')
 out = run_sh(script, f)
 m = re.search(r"^R=(.*)$", out, re.M)
 ok(m and m.group(1) == "iptables -A FORWARD -i tailscale0 -j ACCEPT | iptables -A FORWARD -o tailscale0 -j ACCEPT",

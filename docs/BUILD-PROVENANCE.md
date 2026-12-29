@@ -1,6 +1,6 @@
 # Build Provenance — from published image back to source
 
-> **Doc status:** current as of **v4.2.0** · 2026-12-19 <!--@stamp-->
+> **Doc status:** current as of **v4.5.0** · 2026-12-29 <!--@stamp-->
 
 This document lets anyone verify, end to end, that a published Reaper firmware
 image was built from exactly the source published in this repository — with
@@ -56,15 +56,15 @@ git checkout ca72a61f8bc         # 3006.102.10 (v3.6.0+; a7ebfa133a for v3.5.0 a
 #    (use the first <patch_count> patches from provenance/manifest.json)
 git config user.email you@example.com && git config user.name you
 git am --keep-cr /path/to/AM-Reaper/patches/[0-9]*.patch
-# The OpenSSL 3.5 source (release/src/router/openssl-3.5, 5,767 files) is not in the series - it is
+# The OpenSSL 3.5 source (release/src/router/openssl-3.5, 5,785 files) is not in the series - it is
 # 129 MB as a patch. It ships as a hash-pinned archive; unpack it after the series is applied:
 sha256sum -c /path/to/AM-Reaper/overlays/openssl-3.5-source.sha256   # run in that overlays/ dir
 tar -xzf /path/to/AM-Reaper/overlays/openssl-3.5-source.tar.gz         # from the tree root
 # The vendor WLCSM blob pair (libnvram.so + libwlcsm.so): the 3006.102.10 base carries ASUS's
-# 40585 pair. A model whose platform tree predates it (every 3006.102.8 model) takes ASUS stock
-# 42015's pair from overlays/wlcsm-42015-blobs.tar.gz: copy the two files over that model's
-# router-sysdep.<model>/{wlan/nvram,wlcsm}/prebuilt/ copies exactly as
-# build-scripts/ci/container_build.sh does (verify the .sha256 first).
+# 40585 pair, and on this branch every model's platform tree carries that pair too. CI still
+# decides per model from the model's own objects; a platform tree that predates the pair (none
+# on this branch) would take ASUS stock 42015's pair from overlays/wlcsm-42015-blobs.tar.gz
+# over its router-sysdep.<model>/{wlan/nvram,wlcsm}/prebuilt/ copies (verify the .sha256 first).
 
 # 3. Hash the corresponding source and compare to the manifest
 git rev-parse HEAD:release/src/router
@@ -127,10 +127,10 @@ fixes) were exported and **verified** to reproduce the trees above — applying
 19 carry-forward patches (`0291`–`0309`) retain their original Asuswrt-Merlin
 authorship; the Reaper-authored patches use the Reaper identity. CI reproduces
 every tree on each run. **The exported series leads the fleet:** the series runs
-to `1117` <!--@patchcount--> (v4.2.0 <!--@treever-->, RT-BE96U-only), while the newest **published** release is
-v3.1.0 <!--@pubver-->. The sibling images (RT-BE86U / RT-BE88U / GT-BE98 /
+to `1136` <!--@patchcount--> (v4.5.0 <!--@treever-->), while the newest **published** stable release is
+v4.0.0 <!--@pubver-->. The sibling images (RT-BE86U / RT-BE88U / GT-BE98 /
 GT-BE98 Pro published since v2.7.6, the GT-BE19000 from v3.1.4, the ZenWiFi BQ16 from
-v3.3.2 and the BQ16 Pro from v3.3.4) are produced from their line's series plus the
+v3.3.2 and the BQ16 Pro from v3.3.4) are produced from the same series plus the
 model's identity overlay (`overlays/<MODEL>.patch`: banner / target.mak / blob overlay;
 the GT-BE98, GT-BE19000, BQ16 and BQ16 Pro also take a platform archive). The series is
 the RT-BE96U tree, so the tree hash above is the RT-BE96U reference and the siblings carry

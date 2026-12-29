@@ -94,7 +94,19 @@ check("$RV_JFFS/.ssh/" + NOTE in block and '#define SSH_ECDSA_ADOPT\t"/jffs/.ssh
       "rc/ssh.c and the review block name the same note file")
 
 # ---- static: rc writes the note, and says "replaced", only when the old key really went
-fn = ssh[ssh.index("static void reaper_ssh_ecdsa_rekey(void)"):ssh.index("static void check_host_keys()")]
+fn = ssh[ssh.index("static void reaper_ssh_ecdsa_rekey(int making)"):ssh.index("static void check_host_keys()")]
+# review 2026-12-20 (E-B4): with SSH off the key is deleted and no new one is made - the line says so; the mark write
+# is checked
+check("reaper_ssh_ecdsa_rekey(1);" in ssh and "reaper_ssh_ecdsa_rekey(0);" in ssh
+      and ssh.count("reaper_ssh_ecdsa_rekey(") == 3,
+      "E-B4: the rekey is told whether a key is made right after (1 in check_host_keys, 0 with SSH off)")
+i_on, i_off = fn.find('if ((gone & 2) && making)'), fn.find('"ECDSA host key made before the signing fix deleted; SSH is off, a new key is made when SSH is switched on"')
+check(0 < i_on < fn.find('"ECDSA host key replaced once') < i_off,
+      "E-B4: \"replaced\" only when a key is made; with SSH off the line says the key was deleted and when a new one comes")
+ck = ssh[ssh.index("static void check_host_keys()"):ssh.index("int start_sshd(void)")]
+check("f_write_string(SSH_ECDSA_MARK, SSH_ECDSA_GEN, 0, 0600) != (int)strlen(SSH_ECDSA_GEN)" in ck
+      and '"the ECDSA host key mark could not be written - the key will be replaced again at the next start"' in ck,
+      "E-B4: the mark write is checked and a failure is said once")
 i_gone = fn.find("if (f_exists(SSH_ECDSA_KEY)) {")
 i_ret = fn.find("return;", i_gone)
 i_note = fn.find('f_write_string(SSH_ECDSA_ADOPT, "1\\n", 0, 0600);')

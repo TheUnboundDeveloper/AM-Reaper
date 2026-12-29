@@ -77,6 +77,13 @@ def tab(t):
     return d
 bad = os.environ.get("REFUSE", "")
 def one(t, a):
+    if a == ["-S"]:    # 2026-12-21 (REAPER-GUEST-ONEDUMP): the whole table, as iptables -S prints it
+        d = tab(t)
+        for c in d:
+            print(("-P %s ACCEPT" % c) if c in BASE[t] else ("-N " + c))
+        for c in d:
+            for x in d[c]: print("-A %s %s" % (c, x))
+        return 0
     d, op, c, r = tab(t), a[0], a[1], " ".join(a[2:])
     if bad and op in ("-A", "-I") and bad in r: return 1
     if op == "-N":
@@ -119,17 +126,18 @@ try:
         '#include "reaper_fwlog.h"\n#include "reaper_hook.h"\n#define REAPER_AIMESH_SET "reaper_aimesh"\n' + m.group(1) + r'''
 int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = { "eth0", "" };
 	if (!strcmp(argv[1], "heal")) { rg_write_heal(stdout); return 0; }
+	if (!strcmp(argv[1], "record")) { rg_write_record(stdout); return 0; }
 	memset(g, 0, sizeof(g));
 	g[0].sdn_idx = 4; strcpy(g[0].ifname, "tun22"); strcpy(g[0].brname, "br55"); strcpy(g[0].subnet, "192.0.2.0/24"); g[0].portal = 1;
 	g[1].sdn_idx = 5; strcpy(g[1].ifname, "br56"); strcpy(g[1].brname, "br56"); strcpy(g[1].subnet, "198.51.100.0/24");
-	rg_write(stdout, g, atoi(argv[1]), wan4, 1, "eth0", "sh \"$HOOKSH\"\n"); return 0; }
+	rg_write(stdout, g, atoi(argv[1]), wan4, 1, "eth0", "if " REAPER_HOOK_DEFER_TEST "; then :; else sh \"$HOOKSH\"; fi\n"); return 0; }
 ''')
     r = subprocess.run([CC, "-Wall", "-Wno-unused-function", "-iquote", os.path.join(SRC, "shared"), "-iquote", os.path.join(SRC, "rc"),
                         "-o", exe, c], capture_output=True, text=True)
     check("the rule writer and the heal writer build on the host", r.returncode == 0, r.stderr)
     if r.returncode: sys.exit(1)
     gen = lambda w: subprocess.run([exe, w], capture_output=True, text=True).stdout
-    APPLY, NONE, HEAL = gen("2"), gen("0"), gen("heal")
+    APPLY, NONE, HEAL, RECORD = gen("2"), gen("0"), gen("heal"), gen("record")
 
     named = [l for l in APPLY.splitlines() if "REAPER_GUN" in l and not l.startswith("#")]
     check("apply.sh: only the nat load names the nat chain (nat_reassert runs every line that does)",
@@ -151,12 +159,15 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
         os.makedirs(RG); os.makedirs(RT)
         loc = lambda t: t.replace("/tmp/rguest", RG).replace("/tmp/reaper", RT)
         hook = os.path.join(d, "hook.sh")
+        # 2026-12-20 (review C-3, REAPER-GUEST-JUMPS): the base-chain jumps too, as the real hook.sh puts them; with
+        # HOOK_NOGUF set it leaves out the jump into REAPER_GUF - a load that ends without it
         open(hook, "w").write("for T in iptables ip6tables; do for C in REAPER_HOOK REAPER_HOOK_F; do $T -N $C 2>/dev/null; $T -F $C; done\n"
-            "$T -nL REAPER_GUI && $T -A REAPER_HOOK -j REAPER_GUI; $T -nL REAPER_GUF && $T -A REAPER_HOOK_F -j REAPER_GUF\n"
-            "$T -nL REAPER_GUA && $T -A REAPER_HOOK_F -j REAPER_GUA; done; true\n")
+            "$T -nL REAPER_GUI && $T -A REAPER_HOOK -j REAPER_GUI; [ -n \"$HOOK_NOGUF\" ] || { $T -nL REAPER_GUF && $T -A REAPER_HOOK_F -j REAPER_GUF; }\n"
+            "$T -nL REAPER_GUA && $T -A REAPER_HOOK_F -j REAPER_GUA\n"
+            "$T -C INPUT -j REAPER_HOOK 2>/dev/null || $T -I INPUT 1 -j REAPER_HOOK; $T -C FORWARD -j REAPER_HOOK_F 2>/dev/null || $T -I FORWARD 1 -j REAPER_HOOK_F; done; true\n")
         logf, alertf, fw = (os.path.join(d, x) for x in ("log", "alerts", "fw.json"))
         env = dict(os.environ, PATH=binp + os.pathsep + os.environ["PATH"], FW=fw, LOGF=logf, HOOKSH=hook)
-        apply_p, heal_p = os.path.join(RG, "apply.sh"), os.path.join(RG, "heal.sh")
+        apply_p, heal_p, record_p = os.path.join(RG, "apply.sh"), os.path.join(RG, "heal.sh"), os.path.join(RG, "record.sh")
         state_p = apply_p + ".state"
 
         def run(cmd, **e):
@@ -167,7 +178,7 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
             for p in (logf, alertf, fw): open(p, "w").close()
             for x in os.listdir(RT): os.unlink(os.path.join(RT, x))
             for x in os.listdir(RG): os.unlink(os.path.join(RG, x))
-            open(apply_p, "w").write(body); open(heal_p, "w").write(loc(HEAL))
+            open(apply_p, "w").write(body); open(heal_p, "w").write(loc(HEAL)); open(record_p, "w").write(loc(RECORD))
             return run(sh + [apply_p])
         def tick(up, before_heal="", **e):
             p = os.path.join(d, "tick.sh")
@@ -186,6 +197,45 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
         check(T + "a full load leaves '0 <checksum>'", re.match(r"^0 [0-9a-f]{32}\n$", slurp(state_p)) is not None, (slurp(state_p), r.stderr))
         ran()
         check(T + "a layer in order is no finding", tick(400) == tick(700) == "F= C=" and not alerts() and not ran())
+        # C-3 (REAPER-GUEST-JUMPS): a load that ends without a jump into the guest chains is not "complete"
+        fresh(); r = run(sh + [apply_p], HOOK_NOGUF="1")
+        check(T + "C-3: a load that ends without the jumps into REAPER_GUF is recorded as refused (2: one per family), with a log line",
+              slurp(state_p).startswith("2 ") and (label != "sh"   # busybox ash runs its own logger applet, not the stand-in
+                                                   or "2 jump(s) into the guest chains missing after the load" in slurp(logf)),
+              (slurp(state_p), slurp(logf)[-300:], r.stderr))
+        ran(); o1 = tick(400); o2 = tick(700)
+        check(T + "C-3: ...and the watcher loads it again on the second tick (heal.sh), after which the record is in order",
+              o1 == "F= C=" and ran() == [heal_p] and good(), (o1, o2, slurp(state_p)))
+
+        # REAPER-HOOK-ONCE (review 2026-12-20 P-16, plan X1): inside a firewall build's tail the hook run is deferred, and
+        # the record - with C-3's test of the jumps - is written by record.sh after the one hook.sh run. Both orders.
+        fresh(); ran(); want = slurp(state_p)
+        for p in (logf, alertf, fw): open(p, "w").close()
+        for x in (state_p, apply_p + ".sig"):
+            if os.path.exists(x): os.unlink(x)
+        open(apply_p, "w").write(loc(APPLY))	# the token file is read at its mapped path
+        deff = os.path.join(RT, "hook.defer"); open(deff, "w").write("1.42.7\n")
+        r = run(sh + [apply_p], REAPER_HOOK_DEFER="1.42.7")
+        jumps_now = run(["iptables", "-C", "REAPER_HOOK_F", "-j", "REAPER_GUF"]).returncode == 0
+        check(T + "X1: a deferred apply.sh skips its hook run, writes no record and leaves its counts in .pending",
+              not jumps_now and not os.path.exists(state_p) and re.match(r"^0 1 [0-9a-f]{32}\n$", slurp(state_p + ".pending")) is not None,
+              (jumps_now, slurp(state_p), slurp(state_p + ".pending"), r.stderr))
+        os.unlink(deff); run(sh + [hook]); run(sh + [record_p])
+        check(T + "X1: the tail's order (hook.sh, then record.sh): the record is complete, the same as an undeferred load's, .pending gone",
+              slurp(state_p) == want and good() and not os.path.exists(state_p + ".pending") and os.path.exists(apply_p + ".sig"),
+              (slurp(state_p), want))
+        check(T + "X1: ...and the watcher finds the layer in order", tick(400) == tick(700) == "F= C=" and not alerts() and not ran())
+        for p in (fw,): open(p, "w").close()
+        open(deff, "w").write("1.42.8\n"); run(sh + [apply_p], REAPER_HOOK_DEFER="1.42.8"); os.unlink(deff)
+        run(sh + [record_p]); early = slurp(state_p); run(sh + [hook])
+        check(T + "X1: the other order (record before the hook) is what the rule forbids - it records the jumps as missing",
+              re.match(r"^8 [0-9a-f]{32}\n$", early) is not None, early)
+        fresh(); ran()
+        r = run(sh + [apply_p], REAPER_HOOK_DEFER="1.42.7")
+        check(T + "X1: a token without its file (a daemon that kept the variable) runs the hook and writes the record itself",
+              good() and slurp(state_p) == want and not os.path.exists(state_p + ".pending"), (slurp(state_p), r.stderr))
+        run(sh + [record_p])
+        check(T + "X1: record.sh with nothing deferred changes nothing", slurp(state_p) == want)
 
         def broken(name, brk, word):
             fresh(); ran(); tick(400)

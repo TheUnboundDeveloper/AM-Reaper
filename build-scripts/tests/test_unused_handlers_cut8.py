@@ -31,6 +31,10 @@ declared or referenced in httpd/; what must stay is there; no prebuilt httpd obj
 (nm -u); no shipped web file (the model of test_handler_callers.py) names a removed address or calls a removed hook.
 These are also the source pins of the names that cannot carry an image absence marker (update.cgi, dhcpLeaseInfo,
 dns_wanStat, get_wl_status, plc_status, wan_action, update_appstate.asp and the nine names no Reaper model compiles).
+REAPER-APPDATA (2026-12-28): the address update.cgi answers again, as a narrow reader of the per-interface counters
+for the app opt-in (tests/test_appdata_optin_20261228.py). Its row, ej_netdev(), the LACP_PORT1/2 and PPACMD_* macros
+and the traffic_wanlan() prototype left this test's lists (28 rows, 37 handlers); the "netdev" page hook and
+do_update_cgi(), the generic hook reader, stay removed and stay pinned here.
 Exit 0 pass, 1 fail, 77 skipped (no router source tree).
 """
 import glob, os, re, shutil, subprocess, sys
@@ -57,7 +61,7 @@ def rd(*rel):
 ROWS = """Nologin.asp gotoHomePage.htm ureip.asp wlc_status.json manifest.appcache offline.htm wcdma_list.js manifest.asp
 update_applist.asp update_appstate.asp aimesh_system_settings.css aimesh_topology.css amesh.css gameprofile.css
 networkMap.css NM_style.css **.appcache TCC.log.* fb_data.tgz.gz fb_data.tgz.gz.part.* **.part.* aimesh/aimesh_topology.css
-images/New_ui/asustitle.png js/oauth.js js/table/tableValidator.js remote.js require/modules/amesh.js update.cgi*
+images/New_ui/asustitle.png js/oauth.js js/table/tableValidator.js remote.js require/modules/amesh.js
 rog_first_qos.cgi*""".split()
 HOOKS = """act_chksta apps_action apps_info apps_state_info bwdpi_appStat bwdpi_conntrack bwdpi_wanStat channel_list_6g
 channel_list_6g_2 chanspecs_2g chanspecs_6g chanspecs_6g_2 cpu_core_num dhcpLeaseInfo dns_appStat dns_status dns_wanStat
@@ -71,13 +75,13 @@ HANDLERS = """do_diag_log_file do_rog_first_qos_cgi do_update_cgi ej_apps_action
 ej_bwdpi_appStat ej_bwdpi_conntrack ej_bwdpi_wanStat ej_chksta ej_connlist_array ej_cpu_core_num ej_dhcpLeaseInfo
 ej_dns_appStat ej_dns_wanStat ej_get_SambaInfo ej_get_diag_db ej_get_disk_format_log ej_get_label_mac ej_get_opt_status
 ej_get_usb_phy_port ej_get_wl_channel_list_2g ej_get_wl_channel_list_5g_2 ej_get_wl_channel_list_6g
-ej_get_wl_channel_list_6g_2 ej_lan_ipv6_clients_array ej_netdev ej_plc_status ej_set_AiDisk_status
+ej_get_wl_channel_list_6g_2 ej_lan_ipv6_clients_array ej_plc_status ej_set_AiDisk_status
 ej_set_account_all_folder_permission ej_set_group_all_folder_permission ej_set_group_permission ej_tcclass_dump_array
 ej_usb_is_exist ej_wan_get_parameter wan_action_hook yadns_clients_hook yadns_servers_hook""".split()
 HELPERS = ["convert_to_kbps", "delete_qos_rulelist", "delete_rog_clientlist", "isNumber"]
 CLOSED = """ej_wl_cap_2g ej_wl_cap_5g ej_wl_cap_5g_2 ej_wl_cap_6g ej_wl_cap_6g_2 ej_wl_chanspecs_2g ej_wl_chanspecs_6g
 ej_wl_chanspecs_6g_2 ej_wl_channel_list_6g ej_wl_channel_list_6g_2 ej_wl_edmg_channel""".split()
-OTHERS = ["SambaVersion", "LACP_PORT1", "LACP_PORT2", "PPACMD_WAN_PATH", "PPACMD_LAN_PATH", "PPACMD_TRAFFIC_PATH", "traffic_wanlan"]
+OTHERS = ["SambaVersion"]	# REAPER-APPDATA: the LACP / PPACMD macros and traffic_wanlan() are back with ej_netdev()
 FUNCS = HANDLERS + HELPERS
 
 web, hc = rd("httpd", "web.c"), rd("httpd", "httpd.c")
@@ -101,11 +105,11 @@ wl = table(web, r"struct AiMesh_whitelist AiMesh_whitelists\[\] =")
 rown, hookn, wln = names(mime), names(ej), names(wl)
 check("web.c: mime_handlers[], ej_handlers[] and AiMesh_whitelists[] are found", len(rown) > 200 and len(hookn) > 200 and len(wln) > 15,
       (len(rown), len(hookn), len(wln)))
-check("the change is counted right: 29 rows, 48 hooks, 2 node-list entries, 38 handlers + 4 helpers, 11 closed prototypes",
-      (len(ROWS), len(HOOKS), len(NODE), len(HANDLERS), len(HELPERS), len(CLOSED)) == (29, 48, 2, 38, 4, 11))
+check("the change is counted right: 28 rows, 48 hooks, 2 node-list entries, 37 handlers + 4 helpers, 11 closed prototypes",
+      (len(ROWS), len(HOOKS), len(NODE), len(HANDLERS), len(HELPERS), len(CLOSED)) == (28, 48, 2, 37, 4, 11))
 
 left = [r for r in ROWS if r in rown]
-check("the 29 rows are out of mime_handlers[]", not left, left)
+check("the 28 rows are out of mime_handlers[]", not left, left)
 left = [h for h in HOOKS if h in hookn]
 check("the 48 hooks are out of ej_handlers[]", not left, left)
 left = [n for n in NODE if n in wln]
@@ -117,8 +121,8 @@ LINE_1028_ABSENT = {"aimesh_system_settings.css", "aimesh_topology.css", "amesh.
                     "NM_style.css", "js/oauth.js", "js/table/tableValidator.js", "remote.js", "require/modules/amesh.js",
                     "fb_data.tgz.gz", "fb_data.tgz.gz.part.*"}
 need = set(ROWS) - LINE_1028_ABSENT
-check("each removed row left its tagged marker in mime_handlers[] (all 29 on the 102.10 lines, 17 on 3006.102.8)",
-      need <= set(mt) and set(mt) <= set(ROWS) and len(mt) in (17, 30) and (len(mt) == 17 or set(mt) == set(ROWS)),
+check("each removed row left its tagged marker in mime_handlers[] (all 28 on the 102.10 lines, 16 on 3006.102.8)",
+      need <= set(mt) and set(mt) <= set(ROWS) and len(mt) in (16, 29) and (len(mt) == 16 or set(mt) == set(ROWS)),
       (len(mt), sorted(need - set(mt))[:6]))
 check("each removed node-list entry left its marker", sorted(nt) == sorted(NODE), nt)
 nomark = [f for f in FUNCS if "%s: %s() removed" % (TAG, f) not in web + da]
@@ -150,7 +154,8 @@ check("httpd.c: the offline.htm HTTPS skip, the TCC.log / asustitle.png file tes
       'strcmp(url, "offline.htm")' not in hc and '"TCC.log"' not in hc and '"asustitle.png"' not in hc
       and not re.search(r'\{"(oauth|remote|tableValidator)\.js",0\}', hcode))
 check("the generic hook reader update.cgi is gone: no handler walks ej_handlers[] by a request's output= name",
-      'get_cgi("output")' not in web and '"arg%d"' not in web)
+      '"arg%d"' not in web and re.search(r"strcmp\(handler->pattern,\s*pattern\)", web) is None
+      and web.count('get_cgi("output")') == 1 and "do_reaper_netdev_cgi" in web)	# REAPER-APPDATA: the one reader of output= knows one name
 
 # ---------------------------------------------------------------- what must stay
 wcode = srcs.get(os.path.join("httpd", "web.c"), "")

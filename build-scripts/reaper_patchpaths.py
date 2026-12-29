@@ -48,6 +48,28 @@ EXT_HEADERS = (b'index ', b'old mode ', b'new mode ', b'new file mode ', b'delet
                b'dissimilarity index ', b'rename from ', b'rename to ', b'copy from ', b'copy to ')
 
 
+# REAPER-PATCHBIN (review 2026-12-20, F-6): a 'GIT binary patch' block is how git carries a file it holds to be
+# binary - and how ANY file can be carried by somebody who tells their own git that `*.c` is binary. `git am`
+# applies such a block to the text file; the hidden-character gate, the personal-data gate and a person reading
+# the patch see base85 and nothing of what it holds. So a binary block is accepted only for a file that is binary
+# by its name: the kinds the series and the overlays carry today, and the closed-program folders.
+BINARY_EXT = ('png', 'webp', 'jpg', 'jpeg', 'gif', 'ico', 'mp4', 'swf', 'woff', 'woff2', 'ttf', 'otf', 'gmo', 'bin',
+              'gz', 'tgz', 'xz', 'bz2', 'zip', 'o', 'ko', 'a', 'so', 'itb', 'dtb', 'pdf')
+_BINARY_SO = re.compile(r'\.so(\.[0-9]+)+$')
+
+
+def binary_name_ok(path):
+    """True when a file of this name may be changed by a binary block"""
+    if isinstance(path, bytes):
+        path = path.decode('utf-8', 'replace')
+    base = path.rsplit('/', 1)[-1]
+    if '/prebuild/' in path or '/prebuilt/' in path:
+        return True
+    if _BINARY_SO.search(base):
+        return True
+    return '.' in base and base.rsplit('.', 1)[1].lower() in BINARY_EXT
+
+
 def _lines(data):
     for i, raw in enumerate(data.split(b'\n'), 1):
         yield i, (raw[:-1] if raw.endswith(b'\r') else raw)
@@ -152,6 +174,10 @@ def strict_parse(data, kind):
         if raw.startswith(b'GIT binary patch') or raw.startswith(b'Binary files '):
             if state != 'head':
                 problems.append((i, 'a binary block outside a file header'))
+            elif b is not None and not binary_name_ok(b):
+                problems.append((i, "a binary block for %s: a text file changed as a binary block is read by no gate "
+                                    "and by no reviewer (only files that are binary by their name may come this way)"
+                                 % b.decode('utf-8', 'replace')))
             if cur is not None:
                 cur[2] = True
             state = 'binary'

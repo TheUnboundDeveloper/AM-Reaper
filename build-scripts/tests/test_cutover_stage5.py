@@ -49,7 +49,7 @@ check("REAPER-ADDON-SKIN: reaper/reaper_addon.css is in the source and nothing r
           "# REAPER-ADDON-SKIN (2026-11-27): reaper/reaper_addon.css", "") and "REAPER-ADDON-SKIN" in blk)
 gate = {"get_release_note_revertfw.asp": "ifneq ($(RTCONFIG_REVERTFW),y)\n\trm -f $(INSTALLDIR)/www/get_release_note_revertfw.asp\n",
         "release_note_amas.asp": "ifneq ($(RTCONFIG_ROLLBACKFW),y)\n\trm -f $(INSTALLDIR)/www/release_note_amas.asp\nendif\nendif\n",
-        "get_release_note_amas.asp": "ifneq ($(RTCONFIG_ROLLBACKFW),y)\n\trm -f $(INSTALLDIR)/www/get_release_note_amas.asp\n\trm -f $(INSTALLDIR)/www/ajax_onboarding.asp\nendif\n"}
+        "get_release_note_amas.asp": "ifneq ($(RTCONFIG_ROLLBACKFW),y)\n\trm -f $(INSTALLDIR)/www/get_release_note_amas.asp\nendif\n"}	# REAPER-APPDATA (2026-12-28): ajax_onboarding.asp installs again
 check("the AiMesh node firmware helpers go only where their feature is not built (web.c AiMesh_whitelists)",
       all(v in blk for v in gate.values()) and blk.count("release_note_amas.asp") == 2)
 KEEP = ["QIS_wizard.htm", "PrinterServer.asp", "Advanced_TimeMachine.asp", "AiMesh_Node_FirmwareUpgrade.asp", "message.htm",

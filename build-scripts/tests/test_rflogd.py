@@ -235,6 +235,8 @@ try:
     check("timestamp: ISO 8601 with milliseconds and the offset", u == exp, (u, exp))
     e = drv("stamp", str(t), "5000", env=dict(os.environ, TZ="EST5"))
     check("timestamp: a western offset", e.endswith(".005-05:00"), e)
+except SystemExit:
+    pass	# nothing left to run; the failed check is reported below, with exit 1
 finally:
     shutil.rmtree(td, ignore_errors=True)
 

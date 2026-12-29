@@ -60,7 +60,7 @@ try:
 except ValueError:
     stop = ""
 check("stop_wgc: clears the DNS rules (a restart does not go through vpnc_down)",
-      re.search(r"#ifdef RTCONFIG_VPN_FUSION\n(?:\s*/\*.*?\*/\n)?\s*vpnc_purge_dns_rules\(vpnc_idx\);\n#endif", stop, re.S) is not None)
+      re.search(r"#ifdef RTCONFIG_VPN_FUSION\n(?:\s*/\*.*?\*/\n)?\s*vpnc_purge_dns_rules\(vpnc_idx\);\n#(?:endif|ifdef RTCONFIG_MULTILAN_CFG)", stop, re.S) is not None)
 check("stop_wgc: vpnc_idx is set before the clear", 0 <= stop.find("vpnc_idx = find_vpnc_idx_by_wgc_unit(unit);") < stop.find("vpnc_purge_dns_rules(vpnc_idx);"))
 
 # ---------------------------------------------------------------- behaviour
@@ -81,10 +81,11 @@ HARNESS = r'''
 #include <string.h>
 #include <ctype.h>
 #include <stdarg.h>
+#include <net/if.h>
 #define IP_RULE_PREF_VPNC_POLICY_IF %(PREF)d
 #define IP_ROUTE_TABLE_ID_VPNC_BASE %(TBL)d
 %(FOREACH)s
-struct rule { int v6, pref, table, live; char iif[16], dst[48]; };
+struct rule { int v6, pref, table, live; char iif[16], dst[48]; };	/* iif "oif:<dev>" = an oif rule */
 static struct rule R[64]; static int NR, CALLS;
 static void addr(int v6, int pref, const char *iif, int table, const char *dst)
 { struct rule *r = &R[NR++]; r->v6 = v6; r->pref = pref; r->table = table; r->live = 1;
@@ -93,14 +94,15 @@ static void addr(int v6, int pref, const char *iif, int table, const char *dst)
    whatever its destination (no "to" given) - the kernel's delete match; exit 2 when there is none */
 static int _eval(char *const argv[], const char *path, int timeout, int *ppid)
 {
-	int i, v6, pref, table; (void)timeout; (void)ppid;
+	int i, v6, pref, table; char want[32]; (void)timeout; (void)ppid;
 	CALLS++;
 	if (!path || strcmp(path, ">/dev/null")) { printf("BADPATH\n"); return 9; }
 	if (strcmp(argv[0], "ip") || strcmp(argv[2], "rule") || strcmp(argv[3], "del") || strcmp(argv[4], "priority")
-	 || strcmp(argv[6], "iif") || strcmp(argv[8], "table") || argv[10]) { printf("BADARGV\n"); return 9; }
+	 || (strcmp(argv[6], "iif") && strcmp(argv[6], "oif")) || strcmp(argv[8], "table") || argv[10]) { printf("BADARGV\n"); return 9; }
 	v6 = !strcmp(argv[1], "-6"); pref = atoi(argv[5]); table = atoi(argv[9]);
+	snprintf(want, sizeof want, "%%s%%s", !strcmp(argv[6], "oif") ? "oif:" : "", argv[7]);
 	for (i = 0; i < NR; i++)
-		if (R[i].live && R[i].v6 == v6 && R[i].pref == pref && R[i].table == table && !strcmp(R[i].iif, argv[7]))
+		if (R[i].live && R[i].v6 == v6 && R[i].pref == pref && R[i].table == table && !strcmp(R[i].iif, want))
 		{ R[i].live = 0; return 0; }
 	return 2;
 }
@@ -122,6 +124,10 @@ static int eval(const char *a0, ...)
   while ((s = va_arg(ap, const char *))) { strcat(ROUTES, " "); strcat(ROUTES, s); } va_end(ap); strcat(ROUTES, ";"); return 0; }
 #define eval(...) eval(__VA_ARGS__, (char *)0)
 
+/* 2026-12-29 (REAPER-WGDNS-BIND): clients 1 to 5 are WireGuard (the fixed mapping); test_wgc_dns_bound_20261229.py
+   runs the real helper */
+static int reaper_vpnc_wg_dev(const int vpnc_idx, char *dev, size_t sz)
+{ snprintf(dev, sz, "wgc%%d", vpnc_idx); return vpnc_idx >= 1 && vpnc_idx <= 5; }
 %(PURGE)s
 %(SETUP)s
 int main(int argc, char **argv)
@@ -142,6 +148,10 @@ int main(int argc, char **argv)
 		vpnc_purge_dns_rules(1); dump();
 	} else if (!strcmp(s, "none")) {
 		addr(0, B2 + 1, "lo", T2, "10.2.0.1");
+		vpnc_purge_dns_rules(1); dump();
+	} else if (!strcmp(s, "oif")) {   /* 2026-12-29: the WireGuard rule form goes too, both families; client 2's stays */
+		addr(0, B1 + 1, "oif:wgc1", T1, ""); addr(1, B1 + 1, "oif:wgc1", T1, ""); addr(0, B1 + 1, "lo", T1, "1.1.1.1");
+		addr(0, B2 + 1, "oif:wgc2", T2, "");
 		vpnc_purge_dns_rules(1); dump();
 	} else if (!strcmp(s, "two")) {   /* client 2's clear leaves client 1 alone */
 		addr(0, B1 + 1, "lo", T1, "10.8.0.1"); addr(0, B2 + 1, "lo", T2, "10.2.0.1"); addr(1, B2 + 2, "lo", T2, "fd00::2");
@@ -180,8 +190,11 @@ elif purge and setup and fe and PREF and TBL:
             live = o.split("|")[0].split()
             check("duplicates, an IPv6 second DNS and a third DNS all go", live == ["v4:%d:br55:%d:" % (B2, T2)], o)
             o = run(tmp, "none")
-            check("nothing to clear: one try per family, other clients untouched",
-                  o.endswith("calls=2") and "10.2.0.1" in o, o)
+            check("nothing to clear: one try per family and rule form, other clients untouched",
+                  o.endswith("calls=4") and "10.2.0.1" in o, o)
+            o = run(tmp, "oif")
+            check("the WireGuard 'oif' rules of this client go in both families, with an old address rule; client 2's stays",
+                  o.split("|")[0].split() == ["v4:%d:oif:wgc2:%d:" % (B2 + 1, T2)], o)
             o = run(tmp, "two")
             check("client 2's clear removes its IPv4 and IPv6 rules and leaves client 1's",
                   o.split("|")[0].split() == ["v4:%d:lo:%d:10.8.0.1" % (B1 + 1, T1)], o)

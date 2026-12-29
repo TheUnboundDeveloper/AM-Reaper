@@ -1,0 +1,316 @@
+From 7d00680337238beed1700b90e154608f8b38846d Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:09 -0500
+Subject: [PATCH] envrams: local connections are served for root only; SQLite
+ without full-text search
+
+- A small launcher in front of the closed factory-values service checks who connects on the local
+  socket.
+- SQLite is built without FTS5 (CVE-2026-152923, CVE-2026-154739 to CVE-2026-154742); nothing in
+  the firmware uses it.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/Makefile                   |  21 ++-
+ release/src/router/reaper_envfence/.gitignore |   6 +
+ release/src/router/reaper_envfence/Makefile   |  26 ++++
+ release/src/router/reaper_envfence/envfence.c | 147 ++++++++++++++++++
+ .../router/reaper_envfence/envrams_launch.c   |  32 ++++
+ 5 files changed, 229 insertions(+), 3 deletions(-)
+ create mode 100644 release/src/router/reaper_envfence/.gitignore
+ create mode 100644 release/src/router/reaper_envfence/Makefile
+ create mode 100644 release/src/router/reaper_envfence/envfence.c
+ create mode 100644 release/src/router/reaper_envfence/envrams_launch.c
+
+diff --git a/release/src/router/Makefile b/release/src/router/Makefile
+index 2fa1283a8a9..a76fc67df6a 100644
+--- a/release/src/router/Makefile
++++ b/release/src/router/Makefile
+@@ -918,6 +918,9 @@ obj-$(RTCONFIG_DPSTA) += dpsta
+ 
+ ifeq ($(RTCONFIG_BCMARM),y)
+ ifeq ($(RTCONFIG_CFEZ),y)
++# reaper 2026-12-20 (review, E-5): the launcher and the library that stand in front of the closed factory
++# data server; built before envram_bin, whose install rule places all three files (REAPER-ENVFENCE)
++obj-y += reaper_envfence
+ obj-y += envram_bin
+ endif
+ endif
+@@ -5601,13 +5604,25 @@ ifeq ($(or $(HND_ROUTER_AX_675X),$(HND_ROUTER_AX_6756),$(BCM_502L07P2)),y)
+ 	install -D $(TOP_PLATFORM)/envram_bin/envram/envrams_saved-$(BRCM_CHIP)-arm $(INSTALLDIR)/usr/sbin/envrams
+ 	install -D $(TOP_PLATFORM)/envram_bin/envram/envram_saved-$(BRCM_CHIP)-arm $(INSTALLDIR)/usr/sbin/envram
+ else ifeq ($(HND_ROUTER_BE_4916),y)
+-	install -D $(TOP_PLATFORM)/envram_bin/envram/envrams$(ENVRAM_BIN_EXT) $(INSTALLDIR)/usr/sbin/envrams
++	@# REAPER-ENVFENCE: /usr/sbin/envrams is the launcher; the real, unmodified program sits beside it under
++	@# /usr/libexec/reaper (same file name, so its process is still called envrams) and is started with the
++	@# fence library in front of its accept(). See reaper_envfence/envfence.c.
++	[ -f reaper_envfence/envrams_launch -a -f reaper_envfence/libreaper_envfence.so ] || $(MAKE) -C reaper_envfence
++	rm -f $(INSTALLDIR)/usr/sbin/envrams
++	install -D $(TOP_PLATFORM)/envram_bin/envram/envrams$(ENVRAM_BIN_EXT) $(INSTALLDIR)/usr/libexec/reaper/envrams
++	install -D reaper_envfence/envrams_launch $(INSTALLDIR)/usr/sbin/envrams
++	install -D reaper_envfence/libreaper_envfence.so $(INSTALLDIR)/usr/lib/libreaper_envfence.so
++	$(STRIP) $(INSTALLDIR)/usr/sbin/envrams $(INSTALLDIR)/usr/lib/libreaper_envfence.so
+ 	install -D $(TOP_PLATFORM)/envram_bin/envram/envram$(ENVRAM_BIN_EXT) $(INSTALLDIR)/usr/sbin/envram
+ else
+ 	install -D $(TOP_PLATFORM)/envram_bin/envram$(BCMEX)$(EX7)/envrams $(INSTALLDIR)/usr/sbin/envrams
+ 	install -D $(TOP_PLATFORM)/envram_bin/envram$(BCMEX)$(EX7)/envram $(INSTALLDIR)/usr/sbin/envram
+ endif
+ 
++# reaper 2026-12-20: its files are installed by envram_bin-install above (three files that belong together)
++reaper_envfence-install:
++	@true
++
+ PHONY: envram_bin
+ endif
+ endif
+@@ -7045,10 +7060,10 @@ mxl371x_sdk-install:
+ sqlite/Makefile:
+ 	cd sqlite && autoreconf -i -f && \
+ 	CC=$(CC) CFLAGS="-O2 $(EXTRACFLAGS) -ffunction-sections -fdata-sections -fPIC" \
+-		LDFLAGS="-ffunction-sections -fdata-sections -Wl,--gc-sections -lpthread -ldl" \
++		LDFLAGS="-ffunction-sections -fdata-sections -Wl,--gc-sections -lpthread -ldl -lm" \
+ 		$(CONFIGURE) --prefix=/usr --enable-shared --enable-static \
+ 		--disable-readline --disable-dynamic-extensions --enable-threadsafe \
+-		--disable-dependency-tracking
++		--disable-fts5 --disable-dependency-tracking
+ 	touch $@
+ 
+ sqlite: sqlite/Makefile
+diff --git a/release/src/router/reaper_envfence/.gitignore b/release/src/router/reaper_envfence/.gitignore
+new file mode 100644
+index 00000000000..9d327427ceb
+--- /dev/null
++++ b/release/src/router/reaper_envfence/.gitignore
+@@ -0,0 +1,6 @@
++# build output (the launcher and the library are installed by envram_bin-install in ../Makefile)
++envrams_launch
++libreaper_envfence.so
++*.o
++.*.depend
++.depend
+diff --git a/release/src/router/reaper_envfence/Makefile b/release/src/router/reaper_envfence/Makefile
+new file mode 100644
+index 00000000000..a2b1c910030
+--- /dev/null
++++ b/release/src/router/reaper_envfence/Makefile
+@@ -0,0 +1,26 @@
++# SPDX-License-Identifier: GPL-2.0-only
++# Copyright (C) 2026 the Reaper project maintainer
++# Part of the Reaper hardened Asuswrt-Merlin build. See LICENSE / LICENSE.reaper.
++# reaper_envfence (review 2026-12-20, E-5): the launcher that /usr/sbin/envrams is, and the library it puts in
++# front of the closed factory data server's accept(). libc only. Installed by the router Makefile's
++# envram_bin-install rule, next to the real program (three files that belong together).
++include ../common.mak
++
++CFLAGS	+= -Os -Wall $(EXTRACFLAGS)
++CFLAGS	+= -D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Wformat-security
++
++all: libreaper_envfence.so envrams_launch
++
++libreaper_envfence.so: envfence.c
++	@echo " [reaper_envfence] CC -shared -o $@"
++	@$(CC) $(CFLAGS) -fPIC -shared -Wl,-z,relro,-z,now -o $@ envfence.c -ldl
++
++envrams_launch: envrams_launch.c
++	@echo " [reaper_envfence] CC -o $@"
++	@$(CC) $(CFLAGS) -fPIE -pie -Wl,-z,relro,-z,now -o $@ envrams_launch.c
++
++clean:
++	rm -f libreaper_envfence.so envrams_launch *.o .*.depend
++
++# nothing here: see envram_bin-install in the router Makefile
++install: all
+diff --git a/release/src/router/reaper_envfence/envfence.c b/release/src/router/reaper_envfence/envfence.c
+new file mode 100644
+index 00000000000..380778ff36b
+--- /dev/null
++++ b/release/src/router/reaper_envfence/envfence.c
+@@ -0,0 +1,147 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright (C) 2026 the Reaper project maintainer
++ * Part of the Reaper hardened Asuswrt-Merlin build. See LICENSE / LICENSE.reaper.
++ *
++ * REAPER-ENVFENCE (review 2026-12-20, E-5): who may talk to envrams.
++ *
++ * envrams is Broadcom's server for the factory data store (radio calibration, MAC addresses, board values): get,
++ * set and commit over TCP port 5152, with no authentication. Closed code of the firmware starts it at boot and
++ * whenever it reads a factory value, so it runs for the whole uptime. The firewall drops port 5152 for everything
++ * that does not arrive on loopback - but every LOCAL process arrives on loopback, also one that is not root
++ * (the DNS server, the mDNS responder ... run as nobody). The kernel of this platform has no per-user packet
++ * match, and envrams itself is a closed program.
++ *
++ * So this small library is loaded into envrams (LD_PRELOAD, by the launcher that /usr/sbin/envrams now is) and
++ * stands in front of its accept(): a connection that a LOCAL process opened is served only when that process is
++ * root. The owner of a local connection is read from the kernel's own socket table (/proc/net/tcp lists every
++ * TCP socket with the uid that owns it): the row whose local end is the peer's address and port and whose remote
++ * port is ours. A connection with no such row did not come from this machine; it is passed on unchanged - the
++ * firewall decides about those, as before. envrams itself is not modified and sees only the connections it may
++ * serve; a refused one is closed and the next is waited for.
++ *
++ * Nothing here reads a setting or starts a program: the library must not be able to hold up the closed code that
++ * waits for a factory value. */
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <time.h>
++#include <syslog.h>
++#include <sys/types.h>
++#include <sys/socket.h>
++#include <netinet/in.h>
++
++#ifndef REAPER_ENVFENCE_UID
++#define REAPER_ENVFENCE_UID	0		/* the one owner that is served; a test builds with its own uid */
++#endif
++#ifndef REAPER_ENVFENCE_TCP
++#define REAPER_ENVFENCE_TCP	"/proc/net/tcp"
++#endif
++
++/* The uid that owns the local TCP socket whose own end is addr:port and whose other end is port `ours`.
++ * -1: this machine has no such socket (the peer is not local). addr is in network byte order, as the kernel
++ * prints it ("%08X" of the raw 32 bits); the ports are plain numbers. */
++long reaper_envfence_owner(const char *table, unsigned int addr, unsigned int port, unsigned int ours)
++{
++	FILE *f = fopen(table, "r");
++	char line[320];
++	long uid = -1;
++
++	if (!f)
++		return -1;
++	while (fgets(line, sizeof(line), f)) {
++		unsigned int la, lp, ra, rp, st;
++		unsigned long a, b, c, d, e;
++		long u;
++
++		/*   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid ... */
++		if (sscanf(line, " %*d: %8X:%4X %8X:%4X %2X %lX:%lX %lX:%lX %lX %ld",
++			   &la, &lp, &ra, &rp, &st, &a, &b, &c, &d, &e, &u) != 11)
++			continue;
++		if (la == addr && lp == port && rp == ours) {
++			uid = u;
++			break;
++		}
++	}
++	fclose(f);
++	return uid;
++}
++
++/* 1 = serve this connection */
++static int fence_ok(int fd, const struct sockaddr *peer)
++{
++	const struct sockaddr_in *p = (const struct sockaddr_in *)peer;
++	struct sockaddr_in me;
++	socklen_t ml = sizeof(me);
++	static time_t said;
++	time_t now;
++	long uid;
++
++	if (peer->sa_family != AF_INET)		/* envrams listens on IPv4 only; anything else is not ours to judge */
++		return 1;
++	memset(&me, 0, sizeof(me));
++	if (getsockname(fd, (struct sockaddr *)&me, &ml) != 0 || me.sin_family != AF_INET)
++		return 0;
++	uid = reaper_envfence_owner(REAPER_ENVFENCE_TCP, p->sin_addr.s_addr, ntohs(p->sin_port), ntohs(me.sin_port));
++	if (uid < 0) {
++		/* no local socket: a peer from outside (the firewall's business), or a local one that is gone already.
++		 * 127/8 can only be local - with no row it has closed, and there is nobody to serve. */
++		return (ntohl(p->sin_addr.s_addr) >> 24) != 127;
++	}
++	if (uid == REAPER_ENVFENCE_UID)
++		return 1;
++	now = time(NULL);
++	if (now - said >= 60 || now < said) {	/* one line a minute at most */
++		said = now;
++		openlog("envrams", LOG_PID, LOG_DAEMON);
++		syslog(LOG_WARNING, "refused a local connection to the factory data server from a process of user %ld (only root is served)", uid);
++		closelog();
++	}
++	return 0;
++}
++
++/* envrams calls accept(); accept4() is covered too, so a later build of it that uses the newer call is fenced the
++ * same way (which = 0: accept, 1: accept4) */
++static int fenced_accept(int which, int s, struct sockaddr *addr, socklen_t *alen, int flags)
++{
++	static int (*real)(int, struct sockaddr *, socklen_t *);
++	static int (*real4)(int, struct sockaddr *, socklen_t *, int);
++
++	if (!real)
++		real = (int (*)(int, struct sockaddr *, socklen_t *))dlsym(RTLD_NEXT, "accept");
++	if (!real4)
++		real4 = (int (*)(int, struct sockaddr *, socklen_t *, int))dlsym(RTLD_NEXT, "accept4");
++	if ((which == 0 && !real) || (which == 1 && !real4))
++		return -1;
++	for (;;) {
++		struct sockaddr_storage ss;
++		socklen_t sl = sizeof(ss);
++		int fd;
++
++		memset(&ss, 0, sizeof(ss));
++		fd = which ? real4(s, (struct sockaddr *)&ss, &sl, flags) : real(s, (struct sockaddr *)&ss, &sl);
++		if (fd < 0)
++			return fd;
++		if (fence_ok(fd, (const struct sockaddr *)&ss)) {
++			if (addr && alen) {
++				socklen_t n = *alen < sl ? *alen : sl;
++
++				memcpy(addr, &ss, n);
++				*alen = sl;
++			}
++			return fd;
++		}
++		close(fd);
++	}
++}
++
++int accept(int s, struct sockaddr *addr, socklen_t *alen)
++{
++	return fenced_accept(0, s, addr, alen, 0);
++}
++
++int accept4(int s, struct sockaddr *addr, socklen_t *alen, int flags)
++{
++	return fenced_accept(1, s, addr, alen, flags);
++}
+diff --git a/release/src/router/reaper_envfence/envrams_launch.c b/release/src/router/reaper_envfence/envrams_launch.c
+new file mode 100644
+index 00000000000..1b18af19fff
+--- /dev/null
++++ b/release/src/router/reaper_envfence/envrams_launch.c
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright (C) 2026 the Reaper project maintainer
++ * Part of the Reaper hardened Asuswrt-Merlin build. See LICENSE / LICENSE.reaper.
++ *
++ * REAPER-ENVFENCE (review 2026-12-20, E-5): /usr/sbin/envrams is this launcher. The closed firmware code, the
++ * factory scripts and the web server's closed part all start the factory data server by that path; the launcher
++ * starts the real, unmodified program (moved to /usr/libexec/reaper/envrams, so its process is still named
++ * "envrams") with libreaper_envfence.so in front of its accept() - see envfence.c for what that does and why.
++ *
++ * A missing library must not keep the server from starting: closed code waits for factory values (radio
++ * calibration among them) at boot. It is said in the System Log and the server starts without the fence; the
++ * image's verify markers and the post-flash check are what keep that from shipping. */
++#include <stdlib.h>
++#include <unistd.h>
++#include <syslog.h>
++
++#define REAL	"/usr/libexec/reaper/envrams"
++#define FENCE	"/usr/lib/libreaper_envfence.so"
++
++int main(int argc, char **argv)
++{
++	(void)argc;
++	if (access(FENCE, R_OK) == 0)
++		setenv("LD_PRELOAD", FENCE, 1);
++	else {
++		openlog("envrams", LOG_PID, LOG_DAEMON);
++		syslog(LOG_ERR, "the fence library is missing: the factory data server starts without its local-user check");
++		closelog();
++	}
++	execv(REAL, argv);
++	return 127;
++}
+-- 
+2.25.1
+

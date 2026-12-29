@@ -53,6 +53,7 @@ rc/lan.c	notice	wireless	Wi-Fi switched %s on all radios (Wi-Fi button or radio 
 rc/lan.c	notice	reaper	wireless restart: energy-detect mode changed - reloading the Wi-Fi drivers	change
 rc/lan.c	info	reaper	wireless restart: Wi-Fi drivers kept loaded - the energy-detect mode is unchanged (a live driver reload can leave the 5 GHz radio down until a power cycle)	routine
 rc/lan.c	info	wireless	the Guest Portal is restarted later in this request - not starting it twice	routine
+rc/lan.c	warning	reaper	AP Isolation: the AiMesh registry holds more than %d addresses - %d are not known as nodes, and a wired uplink among them is isolated like a client port	degraded
 rc/ntpd.c	notice	ntpd	the firewall setting changed: the time server restarts to listen on %s	change
 rc/ntpd.c	notice	ntpd	Initial clock set (slewed: the clock was already within a second of the server; stratum %d on the %s event)	change
 rc/qos.c	error	qos	hardware QoS not applied: WAN %s rides %s, which also carries the LAN ports - shaping it would throttle the wired LAN and a wired backhaul. Use the 10G WAN port for hardware QoS, or a software engine on this jack.	not working
@@ -122,6 +123,11 @@ rc/reaper_aimesh.c	info	reaper_aimesh	AiMesh registry: %d infrastructure MAC(s) 
 rc/reaper_aimesh.c	warning	reaper_aimesh	AiMesh registry has more than %d MACs - %d NOT exempted (a large tri-band mesh can exceed this)	left out
 rc/reaper_aimesh.c	warning	reaper_aimesh	a new AiMesh node joined the mesh: %s - every Reaper protection trusts it; if you did not add it, remove it on the AiMesh page	check this
 rc/reaper_aimesh.c	notice	reaper_aimesh	an AiMesh node left the mesh: %s	change
+rc/reaper_aimesh.c	warning	reaper_aimesh	the mesh daemon's node table has another layout on this model - AiMesh node exemptions follow the registry only	left out
+rc/reaper_aimesh.c	notice	reaper_aimesh	AiMesh node %s is online again - the Reaper protections treat it as a node again	change
+rc/reaper_aimesh.c	notice	reaper_aimesh	AiMesh node %s is offline - its addresses are no longer exempt from the Reaper protections (only the mesh control port stays open for them)	change
+rc/reaper_aimesh.c	warning	reaper_aimesh	the address %s belongs to an AiMesh node that is offline, and a device is using it on the network - if that node is switched off, another device has taken its address	check this
+rc/reaper_aimesh.c	notice	reaper_aimesh	the AiMesh nodes that are online changed - refreshing Gatekeeper's node rules	change
 rc/reaper_bwfloor.c	error	reaper_bwfloor	wl%d: no %d MHz or wider channel is left after the existing exclusions (DFS off?) - the minimum width is not applied	not working
 rc/reaper_bwfloor.c	error	reaper_bwfloor	wl%d: the exclusion list would exceed %d bytes - the minimum width is not applied	not working
 rc/reaper_bwfloor.c	warning	reaper_bwfloor	wl%d: the exclusion list would exceed %d bytes with the node fit - nothing added this run	degraded
@@ -241,9 +247,12 @@ rc/reaper_guest.c	warning	reaper	guest isolation: chosen device(s) left out - %s
 rc/reaper_guest.c	warning	reaper	guest isolation: the nat load (REAPER_GUN) was refused - loading rule by rule	put right
 rc/reaper_guest.c	warning	reaper	guest isolation: batched rule load refused - loading rule by rule	put right
 rc/reaper_guest.c	error	reaper	guest isolation: $RG_FAIL rule(s) refused	refused
+rc/reaper_guest.c	error	reaper	guest isolation: $RG_JMISS jump(s) into the guest chains missing after the load - the watcher loads it again	rule or entry left out
 rc/reaper_hook.c	warning	reaper	hook: Gatekeeper chains present but no interface list - gkd self-heal will re-apply	put right
 rc/reaper_hook.c	error	reaper	hook: $T -I $H -j $C FAILED	not working
 rc/reaper_hook.c	warning	reaper	hook: $T front chains were not loaded in one step - rule by rule	put right
+rc/reaper_hook.c	error	reaper	hook: $T - $_hf jump(s) could not be put in the front chains rule by rule (each tried twice) - the watcher loads them again	rule or entry left out
+rc/reaper_hook.c	error	reaper	hook.sh missing - layer chains built but not hooked	not working
 rc/reaper_ledns.c	notice	ledns	Warden: %s (%s) let through for this certificate request	change
 rc/reaper_ledns.c	error	ledns	Let's Encrypt (DNS): not requested - provider, domain name or API token missing or not valid	not working
 rc/reaper_ledns.c	notice	ledns	Let's Encrypt (DNS): requesting or renewing %s through %s	change
@@ -266,6 +275,8 @@ rc/reaper_pbr.c	error	reaper_pbr	rule '%s': %s - rule dropped	rule or entry left
 rc/reaper_pbr.c	error	reaper_pbr	unknown target '%s' - rule dropped	rule or entry left out
 rc/reaper_pbr.c	warning	reaper_pbr	bad selector %s/%s - entry dropped	left out
 rc/reaper_pbr.c	error	reaper_pbr	rule '%s' has no usable selector entry - rule dropped	rule or entry left out
+rc/reaper_pbr.c	warning	reaper_pbr	IPv4 only: the IPv6 traffic of %.300s does not follow its rule, because no DHCP reservation names every device - reserve the address or use a MAC rule	degraded
+rc/reaper_pbr.c	notice	reaper_pbr	a DHCP reservation, the LAN address or the IPv6 switch changed - asking for the rules to be rebuilt	change
 rc/reaper_pbr.c	warning	reaper_pbr	lastgood snapshot incomplete - boot will fall back to nvram	degraded
 rc/reaper_pbr.c	warning	reaper_pbr	OpenVPN client %d is set to use its own DNS only, but the server sent no DNS server: devices routed to it use the router's resolver until it does	degraded
 rc/reaper_pbr.c	warning	reaper_pbr	VPN settings changed while a routing change awaits confirmation - the recovery script could not be refreshed (a Revert restores the previous switch state)	degraded
@@ -358,6 +369,11 @@ rc/rwarden.c	warning	rwarden	self-filter: upstream DNS exemption REJECTED for $d
 rc/rwarden.c	warning	rwarden	batched $_b rebuild refused ($_e) - replaying rule by rule	put right
 rc/rwarden.c	error	rwarden	rule add failed twice: $*	not working
 rc/rwarden.c	info	rwarden	lan not ready - deferred	routine
+rc/rwarden.c	warning	rwarden	before Warden was in place: those $_m connection(s) are closed - Warden blocks them if they are opened again	degraded
+rc/rwarden.c	error	rwarden	before Warden was in place: ${_l:-an unknown number} of those $_m connection(s) could not be closed	not working
+rc/rwarden.c	warning	rwarden	before Warden was in place: $((_all-20)) more device(s) had connections to blocked addresses	degraded
+rc/rwarden.c	warning	rwarden	before Warden was in place: $s sent $p packet(s) to blocked addresses ($y) on $n connection(s), $o of them answered and still open; most to $x (router up ${UPT} s)	degraded
+rc/rwarden.c	info	rwarden	before Warden was in place: no device had a connection to a blocked address (router up ${UPT} s)	routine
 rc/rwarden.c	warning	rwarden	could not derive the LAN network from $LANIP/$LANMASK - anti-lockout RETURN skipped	left out
 rc/rwarden.c	warning	rwarden	cache restore for set $s: $RN	degraded
 rc/rwarden.c	info	rwarden	cache replay: $RWSK set(s) already populated, skipped	routine
@@ -398,6 +414,9 @@ rc/rwarden.c	error	rwarden	threat domains: nothing fetched and no earlier list -
 rc/rwarden.c	warning	rwarden	cache save FAILED for set $s	degraded
 rc/rwarden.c	info	rwarden	set $s is empty - kept its previous cache entry	routine
 rc/rwarden.c	warning	rwarden	cache save produced no data - /jffs cache left unchanged	degraded
+rc/rwarden.c	warning	rwarden	cache save FAILED: /jffs did not take the new copy - the previous one stays	degraded
+rc/rwarden.c	notice	rwarden	IPv6 is switched off: Warden's IPv6 rules and address sets are removed - they are built again when IPv6 is switched on	change
+rc/rwarden.c	notice	rwarden	IPv6 is switched on: Warden's IPv6 rules are in place and its IPv6 lists are being fetched - until they arrive only the manual IPv6 entries block	change
 rc/rwarden.c	warning	rwarden	feed update: no feed produced data (all fetches failed) - rwarden_lastupd left unchanged	degraded
 rc/rwarden.c	info	rwarden	block statistics reset - retention interval reached	routine
 rc/rwarden.c	warning	rwarden	block-statistics checkpoint could not write $CTR - live counters kept, will retry	degraded
@@ -405,6 +424,7 @@ rc/rwarden.c	info	rwarden	Dreadwatch counters reset - retention interval reached
 rc/rwarden.c	notice	rwarden	Dreadwatch counters reset by the operator	change
 rc/rwarden.c	error	rwarden	threat domains: the /jffs copy would not build into a table - blocking nothing until the next update	not working
 rc/rwarden.c	info	rwarden	countries no longer selected: $RWGN address set(s) removed	routine
+rc/rwarden.c	notice	rwarden	the DNS resolver address "%.15s" is not a device address on the main network - not exempted from the country rules	left out
 rc/rwatch.c	notice	rwatch	watchdog armed (probe every %d min; incident dumps in /jffs/rwatch, or <durable store>/rwatch when reaper_store is set and 'watch' is enabled)	change
 rc/rwatch.c	warning	rwatch	review: the settings could not be read this tick - inventory skipped	left out
 rc/rwatch.c	warning	rwatch	security review: the long-term store ($BASE) is on a $_fl volume, which keeps no file permissions - any process on the router can change its files, so they are not listed one by one; a partition formatted as ext4 keeps permissions	degraded
@@ -415,13 +435,11 @@ rc/rwatch.c	warning	rwatch	security review: the accepted baseline or the watch r
 rc/rwatch.c	warning	rwatch	security review: the accepted baseline is missing but its seal is still set (fingerprint sealed at the last Accept: $_rsw, found now: no baseline) - every item is listed as unreviewed until a new Accept or a Reset on the Firewall page, Alerts tab. Information only: nothing is undone	degraded
 rc/rwatch.c	warning	rwatch	security review: the baseline on this router has no seal - it was accepted before baselines were sealed, or the seal was cleared. Every item is listed as unreviewed until one Accept on the Firewall page, Alerts tab, seals it	degraded
 rc/rwatch.c	notice	rwatch	security review: the baseline and the watch rules match their seal again	change
-rc/rwatch.c	info	rwatch	security review: now watching the Warden / Dreadwatch list file(s) this baseline predates - adopted as they stand, not a change: $_lf	routine
+rc/rwatch.c	notice	rwatch	$_sl	change
+rc/rwatch.c	warning	rwatch	security review: failed logins from $_ax more source(s) in the last check window - listed on the Firewall page, Alerts tab	degraded
+rc/rwatch.c	notice	rwatch	new device on the network: $_nm, by $_nw, named "$_nc"	change
 rc/rwatch.c	notice	rwatch	security review: the firmware replaced the SSH ECDSA host key once (signing fix) and deleted the old one - adopted, not a change	change
-rc/rwatch.c	info	rwatch	security review: now watching open ports and programs from outside the firmware - $_pl port(s) and $_pp program(s) adopted as they stand, not a change: $_pk	routine
-rc/rwatch.c	info	rwatch	security review: now watching $_an setting(s) this baseline predates - adopted as they stand, not a change: $_ak	routine
-rc/rwatch.c	info	rwatch	security review: $_dn setting(s) in the baseline are no longer watched - retired, not a change: $_dk	routine
 rc/rwatch.c	warning	rwatch	security review: $_rn change(s) since the accepted baseline: $_rf - review on the Firewall page, Alerts tab. Information only: no failure is declared and nothing is undone	degraded
-rc/rwatch.c	info	rwatch	security review: the firmware's own one-time entries in the Warden / Dreadwatch list '$_l' adopted, not a change: $_a	routine
 rc/rwatch.c	warning	rwatch	reaped hung nvram pid $_p ($_cl) age ${_age}s - libnvram netlink wait	degraded
 rc/rwatch.c	error	rwatch	WLCSM NETLINK LEAK SUSPECT: $_d pid $_p holds $_c proto-31 sockets - nvram may be wedged (not killed by design)	not working
 rc/rwatch.c	warning	rwatch	a process named debug_monitor (pid $_p) is not the radio driver helper - it runs $_e	degraded
@@ -445,6 +463,8 @@ rc/rwatch.c	notice	rwatch	Reaper front chains sit behind tolerated rule(s): $_fk
 rc/rwatch.c	warning	rwatch	Reaper front chains: rule(s) ahead of the Reaper hook that can pass traffic unchecked: $CHRULES - a script should insert after REAPER_HOOK / REAPER_HOOK_F, not at position 1 (guide 2.9)	degraded
 rc/rwatch.c	error	rwatch	Reaper front chains displaced again after two re-pins ($CHDRIFT) - something re-inserts ahead of us every time, so re-pinning has STOPPED. If a script adds that rule, make it insert after the Reaper hook (guide 2.9); if it must stay ahead, move it into a chain of its own and list that chain's name in {REAPER_FRONT_EXEMPT} (built-in targets such as ACCEPT are ignored there); if nothing should add it, find what is inserting it.	rule or entry left out
 rc/rwatch.c	warning	rwatch	Reaper front chains displaced ($CHDRIFT) - something else is inserting at the head of a base chain; re-pinning with hook.sh	put right
+rc/rwatch.c	warning	rwatch	Reaper front chains ($_kd) lack the jump to a layer chain that exists, on two checks - loading them again with hook.sh	put right
+rc/rwatch.c	error	rwatch	Reaper front chains ($_kd) still lack the jump to a layer chain that exists after two loads - loading has STOPPED; restart the firewall	rule or entry left out
 rc/rwatch.c	error	rwatch	rules-engine chains changed again after two re-applies ($RFWDRIFT) - something keeps editing REAPER_FW*, so re-applying has STOPPED; find what writes to those chains, or apply the rules again from the Firewall page	not working
 rc/rwatch.c	warning	rwatch	rules-engine chains differ from what the engine built ($RFWDRIFT) - re-applying the committed ruleset	put right
 rc/rwatch.c	error	rwatch	guest isolation is NOT in order ($RGDRIFT) after two repairs - repairing has STOPPED, and guests may reach the main network. Find what changes the REAPER_GU* chains, then restart the firewall	not working
@@ -454,6 +474,7 @@ rc/rwatch.c	notice	rwatch	Warden outbound: $WOMSG	change
 rc/rwatch.c	error	rwatch	the firewall filter table is the boot-time default only (INPUT_ICMP and SECURITY chains absent): the full ruleset never loaded, so port forwards, VPN server chains and the DoS guard are NOT in force - see the firewall: lines in syslog and /tmp/err_rules; requesting one restart_firewall	not working
 rc/rwatch.c	notice	rwatch	firewall witnesses (advisory) $_wr to review: $_wl - see the Rule Status tab on the Firewall page or reaper_diag 14g. Information only: no failure is declared and nothing is re-applied	change
 rc/rwatch.c	warning	rwatch	removed write-for-everyone from /jffs/nvram: $(echo $_nvw) (a stock binary sets it when it rewrites the file; checked every tick)	degraded
+rc/rwatch.c	warning	rwatch	reverse-path filtering is off on:$_rb (this unit does not route: a device on that network could address the unit itself)	degraded
 rc/rwatch.c	error	rwatch	CRITICAL: $_cv - LAN/loopback found in a Warden block set (ingest filter breached); $_ca	not working
 rc/rwatch.c	error	rwatch	CRITICAL: $_cv - a Warden drop chain holds an ACCEPT or RETURN (something else disarmed it); $_ca	not working
 rc/rwatch.c	error	rwatch	CRITICAL: $_cv; $_ca	not working
@@ -468,7 +489,6 @@ rc/rwatch.c	warning	rwatch	rdnshc (DNS health check, upstream DNS-over-TLS fallb
 rc/rwatch.c	error	rwatch	$1 ($4) keeps stopping: it was started 3 times within an hour and is left alone until that hour is over	not working
 rc/rwatch.c	warning	rwatch	$1 ($4) was not running with its feature on - started again ($((_kn + 1)) of 3 this hour)	put right
 rc/rwatch.c	notice	rwatch	Wallguard has no block lists yet - fetching them	change
-rc/rwatch.c	notice	rwatch	new device on the network: $_nc ($_nm), by $_nw	change
 rc/rwatch.c	notice	rwatch	$_nx more new device(s) on the network since the last check	change
 rc/sdn.c	info	guest DNS	network %d: guests resolve through %s (encrypted%s)	routine
 rc/sdn.c	warning	guest DNS	network %d: the encrypted forwarder had stopped - starting it	put right
@@ -523,6 +543,8 @@ rc/services.c	warning	nat	%s applied on try %d - another process changed the nat
 rc/ssh.c	error	dropbear	the ECDSA host key could not be replaced (the storage is not writable) - the old key stays in use	not working
 rc/ssh.c	notice	dropbear	ECDSA host key replaced once (signing fix), the old key deleted; an SSH client that stored the old key will ask to accept the new one	change
 rc/ssh.c	notice	dropbear	the old ECDSA host key that an earlier build had set aside was deleted	change
+rc/ssh.c	notice	dropbear	ECDSA host key made before the signing fix deleted; SSH is off, a new key is made when SSH is switched on	change
+rc/ssh.c	error	dropbear	the ECDSA host key mark could not be written - the key will be replaced again at the next start	not working
 rc/usb.c	error	Samba Server	guest account enrollment failed (smbpasswd returned an error)	not working
 rc/usb.c	error	Samba Server	account enrollment failed for %s (smbpasswd returned an error); SMB logins for it will be refused	refused
 rc/usb.c	error	disk_format	Format %s failed, see %s	not working
@@ -572,6 +594,7 @@ wallguard/wallguard.sh	notice	wallguard	safe search: the enforcement addresses o
 wallguard/wallguard.sh	notice	wallguard	Wallguard counters reset by the operator	change
 wallguard/rnotify.sh	warning	rnotify	$1: $_x older alert(s) dropped - more than $SPMAX were waiting to be sent	left out
 wallguard/rnotify.sh	warning	rnotify	the alert queue was full: events were dropped - the next message says how many	left out
+wallguard/rnotify.sh	warning	rnotify	the hour's alert allowance is used - $(ls "$Q" 2>/dev/null | wc -l) event(s) wait for the next hour (critical events still go)	degraded
 wallguard/rnotify.sh	warning	rnotify	$(wc -l < "$D/batch") event(s) not sent: alerts are on, but no channel is switched on	degraded
 wallguard/rnotify.sh	error	rnotify	$_c: one alert could not be delivered in 24 hours and was dropped	rule or entry left out
 wallguard/rnotify.sh	error	rnotify	$_c: the service refused one alert for good ($ERR) - dropped after one retry	rule or entry left out

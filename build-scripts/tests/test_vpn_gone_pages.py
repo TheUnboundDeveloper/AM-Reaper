@@ -51,16 +51,24 @@ check("stub runs only for a missing .asp file (review 2026-10-24 Q-B-6: no acces
 hc = open(os.path.join(SRC, "httpd", "httpd.c"), encoding="utf-8", errors="replace").read()
 # 40585 base (merge stop 63): the gate matches on upstream's query-stripped file_path; the stub still gets `file`
 # (query kept for the bounce)
-g = hc.find("reaper_gone_page(file_path) && !check_if_file_exist(file_path)")
+# 2026-12-28 (REAPER-APPDATA): the file test is reaper_file_there() - on disk, and not an app-only data file asked for
+# without the opt-in (such a request gets the answer of a missing page)
+g = hc.find("reaper_gone_page(file_path) && !reaper_file_there(file_path)")
 qs = hc.rfind("copy_request_path_without_query(file, file_path, sizeof(file_path));", 0, g)
 check("httpd asks reaper_gone_page() and serves the bounce BEFORE its own 404 for a missing page",
       0 < qs < g < hc.find('send_error( 404, "Not Found", (char*) 0, "File not found." );', g) and "int reaper_gone_page(const char *file)" in inj
       and g - qs < 800 and "reaper_output(handler, file, conn_fp);" in hc[g:g + 600])
+APPDATA = ["detect_firmware.asp"]
 for name, _ in rows:
     stock = re.sub(r"\.asp$", "", name)
     real = [f for f in os.listdir(os.path.join(SRC, "www")) if f.lower() == name]
     cased = real[0] if real else None
-    if cased:
+    if cased and cased in APPDATA:
+        # 2026-12-28 (REAPER-APPDATA): installed again; httpd serves it for the app opt-in and answers the stub otherwise
+        check("www/Makefile installs %s again and httpd lists it as an app-only data file" % cased,
+              re.search(r"rm -r?f[^\n]*\b" + re.escape(cased), mk) is None
+              and re.search(r'reaper_appdata\[\] = \{(?:(?!\};).)*"%s"' % re.escape(cased), inj, re.S) is not None)
+    elif cased:
         check("www/Makefile removes %s at install" % cased, re.search(r"rm -r?f[^\n]*\b" + re.escape(cased), mk) is not None)
 check("www/Makefile removes the VPN app and its images",
       re.search(r"rm -rf \$\(INSTALLDIR\)/www/VPN \$\(INSTALLDIR\)/www/images/New_ui/VPN", mk) is not None)

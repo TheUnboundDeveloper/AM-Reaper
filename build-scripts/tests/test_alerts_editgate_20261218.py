@@ -36,7 +36,7 @@ check("page: the Edit switch uses the translated word Edit", al.count("`<#RLAN_3
 check("page: a locked box or button is dimmed", re.search(r"\.alch \.fld:disabled,\.alch \.btn:disabled\{opacity:", fw) is not None)
 # the gate must not add a setting: the save request carries exactly the fields it carried before
 sv = re.search(r"alpost\('action=save[^;]*", al)
-check("page: the save request has no new field", bool(sv) and re.findall(r"&([a-z]+)=", sv.group(0)) == ["enable", "detail", "ev", "ch", "d"], sv.group(0) if sv else "")
+check("page: the save request has no new field (xo: the excluded devices, 2026-12-22)", bool(sv) and re.findall(r"&([a-z]+)=", sv.group(0)) == ["enable", "detail", "ev", "ch", "xo", "d"], sv.group(0) if sv else "")
 
 stub = r'''
 var els={},FOCUS=null;
@@ -56,6 +56,7 @@ function $(id){reg(root);if(!els[id])throw new Error('no element '+id);return el
 var root=mk('div');
 ['al_chs','al_evs','al_state','al_warn','al_msg','al_save','al_first'].forEach(function(i){var e=mk('div');e.id=i;root.appendChild(e);});
 ['al_en','al_detail'].forEach(function(i){var w=mk('span'),t=mk('span');t.id=i;t.className='tg';w.appendChild(t);root.appendChild(w);});
+var ReaperNames={refresh:function(){},byMac:function(m,d){return d;},macs:function(){return [];}};   // REAPER-ALERT-WOEXCL: the excluded devices' picker
 var document={createElement:mk,get activeElement(){return FOCUS;}},window={crypto:{getRandomValues:function(a){for(var i=0;i<a.length;i++)a[i]=(i*37+11)&255;}}};
 var REAPER_HTTPID='tok',rvTimer=null,rvEn=false,posts=[],AL_SRC={warden:'1',self:'1',dir:'both',dread:'1'};
 function rvLoad(){}
@@ -138,7 +139,7 @@ if o:
           s["sent"] == 1 and "admin" not in (s["d"] or "") and "hunter2" not in (s["d"] or "") and "server=push.example" in (s["d"] or "")
           and s["server"] == "push.example" and s["token"] == "", s)
     check("the Edit switch is not sent: the destinations keep their saved state and the request has no new field",
-          s["ch"] == "ntfy:1:2,tg:0:1,mail:0:1,hook:0:1" and s["keys"] == "action=&enable=&detail=&ev=&ch=&d=", s)
+          s["ch"] == "ntfy:1:2,tg:0:1,mail:0:1,hook:0:1" and s["keys"] == "action=&enable=&detail=&ev=&ch=&xo=&d=", s)
     check("after a Save every section is locked again", all(o["afterSave"][c] == [want[c], want[c], False, "false"] for c in want), o["afterSave"])
     check("turning Edit on and off needs no Save: Test still runs", o["flipDirty"] is False and o["testSent"] == 1, (o["flipDirty"], o["testSent"]))
     check("Space works the Edit switch", o["kbd"] is True)

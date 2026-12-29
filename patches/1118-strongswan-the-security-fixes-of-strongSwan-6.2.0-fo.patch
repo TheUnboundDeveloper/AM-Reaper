@@ -1,0 +1,431 @@
+From 66d0f7a67f44b0800ae6cf30c0911ace3dedcab1 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:05 -0500
+Subject: [PATCH] strongswan: the security fixes of strongSwan 6.2.0 for the
+ IPsec server
+
+IKEv1 and IKEv2 task handling, EAP authentication, certificate payloads, MOBIKE and the ASN.1
+reader, taken into the shipped version.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ .../src/libcharon/sa/ikev1/task_manager_v1.c  | 55 ++++++++++++----
+ .../libcharon/sa/ikev1/tasks/informational.c  | 64 +++++++++++++------
+ .../sa/ikev1/tasks/isakmp_cert_pre.c          |  7 ++
+ .../ikev2/authenticators/eap_authenticator.c  | 32 ++++++----
+ .../src/libcharon/sa/ikev2/task_manager_v2.c  |  3 +
+ .../src/libcharon/sa/ikev2/tasks/ike_auth.c   | 31 ++++++++-
+ .../sa/ikev2/tasks/ike_auth_lifetime.c        |  3 +-
+ .../libcharon/sa/ikev2/tasks/ike_cert_pre.c   |  7 ++
+ .../src/libcharon/sa/ikev2/tasks/ike_mobike.c |  6 +-
+ .../strongswan/src/libstrongswan/asn1/asn1.c  | 13 ++--
+ 10 files changed, 170 insertions(+), 51 deletions(-)
+
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev1/task_manager_v1.c b/release/src/router/strongswan/src/libcharon/sa/ikev1/task_manager_v1.c
+index 5afc66ae818..5d97efa2ed1 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev1/task_manager_v1.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev1/task_manager_v1.c
+@@ -860,6 +860,12 @@ static bool process_dpd(private_task_manager_t *this, message_t *message)
+ 	uint32_t seq;
+ 	chunk_t data;
+ 
++	/* only process DPDs once the SA is established */
++	if (this->ike_sa->get_state(this->ike_sa) != IKE_ESTABLISHED)
++	{
++		return FALSE;
++	}
++
+ 	type = DPD_R_U_THERE;
+ 	notify = message->get_notify(message, type);
+ 	if (!notify)
+@@ -1228,13 +1234,25 @@ static status_t handle_fragment(private_task_manager_t *this, message_t *msg)
+ 		}
+ 	}
+ 	status = this->defrag->add_fragment(this->defrag, msg);
+-	if (status == SUCCESS)
++	switch (status)
+ 	{
+-		lib->processor->queue_job(lib->processor,
++		case SUCCESS:
++			lib->processor->queue_job(lib->processor,
+ 							(job_t*)process_message_job_create(this->defrag));
+-		this->defrag = NULL;
+-		/* do not process the last fragment */
+-		status = NEED_MORE;
++			this->defrag = NULL;
++			/* do not process the last fragment */
++			status = NEED_MORE;
++			break;
++		case NEED_MORE:
++		case INVALID_ARG:
++			/* keep working on collecting valid fragments */
++			break;
++		default:
++			/* avoid preventing new fragments from getting processed after
++			 * failed reassembly if the message was oversized/invalid */
++			this->defrag->destroy(this->defrag);
++			this->defrag = NULL;
++			break;
+ 	}
+ 	return status;
+ }
+@@ -1452,15 +1470,12 @@ METHOD(task_manager_t, process_message, status_t,
+ 		msg->set_request(msg, TRUE);
+ 		charon->bus->message(charon->bus, msg, TRUE, FALSE);
+ 		status = parse_message(this, msg);
+-		if (status == NEED_MORE)
+-		{
+-			return SUCCESS;
+-		}
+-		if (status != SUCCESS)
++		if (status == DESTROY_ME)
+ 		{
+ 			return status;
+ 		}
+-		/* if this IKE_SA is virgin, we check for a config */
++		/* if this IKE_SA is virgin, we check for a config. make sure to do this
++		 * also for incomplete fragmented messages, so a timeout is scheduled */
+ 		if (this->ike_sa->get_ike_cfg(this->ike_sa) == NULL)
+ 		{
+ 			ike_sa_id_t *ike_sa_id;
+@@ -1486,6 +1501,24 @@ METHOD(task_manager_t, process_message, status_t,
+ 					lib->settings->get_int(lib->settings,
+ 							"%s.half_open_timeout", HALF_OPEN_IKE_SA_TIMEOUT,
+ 							lib->ns));
++			/* for incomplete or invalid initial fragments, we update the hosts
++			 * and state so the half-open entry stays and the job queued above
++			 * will delete it */
++			if (status != SUCCESS &&
++				this->ike_sa->get_state(this->ike_sa) == IKE_CREATED)
++			{
++				this->ike_sa->update_hosts(this->ike_sa, me, other,
++										   UPDATE_HOSTS_FORCE_ADDRS);
++				this->ike_sa->set_state(this->ike_sa, IKE_CONNECTING);
++			}
++		}
++		if (status == NEED_MORE)
++		{
++			return SUCCESS;
++		}
++		if (status != SUCCESS)
++		{
++			return status;
+ 		}
+ 		this->ike_sa->update_hosts(this->ike_sa, me, other, UPDATE_HOSTS_FORCE_ADDRS);
+ 		charon->bus->message(charon->bus, msg, TRUE, TRUE);
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev1/tasks/informational.c b/release/src/router/strongswan/src/libcharon/sa/ikev1/tasks/informational.c
+index f89770753e8..09f2a7fc8fd 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev1/tasks/informational.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev1/tasks/informational.c
+@@ -98,7 +98,36 @@ METHOD(task_t, process_r, status_t,
+ 				notify = (notify_payload_t*)payload;
+ 				type = notify->get_notify_type(notify);
+ 
+-				if (type == INITIAL_CONTACT_IKEV1)
++				if (type < 16384)
++				{
++					DBG1(DBG_IKE, "received %N error notify",
++						 notify_type_names, type);
++					if (this->ike_sa->get_state(this->ike_sa) == IKE_CONNECTING &&
++						this->ike_sa->has_condition(this->ike_sa,
++													COND_ORIGINAL_INITIATOR))
++					{	/* only critical during main mode as initiator */
++						status = FAILED;
++					}
++					else if (this->ike_sa->get_state(this->ike_sa) == IKE_ESTABLISHED)
++					{
++						switch (type)
++						{
++							case INVALID_ID_INFORMATION:
++							case NO_PROPOSAL_CHOSEN:
++								cancel_quick_mode(this);
++								break;
++							default:
++								break;
++						}
++					}
++					break;
++				}
++				else if (this->ike_sa->get_state(this->ike_sa) != IKE_ESTABLISHED)
++				{
++					DBG1(DBG_IKE, "ignoring unprotected %N notify",
++						 notify_type_names, type);
++				}
++				else if (type == INITIAL_CONTACT_IKEV1)
+ 				{
+ 					this->ike_sa->set_condition(this->ike_sa,
+ 												COND_INIT_CONTACT_SEEN, TRUE);
+@@ -108,6 +137,17 @@ METHOD(task_t, process_r, status_t,
+ 					host_t *redirect, *me;
+ 					chunk_t data;
+ 
++					if (!this->ike_sa->has_condition(this->ike_sa,
++													 COND_ORIGINAL_INITIATOR) ||
++						!this->ike_sa->supports_extension(this->ike_sa,
++														  EXT_CISCO_UNITY))
++					{
++						DBG1(DBG_IKE, "ignoring %N notify as responder or "
++							 "because Unity extensions are not supported",
++							 notify_type_names, type);
++						continue;
++					}
++
+ 					data = notify->get_notification_data(notify);
+ 					redirect = host_create_from_chunk(AF_INET, data,
+ 													  IKEV2_UDP_PORT);
+@@ -126,27 +166,9 @@ METHOD(task_t, process_r, status_t,
+ 					}
+ 					else
+ 					{
+-						DBG1(DBG_IKE, "received %N notify, invalid address");
+-					}
+-				}
+-				else if (type < 16384)
+-				{
+-					DBG1(DBG_IKE, "received %N error notify",
+-						 notify_type_names, type);
+-					if (this->ike_sa->get_state(this->ike_sa) == IKE_CONNECTING)
+-					{	/* only critical during main mode */
+-						status = FAILED;
+-					}
+-					switch (type)
+-					{
+-						case INVALID_ID_INFORMATION:
+-						case NO_PROPOSAL_CHOSEN:
+-							cancel_quick_mode(this);
+-							break;
+-						default:
+-							break;
++						DBG1(DBG_IKE, "received %N notify, invalid address",
++							 notify_type_names, type);
+ 					}
+-					break;
+ 				}
+ 				else
+ 				{
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev1/tasks/isakmp_cert_pre.c b/release/src/router/strongswan/src/libcharon/sa/ikev1/tasks/isakmp_cert_pre.c
+index b9c3af27ff7..5bf43862b3b 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev1/tasks/isakmp_cert_pre.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev1/tasks/isakmp_cert_pre.c
+@@ -188,6 +188,13 @@ static void process_crl(cert_payload_t *payload, auth_cfg_t *auth)
+ {
+ 	certificate_t *cert;
+ 
++	if (!lib->settings->get_bool(lib->settings, "%s.accept_crls", FALSE,
++								 lib->ns))
++	{
++		DBG1(DBG_IKE, "received CRL, but we don't accept any, ignore");
++		return;
++	}
++
+ 	cert = payload->get_cert(payload);
+ 	if (cert)
+ 	{
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev2/authenticators/eap_authenticator.c b/release/src/router/strongswan/src/libcharon/sa/ikev2/authenticators/eap_authenticator.c
+index 2b548cfdce4..e59358a6471 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev2/authenticators/eap_authenticator.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev2/authenticators/eap_authenticator.c
+@@ -458,6 +458,26 @@ static eap_payload_t* client_process_eap(private_eap_authenticator_t *this,
+ 			return eap_payload_create_nak(in->get_identifier(in), 0, 0,
+ 										  in->is_expanded(in));
+ 		}
++		if (this->require_mutual && !this->method->is_mutual(this->method))
++		{	/* we require mutual authentication due to EAP-only */
++			if (vendor)
++			{
++				DBG1(DBG_IKE, "EAP-only authentication requires a mutual and "
++					 "MSK deriving EAP method, but %d-%N is not", type,
++					 pen_names, vendor);
++			}
++			else
++			{
++				DBG1(DBG_IKE, "EAP-only authentication requires a mutual and "
++					 "MSK deriving EAP method, but %N is not", eap_type_names,
++					 type);
++			}
++			this->method->destroy(this->method);
++			this->method = NULL;
++			/* no point in requesting a different method if the server requested
++			 * a non-mutual method for EAP-only, as mandated by RFC 5998 */
++			return NULL;
++		}
+ 	}
+ 
+ 	type = this->method->get_type(this->method, &vendor);
+@@ -669,16 +689,6 @@ METHOD(authenticator_t, process_client, status_t,
+ 		{
+ 			return FAILED;
+ 		}
+-		if (this->require_mutual && !this->method->is_mutual(this->method))
+-		{	/* we require mutual authentication due to EAP-only */
+-#if DEBUG_LEVEL >= 1
+-			pen_t vendor;
+-			DBG1(DBG_IKE, "EAP-only authentication requires a mutual and "
+-				 "MSK deriving EAP method, but %N is not",
+-				 eap_type_names, this->method->get_type(this->method, &vendor));
+-#endif
+-			return FAILED;
+-		}
+ 		return SUCCESS;
+ 	}
+ 
+@@ -785,7 +795,7 @@ METHOD(authenticator_t, is_mutual, bool,
+ 			return this->method->is_mutual(this->method);
+ 		}
+ 	}
+-	/* we don't know yet, but insist on it after EAP is complete */
++	/* we don't know yet, but insist on it once the method is instantiated */
+ 	this->require_mutual = TRUE;
+ 	return TRUE;
+ }
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev2/task_manager_v2.c b/release/src/router/strongswan/src/libcharon/sa/ikev2/task_manager_v2.c
+index f9e9ab933a6..1a9211d5c12 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev2/task_manager_v2.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev2/task_manager_v2.c
+@@ -1733,7 +1733,10 @@ static inline bool reject_request(private_task_manager_t *this,
+ 		case IKE_AUTH:
+ 			reject = state != IKE_CONNECTING;
+ 			break;
++		case INFORMATIONAL:
++		case CREATE_CHILD_SA:
+ 		default:
++			reject = state == IKE_CREATED || state == IKE_CONNECTING;
+ 			break;
+ 	}
+ 
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_auth.c b/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_auth.c
+index 19ecad922d8..90701c9f3b4 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_auth.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_auth.c
+@@ -1476,6 +1476,28 @@ static bool require_strict(private_ike_auth_t *this, bool mutual_eap)
+ 	}
+ }
+ 
++/**
++ * Check if EAP-only authentication is allowed for the next remote config
++ */
++static bool eap_only_allowed(private_ike_auth_t *this)
++{
++	auth_cfg_t *cfg;
++
++	cfg = get_auth_cfg(this, FALSE);
++	if (!cfg)
++	{
++		return FALSE;
++	}
++	switch ((uintptr_t)cfg->get(cfg, AUTH_RULE_AUTH_CLASS))
++	{
++		case AUTH_CLASS_EAP:
++		case AUTH_CLASS_ANY:
++			return TRUE;
++		default:
++			return FALSE;
++	}
++}
++
+ METHOD(task_t, process_i, status_t,
+ 	private_ike_auth_t *this, message_t *message)
+ {
+@@ -1608,7 +1630,14 @@ METHOD(task_t, process_i, status_t,
+ 			}
+ 			else
+ 			{
+-				/* responder omitted AUTH payload, indicating EAP-only */
++				/* responder omitted AUTH payload, indicating EAP-only, which
++				 * must be allowed by the remote auth config */
++				if (!eap_only_allowed(this))
++				{
++					DBG1(DBG_IKE, "responder omitted AUTH payload without "
++						"configured EAP-only authentication");
++					goto peer_auth_failed;
++				}
+ 				mutual_eap = TRUE;
+ 			}
+ 		}
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_auth_lifetime.c b/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_auth_lifetime.c
+index 4d3cb38899c..8cf5cda271a 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_auth_lifetime.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_auth_lifetime.c
+@@ -90,7 +90,8 @@ METHOD(task_t, build_i, status_t,
+ METHOD(task_t, process_r, status_t,
+ 	private_ike_auth_lifetime_t *this, message_t *message)
+ {
+-	if (message->get_exchange_type(message) == INFORMATIONAL)
++	if (message->get_exchange_type(message) == INFORMATIONAL &&
++		this->ike_sa->has_condition(this->ike_sa, COND_AUTHENTICATED))
+ 	{
+ 		process_payloads(this, message);
+ 		return SUCCESS;
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_cert_pre.c b/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_cert_pre.c
+index 6683c33ba4d..fd657962c3e 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_cert_pre.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_cert_pre.c
+@@ -291,6 +291,13 @@ static void process_crl(cert_payload_t *payload, auth_cfg_t *auth)
+ {
+ 	certificate_t *cert;
+ 
++	if (!lib->settings->get_bool(lib->settings, "%s.accept_crls", FALSE,
++								 lib->ns))
++	{
++		DBG1(DBG_IKE, "received CRL, but we don't accept any, ignore");
++		return;
++	}
++
+ 	cert = payload->get_cert(payload);
+ 	if (cert)
+ 	{
+diff --git a/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_mobike.c b/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_mobike.c
+index 0ff2be8eb63..48f31db912b 100644
+--- a/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_mobike.c
++++ b/release/src/router/strongswan/src/libcharon/sa/ikev2/tasks/ike_mobike.c
+@@ -431,7 +431,8 @@ METHOD(task_t, process_r, status_t,
+ 		/* only first IKE_AUTH */
+ 		this->public.task.process = (void*)return_need_more;
+ 	}
+-	else if (message->get_exchange_type(message) == INFORMATIONAL)
++	else if (message->get_exchange_type(message) == INFORMATIONAL &&
++			 this->ike_sa->has_condition(this->ike_sa, COND_AUTHENTICATED))
+ 	{
+ 		host_t *me_new = NULL, *other, *other_old, *other_new = NULL;
+ 
+@@ -483,7 +484,8 @@ METHOD(task_t, build_r, status_t,
+ 		}
+ 		return SUCCESS;
+ 	}
+-	else if (message->get_exchange_type(message) == INFORMATIONAL)
++	else if (message->get_exchange_type(message) == INFORMATIONAL &&
++			 this->ike_sa->has_condition(this->ike_sa, COND_AUTHENTICATED))
+ 	{
+ 		if (this->natd)
+ 		{
+diff --git a/release/src/router/strongswan/src/libstrongswan/asn1/asn1.c b/release/src/router/strongswan/src/libstrongswan/asn1/asn1.c
+index 866b3c85758..bc49039a3be 100644
+--- a/release/src/router/strongswan/src/libstrongswan/asn1/asn1.c
++++ b/release/src/router/strongswan/src/libstrongswan/asn1/asn1.c
+@@ -78,14 +78,19 @@ int asn1_known_oid(chunk_t object)
+ 	{
+ 		if (oid_names[oid].octet == *object.ptr)
+ 		{
+-			if (--object.len == 0 || oid_names[oid].down == 0)
++			if (--object.len == 0)
+ 			{
+-				return oid;		  /* found terminal symbol */
++				/* found terminal symbol */
++				return oid;
+ 			}
+-			else
++			else if (oid_names[oid].down == 0)
+ 			{
+-				object.ptr++; oid++; /* advance to next hex octet */
++				/* no metadata to parse further octets */
++				return OID_UNKNOWN;
+ 			}
++			/* advance to next hex octet */
++			object.ptr++;
++			oid++;
+ 		}
+ 		else
+ 		{
+-- 
+2.25.1
+

@@ -141,7 +141,10 @@ static const char *nvget(const char *k) { int i; char e[64]; const char *v; snpr
 int nvram_get_int(const char *k) { return atoi(nvget(k)); }
 const char *nvram_safe_get(const char *k) { return nvget(k); }
 int nvram_match(const char *k, const char *v) { return !strcmp(nvget(k), v); }
-int ipv6_enabled(void) { return 1; }
+int ipv6_enabled(void) { return getenv("V6_OFF") ? 0 : 1; }
+/* 2026-12-22 (REAPER-PBR-V6DEV): the reservations; EXT_RESV = the ones from outside the router's own list */
+const char *reaper_resv_ext(void) { const char *v = getenv("EXT_RESV"); return v ? v : ""; }
+char *reaper_resv_all(void) { char *o = malloc(8192); snprintf(o, 8192, "%%s%%s", nvget("dhcp_staticlist"), reaper_resv_ext()); return o; }
 int ovpn_is_client_enabled(int unit) { return getenv("OV_DISABLED") ? 0 : 1; }
 char *reaper_fw_list_get(const char *which) { return ""; }
 int _vstrsep(char *buf, const char *sep, ...) { va_list ap; char **p; int n = 0; va_start(ap, sep); while ((p = va_arg(ap, char **)) != NULL) { *p = strsep(&buf, sep); if (!*p) break; n++; } va_end(ap); return n; }
@@ -165,6 +168,15 @@ static size_t h_strlcat(char *d, const char *s, size_t n) { size_t l = strlen(d)
         extract(source, "static void ppbr_dnsx_add("),	# REAPER-PBR-DNSX (2026-12-13): ppbr_gen() records the settings its guard was built from
         extract(source, "static void ppbr_dnsx_line("),
         extract(source, "static int ppbr_selector("),
+        extract(source, "static int ppbr_v4_in("),
+        extract(source, "static int ppbr_v4_single("),
+        extract(source, "static char *ppbr_resv("),
+        extract(source, "static char *ppbr_resv_next("),
+        extract(source, "static int ppbr_v4_lan("),
+        extract(source, "static int ppbr_v6_lines("),
+        extract(source, "static void ppbr_word("),
+        extract(source, "static unsigned int ppbr_resv_digest("),
+        # ^ REAPER-PBR-V6DEV (2026-12-22): the IPv6 half of a source rule
         extract(source, "static void ppbr_emit_skip_helpers("),
         extract(source, "static int ppbr_gen("),
     ]
@@ -234,6 +246,8 @@ int main(int argc, char **argv) {
     fake("usleep", 'sleep 0.02\n')
     fake("ip", 'echo "ip $*" >> "$FAKE_TRACE"\n'
                'if [ "$1" = "-4" ] && [ "$2" = route ] && [ "$3" = show ]; then echo "192.168.50.0/24 dev br0 proto kernel scope link src 192.168.50.1"; fi\n'
+               # 2026-12-22: ip -4 route get answers with the bridge of the main network
+               'if [ "$1" = "-4" ] && [ "$2" = route ] && [ "$3" = get ]; then case "$4" in 192.168.50.*) echo "$4 dev br0 src 192.168.50.1 uid 0";; *) echo "$4 via 198.51.100.1 dev eth0 src 198.51.100.2";; esac; fi\n'
                'if [ "$1" = "-4" ] && [ "$2" = rule ] && [ "$3" = show ] && [ -n "$FAKE_RULES4" ]; then printf "%s\\n" "$FAKE_RULES4"; fi\n'
                # 2026-12-14: FAKE_IP_FAIL makes every `ip rule add` fail (a routing rule that does not go in)
                'if [ -n "$FAKE_IP_FAIL" ] && [ "$2" = rule ] && [ "$3" = add ]; then exit 1; fi\n'
@@ -510,12 +524,71 @@ int main(int argc, char **argv) {
     check("the gate reads the client's own keys", 'snprintf(nv, sizeof(nv), "vpn_client%c_rgw", t[4]);' in source
           and 'snprintf(nv, sizeof(nv), "vpn_client%c_if", t[4]);' in source)
 
+    # 2026-12-22 (review 2026-12-20 C-1, REAPER-PBR-V6DEV): a source rule on an IPv4 address used to leave the
+    # device's IPv6 traffic to the WAN, Kill switch on or not. A reservation names the device; where none does, it is said.
+    KEEP = RULES
+    M1, M2, M3 = "AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02", "AA:BB:CC:00:00:03"
+    V6E = dict(NV_dhcp_static_x="1", NV_lan_ipaddr="192.168.50.1", NV_lan_netmask="255.255.255.0",
+               NV_dhcp_staticlist="<aa:bb:cc:00:00:01>192.168.50.10>>one<%s>192.168.50.20>8.8.8.8>two<bad>192.168.50.10>><%s>not-an-ip>>" % (M2, M3))
+    os.environ.update(V6E)
+    def marks6(t): return [l.split("-A REAPER_PBR", 1)[1].split(" ", 1)[1] for l in t.splitlines() if l.startswith("ip6tables -t mangle -A") and "--set-xmark" in l]
+    def m6(c, mac=None): return '-i br0 -m mark --mark 0x0/0x000F0000 %s-j MARK --set-xmark 0x%X0000/0x000F0000' % ("-m mac --mac-source %s " % mac if mac else "", c)
+    def v6(rules, **e):
+        global RULES
+        RULES = rules; os.environ.update(e)
+        scr, S0 = generate(); g = open(os.path.join(td, "genlog")).read()
+        rc, T, FL, F = run(scr, wg_up=True)
+        for k in e: os.environ.pop(k, None)
+        os.environ.update({k: V6E[k] for k in e if k in V6E})
+        o = open(os.path.join(PDIR, "v4only")).read().strip()
+        return marks6(T), o, g, T, F, S0
+    try:
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.10>>>WGC1")
+        check("V6DEV: a reserved address - its device gets the IPv6 mark of the same tunnel, nothing is left IPv4 only", a == [m6(6, M1)] and o == "" and "IPv4 only" not in g, (a, o, g))
+        check("V6DEV: the IPv6 mark is counted like every mark rule", F["expect"] == str(len(re.findall("--set-xmark", T))), (F, T.count("--set-xmark")))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.99>>>WGC1")
+        check("V6DEV: no reservation - no IPv6 mark, the entry is recorded for the page and named in the log", a == [] and o == "192.168.50.99" and "IPv4 only: the IPv6 traffic of 192.168.50.99" in g, (a, o, g))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.10,192.168.50.99>>>OVPN2")
+        check("V6DEV: a list - each entry on its own", a == [m6(2, M1)] and o == "192.168.50.99", (a, o))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.0/27>>>WGC1")
+        check("V6DEV: a part of the network - the reserved devices in it are marked, the entry still counts as IPv4 only", a == [m6(6, M1), m6(6, M2)] and o == "192.168.50.0/27", (a, o))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.0/24>>>WGC1")
+        check("V6DEV: the whole main network - all IPv6 from its bridge, one line", a == [m6(6)] and o == "", (a, o))
+        a, o, g, T, F, S0 = v6("1>e>src>192.168.50.10>>>WAN<1>x>src>192.168.50.0/24>>>WGC1")
+        check("V6DEV: a device kept on the WAN above a wider rule keeps its IPv6 there too", a == [m6(11, M1), m6(6)], a)
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.99>>>WAN")
+        check("V6DEV: an unreserved WAN entry is not reported", o == "" and "IPv4 only" not in g, (o, g))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.10>>>WGC1", NV_dhcp_static_x="0")
+        check("V6DEV: reservations switched off name nobody", a == [] and o == "192.168.50.10", (a, o))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.30>>>WGC1", NV_dhcp_static_x="0", EXT_RESV="<%s>192.168.50.30>>e" % M3)
+        check("V6DEV: a reservation from a user's dnsmasq file counts whatever the switch", a == [m6(6, M3)] and o == "", (a, o))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.99>>>WGC1", V6_OFF="1")
+        check("V6DEV: IPv6 off - nothing to report", o == "" and "IPv4 only" not in g, (o, g))
+        br = lambda t: [l for l in t.splitlines() if "REAPER_PBRD" in l and " -i " in l]
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.99>>>WGC1", NV_wgc1_dns="192.0.2.53")
+        check("V6DEV: Kill switch on and an own DNS server - IPv6 lookups to the router from that bridge are refused (53, 853), IPv4 ones are not",
+              len(br(T)) == 3 and all(l.startswith("ip6tables ") and " -i br0 " in l and "REJECT" in l for l in br(T)) and T.count("ip6tables-restore") >= 1, br(T))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.99,192.168.50.98>>>WGC1", NV_wgc1_dns="192.0.2.53")
+        check("V6DEV: two such addresses on one bridge - its lines once", len(br(T)) == 3, br(T))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.99>>>WGC1", NV_wgc1_dns="192.0.2.53", NV_wgc1_enforce="0")
+        check("V6DEV: Kill switch off - the bridge is left alone", br(T) == [], br(T))
+        a, o, g, T, F, S0 = v6("1>x>src>192.168.50.10>>>WGC1", NV_wgc1_dns="192.0.2.53")
+        check("V6DEV: a reserved address needs no bridge line", br(T) == [], br(T))
+        for sh in (["sh"], ["busybox", "sh"]):
+            if shutil.which(sh[0]):
+                p = subprocess.run(sh + ["-n", scr if False else os.path.join(PDIR, "apply.sh")], capture_output=True, text=True)
+                check("V6DEV: the script passes %s -n" % " ".join(sh), p.returncode == 0, p.stderr)
+    finally:
+        RULES = KEEP
+        for k in V6E: os.environ.pop(k, None)
+
     # 2026-12-11 (REAPER-PBR-DNSGUARD): a marked lookup to the router is refused where no redirect catches it -
     # over IPv6 for every client that sends its devices' lookups to its own DNS, over IPv4 only for such a client
     # whose Kill switch is on (the redirect is gone while its tunnel is down or while the DNS rules are rebuilt).
     # WGC1 is code 6 (Kill switch on in the stand-in nvram), OVPN2 code 2 (Kill switch off).
     G4 = lambda c: ["iptables -t filter -A REAPER_PBRD -m mark --mark 0x%X0000/0x000F0000 -p udp -m udp --dport 53 -j REJECT" % c,
-                    "iptables -t filter -A REAPER_PBRD -m mark --mark 0x%X0000/0x000F0000 -p tcp -m tcp --dport 53 -j REJECT --reject-with tcp-reset" % c]
+                    "iptables -t filter -A REAPER_PBRD -m mark --mark 0x%X0000/0x000F0000 -p tcp -m tcp --dport 53 -j REJECT --reject-with tcp-reset" % c,
+                    "iptables -t filter -A REAPER_PBRD -m mark --mark 0x%X0000/0x000F0000 -p tcp -m tcp --dport 853 -j REJECT --reject-with tcp-reset" % c]   # 2026-12-22 (C-2)
     G6 = lambda c: [l.replace("iptables ", "ip6tables ", 1) for l in G4(c)]
     def guard(trace, fam):
         pre = "iptables -t filter " if fam == 4 else "ip6tables -t filter "

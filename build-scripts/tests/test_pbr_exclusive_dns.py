@@ -633,9 +633,9 @@ int main(int argc, char **argv)
           gr.find("revert skipped'; exit 0; }") < gr.find(KICK) and gr.find("revert skipped'; exit 0; }") > 0)
     i_h = s.find('strcmp(script, "reaper_pbr_dns") == 0')
     check("rc answers start_reaper_pbr_dns with the rebuild",
-          i_h > 0 and "if(action & RC_SERVICE_START) reaper_pbr_dns_refresh();" in s[i_h:i_h + 160], s[i_h:i_h + 160] if i_h > 0 else "")
+          i_h > 0 and "if(action & RC_SERVICE_START) { reaper_pbr_dns_refresh(); rednsd_refresh(); }" in s[i_h:i_h + 160], s[i_h:i_h + 160] if i_h > 0 else "")
     check("a restart of the engine rebuilds them as well",
-          "if(action & RC_SERVICE_START) { start_reaper_pbr(); reaper_pbr_dns_refresh(); }" in s)
+          "if(action & RC_SERVICE_START) { start_reaper_pbr(); reaper_pbr_dns_refresh(); rednsd_refresh(); }" in s)
     check("rc.h declares reaper_pbr_dns_refresh()", re.search(r"^extern void reaper_pbr_dns_refresh\(void\);", rch, re.M) is not None)
 finally:
     shutil.rmtree(td, ignore_errors=True)

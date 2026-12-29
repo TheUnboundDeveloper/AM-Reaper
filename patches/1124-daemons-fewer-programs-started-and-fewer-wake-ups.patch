@@ -1,0 +1,1247 @@
+From 47c599a2d0609ace4740919d00cc1f05fdbdf9bf Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:13 -0500
+Subject: [PATCH] daemons: fewer programs started and fewer wake-ups
+
+- Traffic Analyzer: a slower pace while no page is open, bounded work with very many connections,
+  history first.
+- Bandwidth floor, puncturing, firewall log and DNS monitors read the driver and their files
+  directly.
+- The idle-backhaul helper starts only when parking is on; the IPv6 name mapper only when IPv6 is
+  on.
+- AI Advisor and channel monitor: the program name stands once in each log line.
+- The DNS map is read in the right direction and its folder is private.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/rc/amaspark.c       |   7 +
+ release/src/router/rc/rdnshc.c         |  20 ++-
+ release/src/router/rc/reaper_bwfloor.c |  19 +++
+ release/src/router/rc/reaper_fwlog.c   |  18 ++-
+ release/src/router/rc/reaper_punct.c   |  62 ++++++++
+ release/src/router/rc/reaper_usbmon.c  |   8 +-
+ release/src/router/rc/rv6names.c       |  34 ++++-
+ release/src/router/rc/wallguard.c      |   3 +-
+ release/src/router/rchqd/rchqd.c       |  18 +--
+ release/src/router/rdnsmapd/rdnsmapd.c |  20 +++
+ release/src/router/rednsd/rednsd.c     |   4 +-
+ release/src/router/rflogd/rflogd.c     |  18 ++-
+ release/src/router/rmcpd/rmcpd.c       |  42 ++---
+ release/src/router/rpunctd/rpunctd.c   | 102 +++++++++++--
+ release/src/router/rtrafd/rtrafd.c     | 203 +++++++++++++++++++------
+ 15 files changed, 468 insertions(+), 110 deletions(-)
+
+diff --git a/release/src/router/rc/amaspark.c b/release/src/router/rc/amaspark.c
+index 68712cef69c..6a89c95c564 100644
+--- a/release/src/router/rc/amaspark.c
++++ b/release/src/router/rc/amaspark.c
+@@ -479,5 +479,12 @@ void start_amaspark(void)
+ 	stop_amaspark();
+ 	if (!is_routing_enabled())
+ 		return;
++	/* REAPER-AMASPARK-OFF (review 2026-12-20 P-23 / G-P3, T2 2026-12-21): the daemon runs while parking is switched on,
++	 * or while its state file says carriers are parked (a run that ended without its release: it gives them back).
++	 * Off with nothing parked it was 4.4 MB and a wake-up a second watching one setting; the page's Apply restarts the
++	 * service (restart_amaspark), which starts it when the switch goes on. A switch set by `nvram set` alone is seen
++	 * at the next start of the service. */
++	if (!nvram_match("amas_bh_park", "1") && !f_exists(AP_STATE))
++		return;
+ 	xstart("amaspark");
+ }
+diff --git a/release/src/router/rc/rdnshc.c b/release/src/router/rc/rdnshc.c
+index ef037a09346..3faba6a3aef 100644
+--- a/release/src/router/rc/rdnshc.c
++++ b/release/src/router/rc/rdnshc.c
+@@ -1415,13 +1415,25 @@ static void uptls_adopt(struct uptls *u)
+ 	}
+ }
+ 
+-/* sleep(1) secs times, with the fallback's per-second part between */
++/* secs seconds, with the upstream-TLS part between. reaper 2026-12-21 (review 2026-12-20 D-P7, REAPER-RDNSHC-NAP): it
++ * woke every second to call uptls_tick(), which does nothing until its next check (UT_EVERY) unless a fallback is in
++ * place. Now: one sleep to the sooner of the end and that check; second by second only while the fallback is in place
++ * (its per-second part: Strict ends it at once, a rewritten servers-file is put back). */
+ static void hc_nap(int secs, struct uptls *u)
+ {
+-	int i;
++	long end = now_s() + secs;
++
++	while (!g_stop) {
++		long t = now_s(), d = end - t;
+ 
+-	for (i = 0; i < secs && !g_stop; i++) {
+-		sleep(1);
++		if (d <= 0)
++			break;
++		if (u->swapped)
++			d = 1;
++		else if (u->next - t < d)
++			d = u->next - t;
++		if (d > 0)
++			sleep((unsigned int)d);
+ 		uptls_tick(u);
+ 	}
+ }
+diff --git a/release/src/router/rc/reaper_bwfloor.c b/release/src/router/rc/reaper_bwfloor.c
+index 4383e12ff98..490f46e4298 100644
+--- a/release/src/router/rc/reaper_bwfloor.c
++++ b/release/src/router/rc/reaper_bwfloor.c
+@@ -625,9 +625,24 @@ static int wl_first_line(const char *ifn, const char *args, char *buf, size_t le
+ 	return ok ? 0 : -1;
+ }
+ 
++/* reaper 2026-12-21 (review 2026-12-20 P-12 / G-P2 / H-P7, REAPER-BWFLOOR-IOCTL): both questions went through a shell
++ * and the 1.4 MB `wl` per radio per 15 s tick (about 35,000 process starts a day). They are asked of the driver here,
++ * the way `wl` asks them: `isup` is WLC_GET_UP and prints the int; `dfs_status` is the "dfs_status" iovar and prints
++ * the state's name, where only WL_DFS_CACSTATE_PREISM_CAC (1) reads "...Channel Availability Check(CAC)" (the names
++ * in the shipped wl, checked 2026-12-21; POST-ISM's has no "(CAC)"). No structure beyond the first word is read, so
++ * the legacy-blob models ask the same way (plan X16). Should the call fail, the old text read answers. */
++#ifndef WLC_GET_UP
++#define WLC_GET_UP	162
++#endif
++#define BF_DFS_PREISM_CAC	1	/* WL_DFS_CACSTATE_PREISM_CAC */
++
+ static int radio_up(const char *ifn)
+ {
+ 	char b[16];
++	int up = 0;
++
++	if (wl_ioctl((char *)ifn, WLC_GET_UP, &up, sizeof(up)) == 0)
++		return up == 1;
+ 	return wl_first_line(ifn, "isup", b, sizeof(b)) == 0 && atoi(b) == 1;
+ }
+ 
+@@ -635,6 +650,10 @@ static int radio_up(const char *ifn)
+ static int in_cac(const char *ifn)
+ {
+ 	char b[160];
++	unsigned int st[4] = { 0, 0, 0, 0 };	/* wl_dfs_status_t: state, duration, chanspec_cleared + pad */
++
++	if (wl_iovar_get((char *)ifn, "dfs_status", st, sizeof(st)) == 0)
++		return st[0] == BF_DFS_PREISM_CAC;
+ 	return wl_first_line(ifn, "dfs_status", b, sizeof(b)) == 0 && strstr(b, "(CAC)") != NULL;
+ }
+ 
+diff --git a/release/src/router/rc/reaper_fwlog.c b/release/src/router/rc/reaper_fwlog.c
+index dfbe791edcf..50126a6d785 100644
+--- a/release/src/router/rc/reaper_fwlog.c
++++ b/release/src/router/rc/reaper_fwlog.c
+@@ -232,7 +232,23 @@ void reaper_fwlog_watch(void)
+ 	if (++tick % 2 || !is_routing_enabled())
+ 		return;
+ 	now = time(NULL);
+-	alive = rfl_alive();
++	/* reaper 2026-12-21 (review 2026-12-20 D-P6, REAPER-FWLOG-LIGHT): stats.json and /proc/<pid>/comm were opened every
++	 * 2 s for a file the collector rewrites every 30 s. While the last full look found it running, the remembered pid
++	 * is tested every 2 s (a collector that dies is still caught at once) and the file read again every 30 s (the
++	 * hung test needs a new stamp within RFL_HUNG = 150 s, and a pid reused inside 30 s is caught at that read). */
++	{
++		static long full_at;
++		static int last_alive;
++		long upn = uptime();
++
++		if (last_alive == 1 && rfl_pid > 1 && upn - full_at < 30 && upn >= full_at && kill(rfl_pid, 0) == 0)
++			alive = 1;
++		else {
++			alive = rfl_alive();
++			full_at = upn;
++		}
++		last_alive = alive;
++	}
+ 	{	/* review 2026-11-11 (C-8): a process that exists is not a process that works. A collector that was
+ 			stopped (SIGSTOP) or is stuck kept its pid and its name, so it was "alive" for ever while every log
+ 			line was lost. It rewrites stats.json at least every 30 s: when the stamp has not changed for RFL_HUNG
+diff --git a/release/src/router/rc/reaper_punct.c b/release/src/router/rc/reaper_punct.c
+index 93716893c42..ff30a8a3c3e 100644
+--- a/release/src/router/rc/reaper_punct.c
++++ b/release/src/router/rc/reaper_punct.c
+@@ -55,6 +55,7 @@
+  * same triggers, with its own state file /tmp/reaper/reaper_wlmit.state.
+  */
+ #include "rc.h"
++#include <fcntl.h>
+ #include <signal.h>
+ #include <sys/sysinfo.h>
+ 
+@@ -388,6 +389,64 @@ static void mit_pass(long deadline)
+ 	}
+ }
+ 
++/* reaper 2026-12-21 (review 2026-12-20 H-P7, REAPER-RPUNCT-PIDFILE): rpunctd asked "is the applier running?" twice a
++ * tick by walking every /proc entry (pids()). This run leaves its pid in PU_PIDFILE while it runs, and takes it away
++ * on its way out only while the file still names it (an overlapping run keeps its own). rpunctd checks the pid is
++ * alive and named reaper_punct, so a file left by a killed run reads as idle.
++ * REAPER-PUNCT-ONEPID (2026-12-27): a second run (the watcher's tick and a wireless start can overlap) wrote its own pid
++ * over the first one's and took the file away while the first still worked - rpunctd then read "idle" and started a
++ * third. A file that names a live applier is left alone now. */
++#define PU_PIDFILE	"/tmp/reaper/reaper_punct.pid"
++static int pu_pid_live(void)
++{
++	char b[24], p[40], comm[32];
++	long pid;
++	ssize_t n;
++	int fd;
++
++	if ((fd = open(PU_PIDFILE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) return 0;
++	n = read(fd, b, sizeof(b) - 1);
++	close(fd);
++	if (n <= 0) return 0;
++	b[n] = '\0';
++	pid = strtol(b, NULL, 10);
++	if (pid <= 1 || pid == (long)getpid() || kill((pid_t)pid, 0) != 0) return 0;
++	snprintf(p, sizeof(p), "/proc/%ld/comm", pid);
++	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0) return 0;
++	n = read(fd, comm, sizeof(comm) - 1);
++	close(fd);
++	if (n <= 0) return 0;
++	comm[n] = '\0';
++	comm[strcspn(comm, "\n")] = '\0';
++	return !strcmp(comm, "reaper_punct");
++}
++
++static void pu_pidfile(int on)
++{
++	char b[24];
++	int fd, n;
++
++	if (!on) {
++		if ((fd = open(PU_PIDFILE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
++			n = read(fd, b, sizeof(b) - 1);
++			close(fd);
++			if (n > 0) {
++				b[n] = '\0';
++				if (atoi(b) == (int)getpid())
++					unlink(PU_PIDFILE);
++			}
++		}
++		return;
++	}
++	if (pu_pid_live())
++		return;
++	if ((fd = open(PU_PIDFILE, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
++		return;
++	n = snprintf(b, sizeof(b), "%d\n", (int)getpid());
++	if (write(fd, b, (size_t)n) != n) { /* best effort: rpunctd then reads the applier as idle */ }
++	close(fd);
++}
++
+ int reaper_punct_main(int argc, char *argv[])
+ {
+ 	unsigned int prev[PU_MAXU];
+@@ -398,6 +457,7 @@ int reaper_punct_main(int argc, char *argv[])
+ 	(void)argc; (void)argv;
+ 
+ 	signal(SIGHUP, SIG_IGN);
++	pu_pidfile(1);
+ 	state_read(prev);
+ 	for (u = 0; u < PU_MAXU; u++) {
+ 		char key[24];
+@@ -408,6 +468,7 @@ int reaper_punct_main(int argc, char *argv[])
+ 	if (!any) {
+ 		unlink(PU_STATE);
+ 		mit_pass(up_s() + PU_WAIT);
++		pu_pidfile(0);
+ 		return 0;	/* puncturing off and nothing of ours on the air: no puncturing wl command */
+ 	}
+ 
+@@ -529,6 +590,7 @@ int reaper_punct_main(int argc, char *argv[])
+ 		rename(PU_STATE ".tmp", PU_STATE);
+ 	}
+ 	mit_pass(deadline);
++	pu_pidfile(0);
+ 	return 0;
+ }
+ 
+diff --git a/release/src/router/rc/reaper_usbmon.c b/release/src/router/rc/reaper_usbmon.c
+index f307240cbc8..a2066457208 100644
+--- a/release/src/router/rc/reaper_usbmon.c
++++ b/release/src/router/rc/reaper_usbmon.c
+@@ -518,12 +518,14 @@ void reaper_usbmon_check(void)
+  *     volume, else nothing (Reaper_Storage.asp asks). A box with a pin is never
+  *     touched, and reaper_store itself is never changed.
+  *  2. LAST SEEN: while the pin is mounted, keep "<epoch> <vid>" in /jffs at most
+- *     hourly (first write once the clock is sane), so the page can say when a
+- *     missing volume was last there. A tiny file, rewritten 24 times a day. */
++ *     daily (first write once the clock is sane, then once a day), so the page can
++ *     say when a missing volume was last there - to the day. REAPER-STORE-SEEN-DAILY
++ *     (review 2026-12-20 H-P15, T2 2026-12-21): it was hourly, 24 flash writes a day
++ *     for a date the page shows. */
+ #include <reaper_store.h>
+ #define RSTORE_ADOPT_UP_SECS	300
+ #define RSTORE_ADOPT_QUIET_SECS	120
+-#define RSTORE_SEEN_EVERY_SECS	3600
++#define RSTORE_SEEN_EVERY_SECS	86400
+ 
+ static void rstore_adopt(unsigned long up)
+ {
+diff --git a/release/src/router/rc/rv6names.c b/release/src/router/rc/rv6names.c
+index 3c8b842083a..1c1f6fab8e4 100644
+--- a/release/src/router/rc/rv6names.c
++++ b/release/src/router/rc/rv6names.c
+@@ -58,7 +58,7 @@
+ #define V6N_TAG		"rv6names"
+ #define V6N_DIR		"/tmp/rv6names"
+ #define V6N_TICK	60
+-#define V6N_IDLE	30
++#define V6N_RUN		"/tmp/reaper/v6n.run"	/* REAPER-V6N-ONDEMAND: the daemon runs because its feature is on */
+ #define V6N_ND_MAX	512
+ #define V6N_LEASE_MAX	512
+ #define V6N_LINES	256
+@@ -484,19 +484,28 @@ int rv6names_main(int argc, char *argv[])
+ 	while (!g_stop) {
+ 		on = v6n_on();
+ 		if (on != was) {
+-			if (on)
++			if (on) {
+ 				logmessage(V6N_TAG, "IPv6 device names on - LAN devices' IPv6 addresses are named after their DHCP leases, refreshed every %d s", V6N_TICK);
+-			else if (was == 1)
++				reaper_secure_dir("/tmp/reaper", 0700);
++				f_write_string(V6N_RUN, "1", 0, 0);
++			} else if (was == 1)
+ 				logmessage(V6N_TAG, "IPv6 device names off - the names were withdrawn");
+ 			if (!on)
+ 				clear_all();
+ 			was = on;
+ 		}
+-		if (on)
+-			tick();
+-		for (i = 0; i < (on ? V6N_TICK : V6N_IDLE) && !g_stop; i++)
++		/* REAPER-V6N-ONDEMAND (review 2026-12-20 H-P15, the rest): with its switch or IPv6 off the daemon used to
++		 * stay, waking every second to do nothing - on every router, the switch being off at factory. It leaves
++		 * now, its names withdrawn above. Three places start it: the services start, the page's Apply
++		 * (restart_rv6names) and rv6names_kick() where IPv6 comes up. */
++		if (!on)
++			break;
++		tick();
++		for (i = 0; i < V6N_TICK && !g_stop; i++)
+ 			sleep(1);
+ 	}
++	if (!g_stop)	/* left on its own: the watcher's keeper must not start it again (a killed one keeps the mark) */
++		unlink(V6N_RUN);
+ 	return 0;
+ }
+ 
+@@ -504,12 +513,23 @@ void stop_rv6names(void)
+ {
+ 	if (pids("rv6names"))
+ 		killall_tk("rv6names");
++	unlink(V6N_RUN);
+ }
+ 
+ void start_rv6names(void)
+ {
+ 	stop_rv6names();
+-	if (!is_routing_enabled())
++	if (!v6n_on())	/* REAPER-V6N-ONDEMAND: the switch, IPv6 and router mode - else there is nothing to run */
++		return;
++	xstart("rv6names");
++}
++
++/* REAPER-V6N-ONDEMAND: IPv6 came up (start_ipv6: every LAN and WAN start). Starts the daemon when its feature is on
++ * and it is not running; a running one is left alone, its held names with it. Not during boot: the services start
++ * does that itself, when everything the daemon reads is there. */
++void rv6names_kick(void)
++{
++	if (nvram_get_int("reaper_dns_v6names") != 1 || !nvram_match("success_start_service", "1") || !v6n_on() || pids("rv6names"))
+ 		return;
+ 	xstart("rv6names");
+ }
+diff --git a/release/src/router/rc/wallguard.c b/release/src/router/rc/wallguard.c
+index 29174296237..d9682a4cca0 100644
+--- a/release/src/router/rc/wallguard.c
++++ b/release/src/router/rc/wallguard.c
+@@ -1002,7 +1002,8 @@ void start_wallguard(void)
+ 	wallguard_write_policy();
+ 	eval("cru", "a", "wallguard", "15 5 * * * sh " SH_SCRIPT " update");
+ 	/* reaper 2026-11-20 (REAPER-WG-ALLOWED): "expire" - the fold also rebuilds once a 24 h allow has run out */
+-	eval("cru", "a", "wallguard_ck", "*/15 * * * * sh " SH_SCRIPT " fold expire");
++	/* review 2026-12-20 (P-25): minutes 7, 22, 37, 52 - off the watcher's minute and off Warden's checkpoint (2, 17, ...) */
++	eval("cru", "a", "wallguard_ck", "7-59/15 * * * * sh " SH_SCRIPT " fold expire");
+ 	sh_dns_sync();
+ 	if (!f_exists(SH_DIR "/db"))
+ 		sh_run_bg("update");		/* first run or after a reboot: lists come down in the background */
+diff --git a/release/src/router/rchqd/rchqd.c b/release/src/router/rchqd/rchqd.c
+index d8dec6b3391..9dd9e616fb9 100644
+--- a/release/src/router/rchqd/rchqd.c
++++ b/release/src/router/rchqd/rchqd.c
+@@ -87,7 +87,7 @@ static time_t mono_now(void)
+ static void rchq_close_unit(int unit, const char *why)
+ {
+ 	if (log_degraded[unit]) {
+-		syslog(LOG_NOTICE, "rchqd: wl%d %s - degraded state cleared", unit, why);
++		syslog(LOG_NOTICE, "wl%d %s - degraded state cleared", unit, why);
+ 		log_degraded[unit] = 0;
+ 	}
+ 	have_ewma[unit] = 0;
+@@ -176,7 +176,7 @@ int main(int argc, char **argv)
+ 	signal(SIGTERM, on_term);
+ 	signal(SIGINT, on_term);
+ 	reaper_secure_dir(RCHQ_DIR, 0700);
+-	syslog(LOG_NOTICE, "rchqd: started (passive channel-quality monitor)");
++	syslog(LOG_NOTICE, "started (passive channel-quality monitor)");
+ 
+ 	{
+ 	static time_t fopen_warned;
+@@ -194,7 +194,7 @@ int main(int argc, char **argv)
+ 
+ 		/* honor a runtime disable without needing a signal */
+ 		if (!nvram_get_int("rchq_enable")) {
+-			syslog(LOG_NOTICE, "rchqd: rchq_enable cleared, exiting");
++			syslog(LOG_NOTICE, "rchq_enable cleared, exiting");
+ 			break;
+ 		}
+ 
+@@ -218,7 +218,7 @@ int main(int argc, char **argv)
+ 		if ((f = fopen(tmp, "w")) != NULL)
+ 			fprintf(f, "{\"tick\":%d,\"radios\":[", RCHQ_TICK);
+ 		else if (!fopen_ever_warned || mono_now() - fopen_warned >= RCHQ_LOG_HOLDOFF) {
+-			syslog(LOG_WARNING, "rchqd: cannot write %s (%m) - JSON snapshot skipped, monitoring continues", tmp);
++			syslog(LOG_WARNING, "cannot write %s (%m) - JSON snapshot skipped, monitoring continues", tmp);
+ 			fopen_warned = mono_now(); fopen_ever_warned = 1;
+ 		}
+ 
+@@ -252,7 +252,7 @@ int main(int argc, char **argv)
+ 				time_t now = mono_now();
+ 				if (!log_ever[unit] || now - log_last[unit] >= RCHQ_LOG_HOLDOFF) {
+ 					syslog(LOG_WARNING,
+-						"rchqd: wl%d (%s, %s) channel quality degraded - avg nopkt %d%% (threshold %d%%); run Auto Scan on the Wireless page for a cleaner channel",
++						"wl%d (%s, %s) channel quality degraded - avg nopkt %d%% (threshold %d%%); run Auto Scan on the Wireless page for a cleaner channel",
+ 						unit, ifname, cs_pretty[unit][0] ? cs_pretty[unit] : "?",
+ 						ewma_nopkt[unit], degraded_thresh);
+ 					log_last[unit] = now; log_ever[unit] = 1;
+@@ -260,7 +260,7 @@ int main(int argc, char **argv)
+ 				}
+ 			} else if (!degraded && log_degraded[unit]) {
+ 				syslog(LOG_NOTICE,
+-					"rchqd: wl%d (%s, %s) channel quality recovered - avg nopkt %d%%",
++					"wl%d (%s, %s) channel quality recovered - avg nopkt %d%%",
+ 					unit, ifname, cs_pretty[unit][0] ? cs_pretty[unit] : "?", ewma_nopkt[unit]);
+ 				log_degraded[unit] = 0;
+ 			}
+@@ -287,14 +287,14 @@ int main(int argc, char **argv)
+ 			else unlink(tmp);
+ 		}
+ 
+-		for (s = 0; s < RCHQ_TICK && running; s++)
+-			sleep(1);
++		if (running)
++			sleep(RCHQ_TICK);	/* review 2026-12-20 D-P5: one sleep (SIGTERM ends it), not RCHQ_TICK wake-ups */
+ 	}
+ 
+ 	unlink(tmp);
+ 	}
+ 	unlink(RCHQ_LIVE);
+-	syslog(LOG_NOTICE, "rchqd: stopped");
++	syslog(LOG_NOTICE, "stopped");
+ 	closelog();
+ 	return 0;
+ }
+diff --git a/release/src/router/rdnsmapd/rdnsmapd.c b/release/src/router/rdnsmapd/rdnsmapd.c
+index 5ddfb492b01..b2cec15267a 100644
+--- a/release/src/router/rdnsmapd/rdnsmapd.c
++++ b/release/src/router/rdnsmapd/rdnsmapd.c
+@@ -920,6 +920,24 @@ static void rdm_socks_sync(void)
+ 	}
+ }
+ 
++/* REAPER-DNSMAP-DIR (review 2026-12-20 D-5): a bridge frame that comes IN from a LAN device and says it is a DNS reply. The
++ * replies devices get - the router's own and those forwarded from an outside resolver - leave through the bridge
++ * (outgoing); one that comes in is a LAN resolver answering the router or another network, so only a known resolver
++ * is believed. Before, a device could send replies with an outside source address and name any address it liked.
++ * 1 = believe it, 0 = not. */
++static int rdm_in_ok(const struct rdm_src *s, const uint8_t *p, int n)
++{
++	uint32_t ip;
++
++	if (n >= 34 && p[12] == 0x08 && p[13] == 0x00) {
++		memcpy(&ip, p + 26, 4);
++		return rdm_src_has4(s->res4, s->nres4, ip);
++	}
++	if (n >= 54 && p[12] == 0x86 && p[13] == 0xdd)
++		return rdm_src_has6(s->res6, s->nres6, p + 22);
++	return 0;
++}
++
+ /* one frame from packet socket i: the same tests as ever, then the parser. 0 = the socket is dead */
+ static int rdm_sock_read(int i, void *map, time_t now, int learn_src)
+ {
+@@ -940,6 +958,8 @@ static int rdm_sock_read(int i, void *map, time_t now, int learn_src)
+ 		return 1;			/* loopback: the outgoing copy, or stubby's upstream answer */
+ 	if (learn_src)
+ 		rdm_src_load(now);		/* F-2: refreshed every 30 s, on traffic only */
++	if (lanv == 1 && from.sll_pkttype != PACKET_OUTGOING && !rdm_in_ok(&rdm_src, buf, n))
++		return 1;			/* REAPER-DNSMAP-DIR */
+ 	rdm_parse(buf, n, map, (uint32_t)now);
+ 	if (learn_src)
+ 		rdm_src_report(now);
+diff --git a/release/src/router/rednsd/rednsd.c b/release/src/router/rednsd/rednsd.c
+index 6f13f90aa9c..c47d5e4dc37 100644
+--- a/release/src/router/rednsd/rednsd.c
++++ b/release/src/router/rednsd/rednsd.c
+@@ -73,7 +73,7 @@
+ #define MAX_LISTEN	32
+ #define MAX_PEER	64
+ #define MAX_MAC		256
+-#define MAX_NET		32
++#define MAX_NET		160		/* guest networks + the source rules of the tunnels (rc/encdns.c red_tun) */
+ #define MAX_CONN	128
+ #define PER_PEER	8
+ #define MAX_INFLIGHT	16
+@@ -626,7 +626,7 @@ static void refused_note(const sockaddr_u *a)
+ 	seen[i].fam = fam;
+ 	seen[i].at = t ? t : 1;
+ 	inet_ntop(fam, b, txt, sizeof(txt));
+-	logmsg(LOG_NOTICE, "refused %s - DNS Director sends this device to another DNS server", txt);
++	logmsg(LOG_NOTICE, "refused %s - DNS Director or a VPN rule sends this device to another DNS server", txt);
+ }
+ 
+ /* ---- DNS message surgery: just enough to find and edit the OPT RR */
+diff --git a/release/src/router/rflogd/rflogd.c b/release/src/router/rflogd/rflogd.c
+index 12aff28c1cc..f1210f40b30 100644
+--- a/release/src/router/rflogd/rflogd.c
++++ b/release/src/router/rflogd/rflogd.c
+@@ -1127,6 +1127,9 @@ static void rfl_stats(time_t now)
+ 	/* started before NTP set the clock: "since" was a 2023 date - put it back by the time this has been running */
+ 	if (!clock_set(since) && clock_set(now))
+ 		since = now - (mono() - mono_start);
++	/* REAPER-RFLOGD-STATSBACKOFF (2026-12-27): the next try counts from this one, written or not. A file that could
++	 * not be made left the deadline in the past, and the main loop's poll() then returned at once, for ever. */
++	stats_at = mono();
+ 	if ((fd = mkstemp(tmp)) < 0)
+ 		return;
+ 	if ((f = fdopen(fd, "w")) == NULL) {
+@@ -1381,7 +1384,20 @@ int main(void)
+ 			pf[i].events = POLLIN;
+ 			pf[i].revents = 0;
+ 		}
+-		n = poll(pf, (nfds_t)C.ngroups, 1000);
++		/* reaper 2026-12-21 (review 2026-12-20 D-P7, REAPER-RFLOGD-DEADLINE): a wake-up a second with nothing to do.
++		 * Sleep until the nearest timer the loop below acts on (a pending flush, the counters, the hourly line, the
++		 * stats file); a packet, SIGHUP or SIGTERM ends the poll at once as before. */
++		{
++			long m0 = mono(), due = stats_at + (stats_dirty ? 2 : RFL_BEAT), wait_ms;
++
++			if (olen && flush_at + 2 < due) due = flush_at + 2;
++			if (sup_at < due) due = sup_at;
++			if (hour_at < due) due = hour_at;
++			wait_ms = (due - m0) * 1000;
++			if (wait_ms < 0) wait_ms = 0;
++			if (wait_ms > RFL_BEAT * 1000L) wait_ms = RFL_BEAT * 1000L;
++			n = poll(pf, (nfds_t)C.ngroups, (int)wait_ms);
++		}
+ 		now = time(NULL);
+ 		m = mono();
+ 		if (n > 0)
+diff --git a/release/src/router/rmcpd/rmcpd.c b/release/src/router/rmcpd/rmcpd.c
+index 748104de989..8a6bddf5cb0 100644
+--- a/release/src/router/rmcpd/rmcpd.c
++++ b/release/src/router/rmcpd/rmcpd.c
+@@ -139,7 +139,7 @@ static int fence_rule(const char *op /* "-I" or "-D" */)
+ 		rc = fence_one("iptables", op, g_client_ip);
+ 	if (g_lan_ip6[0] && (!g_client_ip[0] || pin6) &&
+ 	    fence_one("ip6tables", op, pin6 ? g_client_ip : "") != 0)
+-		syslog(LOG_WARNING, "rmcpd: ip6tables %s rule failed", op);
++		syslog(LOG_WARNING, "ip6tables %s rule failed", op);
+ 	return rc;
+ }
+ 
+@@ -224,7 +224,7 @@ static int load_session(void)
+ 	if (!g_token[0] || g_expiry <= 0)
+ 		return -1;
+ 	if (g_expiry <= time(NULL)) {
+-		syslog(LOG_WARNING, "rmcpd: armed session already expired - refusing");
++		syslog(LOG_WARNING, "armed session already expired - refusing");
+ 		return -1;
+ 	}
+ 	return 0;
+@@ -1153,7 +1153,7 @@ static void run_diag(const char *tool, const char *target, char *const argv[], i
+ 		return;
+ 	}
+ 	close(fd);
+-	syslog(LOG_NOTICE, "rmcpd: diag %s target=%s client=%s",
++	syslog(LOG_NOTICE, "diag %s target=%s client=%s",
+ 		tool, target ? target : "-", g_client_ip[0] ? g_client_ip : "any-lan");
+ 	unlink(DIAG_OUT);
+ 	_eval(argv, ">" DIAG_OUT, timeout_s, NULL);	/* blocks; alarm-bounded */
+@@ -1223,7 +1223,7 @@ static void tool_net_dns_lookup(struct json_object *args, sbuf_t *out)
+ 	if (g_dns_lookups >= ADV_DNS_LOOKUP_MAX) {
+ 		sb_printf(out, "error: this session has used its %d DNS lookups - ask the human to arm the Advisor "
+ 			"again if more are needed", ADV_DNS_LOOKUP_MAX);
+-		syslog(LOG_NOTICE, "rmcpd: net_dns_lookup refused - the session's %d lookups are used", ADV_DNS_LOOKUP_MAX);
++		syslog(LOG_NOTICE, "net_dns_lookup refused - the session's %d lookups are used", ADV_DNS_LOOKUP_MAX);
+ 		return;
+ 	}
+ 	g_dns_lookups++;
+@@ -1481,7 +1481,7 @@ static void handle_rpc(FILE *fp, const char *body)
+ 			 * mark below was never written for a result that had hit the size cap before the scrub */
+ 			tout.truncated = was_trunc;
+ 			sb_mark_truncated(&tout);	/* make any cut explicit */
+-			syslog(LOG_NOTICE, "rmcpd: tools/call %s (%zu bytes%s)",
++			syslog(LOG_NOTICE, "tools/call %s (%zu bytes%s)",
+ 				tname, tout.len, was_trunc ? ", truncated" : "");
+ 		}
+ 		/* wrap the tool text as MCP content */
+@@ -1610,7 +1610,7 @@ static void serve_conn(int fd)
+ 		 * free off-switch for the owner's session, so unpinned we simply 401 -
+ 		 * the 128-bit token is unguessable regardless. */
+ 		if (g_client_ip[0] && ++g_badauth >= MAX_BADAUTH) {
+-			syslog(LOG_CRIT, "rmcpd: %d bad tokens from the pinned client - self-terminating", g_badauth);
++			syslog(LOG_CRIT, "%d bad tokens from the pinned client - self-terminating", g_badauth);
+ 			g_stop = 1;
+ 		}
+ 		http_error(fp, 401, "Unauthorized", "auth");
+@@ -1650,7 +1650,7 @@ int main(int argc, char **argv)
+ 	openlog("rmcpd", 0, LOG_DAEMON);
+ 
+ 	if (load_session() != 0) {
+-		syslog(LOG_ERR, "rmcpd: no valid armed session - refusing to start");
++		syslog(LOG_ERR, "no valid armed session - refusing to start");
+ 		unlink(SESSION_FILE);
+ 		return 1;
+ 	}
+@@ -1675,7 +1675,7 @@ int main(int argc, char **argv)
+ 
+ 	snprintf(g_lan_ip, sizeof(g_lan_ip), "%s", nvram_safe_get("lan_ipaddr"));
+ 	if (!g_lan_ip[0]) {
+-		syslog(LOG_ERR, "rmcpd: no lan_ipaddr - refusing to start");
++		syslog(LOG_ERR, "no lan_ipaddr - refusing to start");
+ 		return 1;
+ 	}
+ 	pv = nvram_safe_get("rmcp_port");
+@@ -1691,9 +1691,9 @@ int main(int argc, char **argv)
+ 	    mssl_cert_key_match(HTTPD_CERT, HTTPD_KEY) &&
+ 	    mssl_init(HTTPD_CERT, HTTPD_KEY)) {
+ 		g_https = 1;
+-		syslog(LOG_NOTICE, "rmcpd: TLS enabled using the router httpd cert (%s)", HTTPD_CERT);
++		syslog(LOG_NOTICE, "TLS enabled using the router httpd cert (%s)", HTTPD_CERT);
+ 	} else {
+-		syslog(LOG_NOTICE, "rmcpd: no router TLS cert loaded - serving plain HTTP");
++		syslog(LOG_NOTICE, "no router TLS cert loaded - serving plain HTTP");
+ 	}
+ 
+ 	signal(SIGTERM, on_signal);
+@@ -1701,7 +1701,7 @@ int main(int argc, char **argv)
+ 	signal(SIGPIPE, SIG_IGN);
+ 
+ 	ls = socket(AF_INET, SOCK_STREAM, 0);
+-	if (ls < 0) { syslog(LOG_ERR, "rmcpd: socket: %m"); return 1; }
++	if (ls < 0) { syslog(LOG_ERR, "socket: %m"); return 1; }
+ 	setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+ 
+ 	memset(&sa, 0, sizeof(sa));
+@@ -1709,17 +1709,17 @@ int main(int argc, char **argv)
+ 	sa.sin_port = htons(g_port);
+ 	/* LAN-ONLY: bind the LAN address explicitly, never INADDR_ANY */
+ 	if (inet_aton(g_lan_ip, &sa.sin_addr) != 1) {
+-		syslog(LOG_ERR, "rmcpd: bad lan_ipaddr %s", g_lan_ip);
++		syslog(LOG_ERR, "bad lan_ipaddr %s", g_lan_ip);
+ 		close(ls);
+ 		return 1;
+ 	}
+ 	if (bind(ls, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+-		syslog(LOG_ERR, "rmcpd: bind %s:%d: %m", g_lan_ip, g_port);
++		syslog(LOG_ERR, "bind %s:%d: %m", g_lan_ip, g_port);
+ 		close(ls);
+ 		return 1;
+ 	}
+ 	if (listen(ls, 4) < 0) {
+-		syslog(LOG_ERR, "rmcpd: listen: %m");
++		syslog(LOG_ERR, "listen: %m");
+ 		close(ls);
+ 		return 1;
+ 	}
+@@ -1743,7 +1743,7 @@ int main(int argc, char **argv)
+ 			setsockopt(ls6, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+ 			setsockopt(ls6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one));
+ 			if (bind(ls6, (struct sockaddr *)&sa6, sizeof(sa6)) < 0 || listen(ls6, 4) < 0) {
+-				syslog(LOG_WARNING, "rmcpd: IPv6 listener [%s]:%d: %m - IPv4 only", g_lan_ip6, g_port);
++				syslog(LOG_WARNING, "IPv6 listener [%s]:%d: %m - IPv4 only", g_lan_ip6, g_port);
+ 				close(ls6);
+ 				ls6 = -1;
+ 				g_lan_ip6[0] = 0;
+@@ -1752,17 +1752,17 @@ int main(int argc, char **argv)
+ 	}
+ 
+ 	if (fence_rule("-I") != 0) {
+-		syslog(LOG_ERR, "rmcpd: failed to install firewall ACCEPT rule - refusing to arm");
++		syslog(LOG_ERR, "failed to install firewall ACCEPT rule - refusing to arm");
+ 		return 1;
+ 	}
+ 	g_added_rule = 1;
+ 	/* atexit(cleanup) is registered earlier, right after the session validates */
+ 
+-	syslog(LOG_NOTICE, "rmcpd: armed, %s advisor on %s://%s:%d, session ends in %ld min",
++	syslog(LOG_NOTICE, "armed, %s advisor on %s://%s:%d, session ends in %ld min",
+ 		g_diag ? "read+diagnostics" : "read-only",
+ 		g_https ? "https" : "http", g_lan_ip, g_port, (long)((g_expiry - time(NULL)) / 60));
+ 	if (ls6 >= 0)
+-		syslog(LOG_NOTICE, "rmcpd: also listening on %s://[%s]:%d", g_https ? "https" : "http", g_lan_ip6, g_port);
++		syslog(LOG_NOTICE, "also listening on %s://[%s]:%d", g_https ? "https" : "http", g_lan_ip6, g_port);
+ 
+ 	while (!g_stop) {
+ 		fd_set rf;
+@@ -1771,7 +1771,7 @@ int main(int argc, char **argv)
+ 		time_t now = time(NULL);
+ 
+ 		if (now >= g_expiry) {
+-			syslog(LOG_NOTICE, "rmcpd: session expired - locking the door");
++			syslog(LOG_NOTICE, "session expired - locking the door");
+ 			break;
+ 		}
+ 		/* Mode B: if a USB key gated this session, its removal locks the door
+@@ -1779,7 +1779,7 @@ int main(int argc, char **argv)
+ 		 * Existence is the signal - the hash was proven at arm time; you cannot
+ 		 * remove the stick to clone/swap it without tripping this. */
+ 		if (g_usbkey[0] && access(g_usbkey, R_OK) != 0) {
+-			syslog(LOG_CRIT, "rmcpd: USB key removed - locking the door");
++			syslog(LOG_CRIT, "USB key removed - locking the door");
+ 			break;
+ 		}
+ 		FD_ZERO(&rf);
+@@ -1826,7 +1826,7 @@ int main(int argc, char **argv)
+ 	close(ls);
+ 	if (ls6 >= 0) close(ls6);
+ 	cleanup();
+-	syslog(LOG_NOTICE, "rmcpd: stopped");
++	syslog(LOG_NOTICE, "stopped");
+ 	closelog();
+ 	return 0;
+ }
+diff --git a/release/src/router/rpunctd/rpunctd.c b/release/src/router/rpunctd/rpunctd.c
+index 50eb1b94214..abba7fa2039 100644
+--- a/release/src/router/rpunctd/rpunctd.c
++++ b/release/src/router/rpunctd/rpunctd.c
+@@ -58,6 +58,7 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
++#include <fcntl.h>
+ 
+ #include <bcmnvram.h>
+ #include <shutils.h>
+@@ -74,7 +75,8 @@
+ #define RP_DYNSTATE	"/tmp/reaper/reaper_punct.dyn.state"	/* one flat line per radio: the diag and httpd read this */
+ #define RP_STATE	"/tmp/reaper/reaper_punct.state"
+ #define RP_APPLIER	"/sbin/reaper_punct"
+-#define RP_APPLIER_NAME	"reaper_punct"		/* its process name, for pids() */
++#define RP_APPLIER_NAME	"reaper_punct"		/* its process name (applier_running) */
++#define RP_APPLIER_PID	"/tmp/reaper/reaper_punct.pid"	/* written by the applier while it runs (REAPER-RPUNCT-PIDFILE) */
+ #define RP_APPLIER_WAIT	70		/* s; the applier's own readiness wait is 60 */
+ #define RP_LOG_REPEAT_S	900		/* an unchanged evaluation line repeats at most this often */
+ #define RP_NB_MAX	12		/* neighbouring networks kept from one confirmation scan */
+@@ -106,6 +108,27 @@ typedef struct {
+ 	chanim_stats_us_v2_t stats_us_v2[];
+ } wl_chanim_stats_us_v2_t;
+ 
++/* reaper 2026-12-21 (review 2026-12-20 P-12 / D-P5 / H-P7, REAPER-RPUNCT-IOCTL): the record `wl chanim_stats` prints,
++ * mirrored from impl103 wlioctl.h (WL_CHANIM_STATS_VERSION 4) like the window structure above */
++#define WL_CHANIM_STATS_VERSION_4	4
++#define WL_CHANIM_COUNT_ONE		0x1
++typedef struct {
++	uint32_t glitchcnt, badplcp;
++	uint8_t ccastats[CCASTATS_MAX];
++	int8_t bgnoise;
++	uint16_t chanspec;
++	uint32_t timestamp, bphy_glitchcnt, bphy_badplcp;
++	uint8_t chan_idle, channel_utilization;
++	uint32_t acc_ccastats[CCASTATS_MAX];
++	uint32_t acc_ms;
++	uint8_t pad[2];
++} chanim_stats_v4_t;
++
++typedef struct {
++	uint32_t buflen, version, count;
++	chanim_stats_v4_t stats[1];
++} wl_chanim_stats_v4_t;
++
+ extern int wl_iovar_getbuf(char *ifname, char *iovar, void *param, int paramlen, void *bufptr, int buflen);
+ extern int wl_iovar_getint(char *ifname, char *iovar, int *val);
+ 
+@@ -142,6 +165,7 @@ struct radio {
+ 	int n_nb, nb_rssi[PC_MAX20];
+ 	/* v3.3.1 r6: whole-radio PHY figures from the last tick */
+ 	int phy_ok, phy_warned, phy_gl, phy_bp, phy_noise, phy_imp;
++	int phy_via;		/* REAPER-RPUNCT-IOCTL: 1 = the driver record, 2 = the wl text, 0 = not read yet */
+ 	long imp_logged;			/* the core's imp_bad_since as last announced */
+ 	/* v3.3.1 r6: station table - rolling snapshots A->B, the proof's C, the pre-change metrics */
+ 	struct stasnap snLast;			/* the previous read: what "new" is measured against */
+@@ -371,18 +395,48 @@ static int noise_floor(long *base_mdb, int *ok, int kn)
+ 	return *ok ? (int)(*base_mdb / 1000) : kn;
+ }
+ 
++/* REAPER-RPUNCT-IOCTL: the current channel's record asked of the driver (count one, version 4 - what `wl chanim_stats`
++ * asks), instead of a shell and the 1.4 MB `wl` per radio per tick. glitch, badplcp and knoise are printed by wl as
++ * the record's glitchcnt, badplcp and bgnoise, unconverted (metal RT-BE96U 2026-12-21, "version: 4"). A legacy-blob
++ * build keeps the text (its driver structures are not proven here, plan X16), and so does any other reply. */
++static int read_phy_ioctl(struct radio *r, int *gl, int *bp, int *kn)
++{
++#ifdef RTCONFIG_REAPER_LEGACY_BLOBS
++	(void)r; (void)gl; (void)bp; (void)kn;
++	return 0;
++#else
++	wl_chanim_stats_v4_t q;
++	const wl_chanim_stats_v4_t *rep = (const wl_chanim_stats_v4_t *)iobuf;
++
++	memset(&q, 0, sizeof(q));
++	q.buflen = WL_CHANIM_BUF_LEN; q.version = WL_CHANIM_STATS_VERSION_4; q.count = WL_CHANIM_COUNT_ONE;
++	if (wl_iovar_getbuf(r->ifn, "chanim_stats", &q, sizeof(q), iobuf, sizeof(iobuf)) != 0) return 0;
++	if (rep->version != WL_CHANIM_STATS_VERSION_4 || rep->count < 1) return 0;
++	*gl = (int)rep->stats[0].glitchcnt;
++	*bp = (int)rep->stats[0].badplcp;
++	*kn = rep->stats[0].bgnoise;
++	return 1;
++#endif
++}
++
+ static int read_phy(struct radio *r)
+ {
+ 	char cmd[128], line[256], cs[32];
+ 	int tx, inbss, obss, nocat, nopkt, doze, txop, goodtx, badtx, gl, bp, kn, idle, busy, ok = 0;
+ 	FILE *p;
+ 
+-	snprintf(cmd, sizeof(cmd), "/usr/sbin/wl -i %s chanim_stats 2>/dev/null", r->ifn);
+-	if ((p = reaper_popen_bounded(cmd, RP_CMD_SECS, NULL)) == NULL) return 0;
+-	while (fgets(line, sizeof(line), p))
+-		if (sscanf(line, "%31s %d %d %d %d %d %d %d %d %d %d %d %d %d %d", cs, &tx, &inbss, &obss, &nocat,
+-			&nopkt, &doze, &txop, &goodtx, &badtx, &gl, &bp, &kn, &idle, &busy) == 15) { ok = 1; break; }
+-	fclose(p);
++	if (read_phy_ioctl(r, &gl, &bp, &kn)) {
++		ok = 1;
++		r->phy_via = 1;
++	} else {
++		snprintf(cmd, sizeof(cmd), "/usr/sbin/wl -i %s chanim_stats 2>/dev/null", r->ifn);
++		if ((p = reaper_popen_bounded(cmd, RP_CMD_SECS, NULL)) == NULL) return 0;
++		while (fgets(line, sizeof(line), p))
++			if (sscanf(line, "%31s %d %d %d %d %d %d %d %d %d %d %d %d %d %d", cs, &tx, &inbss, &obss, &nocat,
++				&nopkt, &doze, &txop, &goodtx, &badtx, &gl, &bp, &kn, &idle, &busy) == 15) { ok = 1; break; }
++		fclose(p);
++		r->phy_via = 2;
++	}
+ 	if (ok && (gl < 0 || bp < 0 || gl > 1000000 || bp > 1000000)) ok = 0;
+ 	if (!ok) {
+ 		if (!r->phy_warned)
+@@ -686,6 +740,31 @@ static int csa_flag(struct radio *r)
+ 	return csa;
+ }
+ 
++/* REAPER-RPUNCT-PIDFILE (review 2026-12-20 H-P7): is the applier running? Its pid file, the pid alive and named
++ * reaper_punct - one small read instead of pids()' walk of every /proc entry, twice a tick. */
++static int applier_running(void)
++{
++	char b[24], p[40], comm[32];
++	long pid;
++	ssize_t n;
++	int fd;
++
++	if ((fd = open(RP_APPLIER_PID, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) return 0;
++	n = read(fd, b, sizeof(b) - 1);
++	close(fd);
++	if (n <= 0) return 0;
++	b[n] = '\0';
++	pid = strtol(b, NULL, 10);
++	if (pid <= 1 || kill((pid_t)pid, 0) != 0) return 0;
++	snprintf(p, sizeof(p), "/proc/%ld/comm", pid);
++	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0) return 0;
++	n = read(fd, comm, sizeof(comm) - 1);
++	close(fd);
++	if (n <= 0) return 0;
++	comm[n] = '\0';
++	return strcmp(comm, RP_APPLIER_NAME "\n") == 0;
++}
++
+ /* One applier at a time. The rwatch tick and the wireless-start hook run the
+  * same one-shot, and it reads the .dyn file BEFORE its readiness wait: a run
+  * of ours overlapping one of theirs could see its choice undone by a bitmap
+@@ -694,7 +773,7 @@ static int csa_flag(struct radio *r)
+ static int run_applier(void)
+ {
+ 	int i, st;
+-	for (i = 0; i < RP_APPLIER_WAIT && pids(RP_APPLIER_NAME) && running; i++)
++	for (i = 0; i < RP_APPLIER_WAIT && applier_running() && running; i++)
+ 		sleep(1);
+ 	st = system(RP_APPLIER " >/dev/null 2>&1");
+ 	return st == -1 ? -1 : WEXITSTATUS(st);
+@@ -801,7 +880,7 @@ static void reconcile(struct radio *r, long now)
+ 	char result[32];
+ 	unsigned set;
+ 
+-	if (pids(RP_APPLIER_NAME)) return;
++	if (applier_running()) return;
+ 	applier_verdict(r, result, sizeof(result), &set);
+ 	if (!result[0] || set == r->pc.cur) return;
+ 	if (set == 0) {
+@@ -1040,6 +1119,7 @@ static void write_json(void)
+ 		j_str(f, c->last_reason);
+ 		fprintf(f, ",\"apply_note\":"); j_str(f, r->last_apply_note);
+ 		/* r6: the whole-radio PHY figures and the client evidence */
++		fprintf(f, ",\"phy_via\":\"%s\"", r->phy_via == 1 ? "ioctl" : r->phy_via == 2 ? "wl" : "-");
+ 		fprintf(f, ",\"phy\":{\"ok\":%d,\"imp\":%d,\"imp_avg\":%d,\"glitch\":%d,\"badplcp\":%d,\"noise\":%d,\"baseline\":%ld,\"trigger\":%d,\"above_s\":%ld,\"scans\":%d,\"scans_blocked\":%d}",
+ 			r->phy_ok, pc_ceil_pct(r->phy_imp), pc_ceil_pct(c->imp_s), r->phy_gl, r->phy_bp, r->phy_noise, r->nbase_ok ? r->nbase_mdb / 1000 : 0L, pc_ceil_pct(c->p.imp_trigger),
+ 			c->imp_bad_since ? mono_s() - c->imp_bad_since : 0L, c->imp_scans, c->scan_blocked);
+@@ -1191,7 +1271,7 @@ static int seed_from_driver(struct radio *r)
+ 	}
+ 	if (f) fclose(f);
+ 	if (!want) return 1;
+-	if (pids(RP_APPLIER_NAME)) return 0;
++	if (applier_running()) return 0;
+ 	if (!live_bitmap(r, &live)) live = 0;
+ 	if (live == want && !strcmp(fcs, r->cs)) {
+ 		r->pc.cur = want; r->pc.want = want; r->dyn_bitmap = want;
+@@ -1236,7 +1316,7 @@ static void log_key(const char *t, char *k, size_t n)
+ static int radio_quiet(void)
+ {
+ 	if (reaper_wl_quiet()) return 2;
+-	if (pids(RP_APPLIER_NAME)) return 1;
++	if (applier_running()) return 1;
+ 	return 0;
+ }
+ 
+diff --git a/release/src/router/rtrafd/rtrafd.c b/release/src/router/rtrafd/rtrafd.c
+index 53943467120..7ad539c02d3 100644
+--- a/release/src/router/rtrafd/rtrafd.c
++++ b/release/src/router/rtrafd/rtrafd.c
+@@ -95,6 +95,7 @@
+  * the current deltas actually span. */
+ #define CT_MIN_MS	(FCACHE_SECS * 1000)	/* the normal cadence (2 s) */
+ #define CT_MAX_MS	30000	/* never sample slower than this */
++#define CT_IDLE_MS	5000	/* review 2026-12-20 P-11 (REAPER-RTRAF-EB6): the pass floor while no page reads the live window */
+ #define CT_BUDGET_PCT	3	/* target share of one core for the pass */
+ #define CT_BPS(b)	((uint64_t)(b) * 8 * 1000 / (uint64_t)ct_iv_ms)	/* bytes this pass -> bits/s */
+ static long ct_iv_ms = CT_MIN_MS;	/* measured interval the current pass's deltas span */
+@@ -118,6 +119,7 @@ static int hp_ct_ready = 0;		/* health probe: that pass has published its counts
+ #define RT_DEVKEY	"router"
+ #define RT_DEVLBL	"Router"
+ #define NFLOW		16384	/* conntrack delta table (power of 2) */
++#define FLOW_PROBE_MAX	64	/* review 2026-12-20 D-2 (REAPER-RTRAF-EB6): no flow is placed further than this from its home slot */
+ #define NTOP		64	/* live top-talker slots; the page shows up to 50 (v3.3.8: 20 -> 64, the spare slots absorb eviction churn) */
+ #define FC_MAX		1536	/* flows parsed per fcache poll (bounded work) */
+ #define FC_SLOTS	16384	/* fcache flow-id -> last-bytes delta table */
+@@ -199,6 +201,27 @@ static int cli_hash[CLI_HASH];		/* v2.2.3: fnv(cli.key) -> slot; -1 = empty */
+ static flow_t *flows;			/* conntrack-fallback delta table */
+ static uint32_t flowgen = 0;
+ static int flow_strain = 0;		/* a probe ran long this poll - compact after */
++/* reaper 2026-12-21 (review 2026-12-20 D-2, REAPER-RTRAF-EB6): a device holding more live connections than the
++ * table has slots made every lookup walk the whole table (hundreds of millions of steps a pass) and left the rest
++ * uncounted anyway. Now a flow lives within FLOW_PROBE_MAX slots of its home: a lookup stops there, and a flow that
++ * finds no room is not followed this pass - counted in ct_refused, said once in the log and in live.json. Its key is
++ * marked, so the pass that does find it a slot takes that sighting as its baseline instead of crediting its whole
++ * cumulative counter as one sample. The marks are cleared after a pass that refused nothing. */
++static int ct_refused = 0;		/* flows of the last pass that found no slot */
++static uint8_t flow_refused_bm[8192];	/* refused keys, one bit each by the key's top 16 bits */
++static int flow_refused_dirty = 0;
++static int flow_compact_hold = 0;	/* passes to wait after a rebuild that freed nothing (all live) */
++static void flow_refused_mark(uint64_t key)
++{
++	uint32_t b = (uint32_t)(key >> 48);
++	flow_refused_bm[b >> 3] |= (uint8_t)(1u << (b & 7));
++	flow_refused_dirty = 1;
++}
++static int flow_refused_was(uint64_t key)
++{
++	uint32_t b = (uint32_t)(key >> 48);
++	return flow_refused_dirty && ((flow_refused_bm[b >> 3] >> (b & 7)) & 1);
++}
+ 
+ /* How long an unseen entry must sit before its slot may be reclaimed.
+  *
+@@ -232,24 +255,54 @@ static int flow_stale(uint32_t g)
+  * restoring the EMPTY slots that terminate a chain. Without this the table
+  * reaches a state where every slot holds a non-zero key (permanent after
+  * ~NFLOW distinct flows since boot) and every miss walks all 16384 entries. */
+-static void flow_compact(void)
++static int flow_compact(void)
+ {
+ 	flow_t *nt;
+ 	uint32_t i, j, idx;
++	int freed = 0;
+ 
+-	if (!flows) return;
+-	if (!(nt = calloc(NFLOW, sizeof(flow_t)))) return;	/* keep the old table */
++	if (!flows) return 0;
++	if (!(nt = calloc(NFLOW, sizeof(flow_t)))) return 0;	/* keep the old table */
+ 	for (i = 0; i < NFLOW; i++) {
+ 		flow_t *e = &flows[i];
+-		if (!e->key || flow_stale(e->gen)) continue;
++		if (!e->key) continue;
++		if (flow_stale(e->gen)) { freed++; continue; }
+ 		idx = (uint32_t)(e->key & (NFLOW - 1));
+-		for (j = 0; j < NFLOW; j++) {
++		for (j = 0; j < FLOW_PROBE_MAX; j++) {
+ 			flow_t *d = &nt[(idx + j) & (NFLOW - 1)];
+ 			if (!d->key) { *d = *e; break; }
+ 		}
++		if (j == FLOW_PROBE_MAX)
++			flow_refused_mark(e->key);	/* D-2: no room near its home - its next slot starts from a baseline */
+ 	}
+ 	free(flows);
+ 	flows = nt;
++	return freed;
++}
++
++/* REAPER-RTRAF-EB6 (D-2): the slot of a flow key - its own entry, else the first empty or stale slot of its chain;
++ * NULL when the FLOW_PROBE_MAX slots from its home all hold other live flows.
++ *
++ * A LIVE entry for this key always wins, so a reclaimable slot found earlier in the chain is only remembered -
++ * never taken on the spot. Taking it immediately (and zeroing its key) would abandon the search before the real
++ * entry, and the caller's `fl->key == key` test would then fail and credit the flow's whole cumulative byte
++ * counter as a single delta. Only an EMPTY slot or the bound ends a chain: if the key existed it would have been
++ * placed at or before one. A stale-but-occupied slot does not, so keep walking past it. */
++static flow_t *flow_find(uint64_t key)
++{
++	uint32_t j, idx = (uint32_t)(key & (NFLOW - 1));
++	flow_t *fl = NULL, *reuse = NULL;
++
++	for (j = 0; j < FLOW_PROBE_MAX; j++) {
++		flow_t *e = &flows[(idx + j) & (NFLOW - 1)];
++		if (e->key == key) { fl = e; break; }
++		if (!reuse && (e->key == 0 || flow_stale(e->gen)))
++			reuse = e;
++		if (e->key == 0) break;
++	}
++	if (j >= FLOW_PROBE_MAX / 2) flow_strain = 1;	/* chain got long - compact before the next pass */
++	if (!fl && reuse) { fl = reuse; fl->key = 0; }
++	return fl;
+ }
+ static uint64_t *fc_last;		/* fcache flow-id -> last cumulative TotalBytes */
+ static int fc_overflow_logged = 0;
+@@ -472,8 +525,8 @@ static int cfg_export_mode = EXP_OFF;	/* reaper_export_mode (gates local health
+  * than RTRAF_VIEWER_SECS the file is written on every tick, as before; otherwise once a second, so the first
+  * request after a pause still reads a figure at most a second old (and its stamp brings the full rate back
+  * within a second). Anything unexpected reads as "somebody is watching": a stamp that cannot be read, or one
+- * dated in the future (the clock was set back). The tick itself does not change - the class, flow-cache and
+- * probe cadences and the stale-flow times are counted in ticks. */
++ * dated in the future (the clock was set back). The class, probe and health cadences are counted in ticks;
++ * since 2026-12-21 (P-11) a loop covers a whole second of them while no page is reading - see the main loop. */
+ #define RTRAF_VIEWER		"/tmp/rtraf/.viewer"
+ #define RTRAF_VIEWER_SECS	15
+ static int live_viewer = 1;		/* until the first look says otherwise */
+@@ -828,10 +881,39 @@ static int cli_slot_keep(const char *key)
+ 	return cli_slot(key, i >= 0 ? cli[i].ip : "");
+ }
+ 
++/* reaper 2026-12-21 (review 2026-12-20 D-3, REAPER-RTRAF-EB6): a device that cycles its MAC address took the least
++ * recently seen slot of ANY kind once the table was full - so 192 made-up addresses wiped the whole history of every
++ * device that was off at the time, and the next save made it permanent. A slot "has history" when a day other than
++ * today, or a month other than this one, carried traffic; a full table now gives up the least recently seen slot
++ * WITHOUT history first, and one with history only when every slot has some. */
++static int cli_has_history(int s)
++{
++	int k;
++
++	for (k = 0; k < ND; k++)
++		if (k != idcur && (r_cli[s]->bd[k].rx || r_cli[s]->bd[k].tx)) return 1;
++	for (k = 0; k < NM; k++)
++		if (k != imcur && (r_cli[s]->bm[k].rx || r_cli[s]->bm[k].tx)) return 1;
++	return 0;
++}
++
++static int cli_evict_pick(int ipkeyed_only)
++{
++	int i, pass, cand = -1;
++
++	for (pass = 0; pass < 2 && cand < 0; pass++)
++		for (i = 0; i < NCLI; i++) {
++			if (!cli[i].used) continue;
++			if (ipkeyed_only && strchr(cli[i].key, ':') != NULL) continue;
++			if (pass == 0 && cli_has_history(i)) continue;
++			if (cand < 0 || cli[i].last < cli[cand].last) cand = i;
++		}
++	return cand;
++}
++
+ static int cli_slot(const char *key, const char *ip)
+ {
+ 	int i, oldest = 0;
+-	time_t omin = 0;
+ 	/* fast path: a client we already track (the overwhelmingly common case) */
+ 	if ((i = cli_index_get(key)) >= 0) {
+ 		strlcpy(cli[i].ip, ip, sizeof(cli[i].ip));
+@@ -867,18 +949,12 @@ static int cli_slot(const char *key, const char *ip)
+ 	{
+ 		int ipkey = (strchr(key, ':') == NULL);
+ 		int cand = -1;
+-		if (ipkey) {
+-			for (i = 0; i < NCLI; i++)
+-				if (cli[i].used && strchr(cli[i].key, ':') == NULL &&
+-				    (cand < 0 || cli[i].last < cli[cand].last))
+-					cand = i;
+-		}
+-		if (cand >= 0) {
++		if (ipkey)
++			cand = cli_evict_pick(1);	/* IP-keyed slots only, while there is one */
++		if (cand < 0)
++			cand = cli_evict_pick(0);	/* D-3: a slot without history first */
++		if (cand >= 0)
+ 			oldest = cand;
+-		} else {
+-			for (i = 0; i < NCLI; i++)
+-				if (omin == 0 || cli[i].last < omin) { omin = cli[i].last; oldest = i; }
+-		}
+ 	}
+ 	memset(r_cli[oldest], 0, sizeof(ring_t));
+ 	/* the health record is per-slot too: without this the replacement device
+@@ -1699,6 +1775,35 @@ static void poll_fcache(void)
+  * poll_fcache() keeps only what conntrack cannot give: the router's own traffic
+  * (whose flows ride a *_local pseudo-dev) and the Connections page's flow ages.
+  */
++/* REAPER-RTRAF-EB6 (D-2): the end of a pass - say once (at most every 10 min) that flows went unfollowed, and
++ * clear the refused marks after a pass that refused nothing (each refused flow has had its baseline sighting). */
++static void flow_refused_note(void)
++{
++	static int said = 0;
++	static time_t last_log = 0;
++	time_t m = mono_secs();
++
++	if (!ct_refused) {
++		if (flow_refused_dirty) {
++			memset(flow_refused_bm, 0, sizeof(flow_refused_bm));
++			flow_refused_dirty = 0;
++		}
++		if (said && m - last_log >= 600) {
++			syslog(LOG_NOTICE, "every connection is followed again - the per-device numbers are complete");
++			said = 0;
++			last_log = m;
++		}
++		return;
++	}
++	if (!said && (last_log == 0 || m - last_log >= 600)) {
++		syslog(LOG_NOTICE, "more connections than the Traffic Analyzer follows: %d of %d had no room this pass - "
++		       "the per-device and per-network numbers are low while this lasts (the WAN line is complete)",
++		       ct_refused, ct_lines);
++		said = 1;
++		last_log = m;
++	}
++}
++
+ static void poll_conntrack(void)
+ {
+ 	FILE *f = fopen("/proc/net/nf_conntrack", "r");
+@@ -1713,7 +1818,12 @@ static void poll_conntrack(void)
+ 	ct_lines = 0;
+ 	flowgen++;
+ 	ntop = 0;
+-	if (flow_strain) { flow_compact(); flow_strain = 0; }
++	if (flow_strain) {
++		/* D-2: a rebuild that freed nothing means every entry is live - wait 8 passes before the next one */
++		if (flow_compact_hold > 0) flow_compact_hold--;
++		else { if (flow_compact() == 0) flow_compact_hold = 8; flow_strain = 0; }
++	}
++	ct_refused = 0;
+ 	arp_refresh();		/* load /proc/net/arp ONCE per poll, not per flow */
+ 	nd_refresh();		/* ...and the v6 neighbour cache, same deal */
+ 	self6_refresh();
+@@ -1759,7 +1869,6 @@ static void poll_conntrack(void)
+ 		{
+ 			struct in_addr a;
+ 			uint64_t key, dob, drb;
+-			uint32_t idx;
+ 			flow_t *fl;
+ 			char kbuf[160], mac[20];
+ 			int ci;
+@@ -1823,34 +1932,16 @@ static void poll_conntrack(void)
+ 
+ 			snprintf(kbuf, sizeof(kbuf), "%d/%s/%s/%d/%d", pnum, src, dst, sport, dport);
+ 			key = fnv64(kbuf);
+-			idx = (uint32_t)(key & (NFLOW - 1));
+-			fl = NULL;
+-			{
+-				uint32_t j;
+-				flow_t *reuse = NULL;
+-
+-				/* Open-addressed probe. A LIVE entry for this key always wins,
+-				 * so a reclaimable slot found earlier in the chain is only
+-				 * remembered - never taken on the spot. Taking it immediately
+-				 * (and zeroing its key) would abandon the search before the
+-				 * real entry, and the caller's `fl->key == key` test would then
+-				 * fail and credit the flow's whole cumulative byte counter as a
+-				 * single delta. Only an EMPTY slot terminates a probe chain: if
+-				 * the key existed it would have been placed at or before one. A
+-				 * stale-but-occupied slot does not, so keep walking past it. */
+-				for (j = 0; j < NFLOW; j++) {
+-					flow_t *e = &flows[(idx + j) & (NFLOW - 1)];
+-					if (e->key == key) { fl = e; break; }
+-					if (!reuse && (e->key == 0 || flow_stale(e->gen)))
+-						reuse = e;
+-					if (e->key == 0) break;
+-				}
+-				if (j > (NFLOW / 64)) flow_strain = 1;	/* chain got long - compact at end of poll */
+-				if (!fl && reuse) { fl = reuse; fl->key = 0; }
++			fl = flow_find(key);	/* open-addressed, bounded (D-2) */
++			if (!fl) {		/* no room within FLOW_PROBE_MAX of its home: not followed this pass */
++				ct_refused++;
++				flow_refused_mark(key);
++				continue;
+ 			}
+-			if (!fl) continue;	/* table full - skip flow */
+ 			if (fl->key == key && ob >= fl->ob && rb >= fl->rb) {
+ 				dob = ob - fl->ob; drb = rb - fl->rb;
++			} else if (fl->key != key && flow_refused_was(key)) {
++				dob = drb = 0;	/* D-2: refused a slot before - this sighting is its baseline */
+ 			} else {
+ 				dob = ob; drb = rb;	/* new (or recycled) entry: count from zero */
+ 			}
+@@ -1914,6 +2005,7 @@ static void poll_conntrack(void)
+ 				 v6 ? mac : NULL);
+ 		}
+ 	}
++	flow_refused_note();
+ 	fclose(f);
+ 	if (hcount) { hp_count_publish(); hp_ct_want = 0; hp_ct_ready = 1; }
+ }
+@@ -2129,8 +2221,8 @@ static void write_live(const char *store)
+ 	uint64_t cap_gb = cfg_cap_gb;		/* cached at 1 Hz (refresh_cfg) */
+ 	int qos_on = cfg_qos_on;
+ 	if (!o) return;
+-	fprintf(o, "{\"t\":%lld,\"poll_ms\":%d,\"store\":\"%s\",\"qos\":%d",
+-		(long long)time(NULL), TICK_MS, store, qos_on);
++	fprintf(o, "{\"t\":%lld,\"poll_ms\":%d,\"store\":\"%s\",\"qos\":%d,\"ct_refused\":%d",
++		(long long)time(NULL), TICK_MS, store, qos_on, ct_refused);
+ 	fprintf(o, ",\"wan\":{\"rx_bps\":%llu,\"tx_bps\":%llu}",
+ 		(unsigned long long)lv_wan_rx, (unsigned long long)lv_wan_tx);
+ 	fprintf(o, ",\"class\":[");
+@@ -3116,6 +3208,7 @@ int main(int argc, char **argv)
+ 	unsigned long h_deadline = 0;		/* tick at which the open health cycle closes */
+ 	int h_phase = HP_IDLE;			/* v2.2.4 health-cycle phase (was: single h_open flag) */
+ 	long ct_due_ms = 0, ct_last_ms = 0;	/* v3.3.5: next paced conntrack pass, and when the last began */
++	unsigned long step = 1;			/* P-11: base ticks this loop covers (1, or TPS while nobody looks) */
+ 	while (running) {
+ 		time_t now = time(NULL);
+ 		time_t now_m = mono_secs();	/* v3.3.3: the store windows below */
+@@ -3188,7 +3281,9 @@ int main(int argc, char **argv)
+ 		 * by it. */
+ 		{
+ 			long nms = rt_now_ms();
+-			if (nms >= ct_due_ms) {
++			/* P-11 (REAPER-RTRAF-EB6): no sooner than CT_IDLE_MS while no page reads the live window and no
++			 * health cycle waits for a pass; a viewer brings the normal pace back at its first look */
++			if (nms >= ct_due_ms && (live_viewer || h_phase != HP_IDLE || nms - ct_last_ms >= CT_IDLE_MS)) {
+ 				ct_iv_ms = ct_last_ms ? nms - ct_last_ms : CT_MIN_MS;
+ 				if (ct_iv_ms < 1) ct_iv_ms = 1;
+ 				ct_last_ms = nms;
+@@ -3331,7 +3426,14 @@ int main(int argc, char **argv)
+ 			last_save = now;
+ 		}
+ 
+-		tick++;
++		/* reaper 2026-12-21 (review 2026-12-20 P-11 / D-P3 / H-P8, REAPER-RTRAF-EB6): ten wake-ups a second for
++		 * ever, page open or not. While no page reads the live window and no health cycle is running, one loop
++		 * covers TPS base ticks (one second). The step is taken only on a whole second, so every cadence counted
++		 * in ticks (classes 4 s, probe 5 s, health interval, the 1 Hz block, the pre-NTP history publish - all
++		 * multiples of TPS) still lands on its tick; a health cycle's send and reply window run at the base tick.
++		 * Rates divide by measured intervals, and history is binned by the clock, so neither changes. */
++		step = (!live_viewer && h_phase == HP_IDLE && tick % TPS == 0) ? TPS : 1;
++		tick += step;
+ 		{
+ 			/* pace off measured work time so a heavy tick (tmctl popens,
+ 			 * fcache scan) doesn't stretch the sample interval; if the
+@@ -3341,6 +3443,7 @@ int main(int argc, char **argv)
+ 			clock_gettime(CLOCK_MONOTONIC, &t1);
+ 			nap_ms = TICK_MS - ((long)(t1.tv_sec - t0.tv_sec) * 1000 +
+ 					    (t1.tv_nsec - t0.tv_nsec) / 1000000);
++			nap_ms += (long)(step - 1) * TICK_MS;	/* P-11: the rest of the second */
+ 			if (nap_ms < 1) nap_ms = 1;
+ 			ts.tv_sec = nap_ms / 1000;
+ 			ts.tv_nsec = (nap_ms % 1000) * 1000000L;
+-- 
+2.25.1
+

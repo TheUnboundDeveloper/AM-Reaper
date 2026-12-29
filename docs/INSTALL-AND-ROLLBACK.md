@@ -1,8 +1,8 @@
 # Reaper Firmware — Installation & Rollback Guide
 
-> **Doc status:** current as of **v3.6.5** · 2026-11-02 <!--@stamp-->
+> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
 
-**Applies to:** Reaper (Asuswrt‑Merlin fork: the 3006.102.10 base from v3.6.0 for the RT‑BE96U, RT‑BE86U, RT‑BE88U and GT‑BE98 Pro; 3006.102.8 for the GT‑BE98, GT‑BE19000, BQ16 and BQ16 Pro, and for every model before v3.6.0), current release **v3.1.0** <!--@pubver--> (`3006.102.8_Reaper_v3.1.0`) — the newest **published** release, available for all five main models on [Releases](https://github.com/TheUnboundDeveloper/AM-Reaper/releases); newer rungs sit beside it as `_BETA` pre-releases — for the **ASUS RT‑BE96U** (Broadcom BCM4916, WiFi 7). This guide is written for the RT‑BE96U specifically; Reaper also ships for the sibling BCM4916 models **RT‑BE86U**, **RT‑BE88U**, **GT‑BE98**, **GT‑BE98 Pro**, **GT‑BE19000**, **ZenWiFi BQ16** and **ZenWiFi BQ16 Pro**, and the **same flash and rollback procedure below applies to each — using that model's own image**.
+**Applies to:** Reaper (Asuswrt‑Merlin fork: the 3006.102.10 base for all eight models from v4.0.0; up to v3.9.0 the GT‑BE98, GT‑BE19000, BQ16 and BQ16 Pro were on 3006.102.8, as was every model before v3.6.0), current release **v4.0.0** <!--@pubver--> (`3006.102.10_Reaper_v<version>`) — the newest **published** release, available for all eight models on [Releases](https://github.com/TheUnboundDeveloper/AM-Reaper/releases); newer rungs sit beside it as `_BETA` pre-releases — for the **ASUS RT‑BE96U** (Broadcom BCM4916, WiFi 7). This guide is written for the RT‑BE96U specifically; Reaper also ships for the sibling BCM4916 models **RT‑BE86U**, **RT‑BE88U**, **GT‑BE98**, **GT‑BE98 Pro**, **GT‑BE19000**, **ZenWiFi BQ16** and **ZenWiFi BQ16 Pro**, and the **same flash and rollback procedure below applies to each — using that model's own image**.
 **Status:** user‑facing. The Web UI install path (§3), the factory reset and the rollback are the paths this project uses on every release. Items marked **⚠ VERIFY ON UNIT** — the rescue‑mode details and any anti‑rollback gate — are stated from general ASUS/Merlin behaviour; confirm them on your own unit before relying on them.
 
 > **Read first — flash only the image built for your exact model.** These instructions cover the RT‑BE96U; if you have a sibling model (RT‑BE86U / RT‑BE88U / GT‑BE98 / GT‑BE98 Pro / GT‑BE19000 / ZenWiFi BQ16 / ZenWiFi BQ16 Pro) follow the same steps with that model's image. Flashing an image built for a different model/SoC can brick the router. Do **not** cross‑flash between models. Always keep a stock ASUS firmware file **for your exact model** on hand before you begin (your rollback/rescue image).
@@ -15,7 +15,7 @@ Reaper ships two build variants. A recovery loader image is produced by every bu
 
 | File | What it is |
 |------|-----------|
-| `RT-BE96U_3006_<series>_<EXTENDNO>_nand_squashfs.pkgtb` (`<series>`: `102.10` from v3.6.0; `102.8` on the GT‑BE98, GT‑BE19000, BQ16 and BQ16 Pro) | The **AI Advisor** firmware (includes the optional MCP server). |
+| `RT-BE96U_3006_<series>_<EXTENDNO>_nand_squashfs.pkgtb` (`<series>`: `102.10`; `102.8` on images older than v3.6.0, and up to v3.9.0 on the GT‑BE98, GT‑BE19000, BQ16 and BQ16 Pro) | The **AI Advisor** firmware (includes the optional MCP server). |
 | — with `_BETA` in `<EXTENDNO>` | A **pre-release** (beta) from the development branch `Dev-Uni` (`Dev` or `Dev-102.8` up to v3.9.0). Same install steps; less testing behind it. The router reports the same string on the dashboard and the About page, so you can always check which channel the firmware you are running came from. A release carries no marker. |
 | — with `_ALPHA` in `<EXTENDNO>` | A **test build** of v3.9.0 or older, from the time the one-tree build was being proven. It does not look for updates: install v4.0.0 or later on it by hand once, from the Releases page. No image is stamped `_ALPHA` from v4.0.0. |
 | `RT-BE96U_..._noMCP_...pkgtb` | The **Standard** firmware: the same image **without** the AI Advisor / MCP server compiled in (choose this if you don’t want the MCP feature present at all). |
@@ -23,7 +23,7 @@ Reaper ships two build variants. A recovery loader image is produced by every bu
 
 - Output format is **`.pkgtb`** (BCM NAND), not `.trx`.
 - Confirm the file’s SHA‑256 against the published checksum before flashing. A truncated/corrupt image is a common cause of a failed flash.
-- Pick **one** variant: **Standard** (`noMCP`) *or* **AI Advisor** (`_MCP`). The MCP server in the AI Advisor build is **off until you explicitly arm it** — it is never started at boot — so that build is safe to run without ever enabling MCP.
+- Pick **one** variant: **Standard** (`noMCP`) *or* **AI Advisor** (no `noMCP` in the file name). The MCP server in the AI Advisor build is **off until you explicitly arm it** — it is never started at boot — so that build is safe to run without ever enabling MCP.
 
 > **v1.5.0a note:** the bundled **Packet Capture (tcpdump)** page has been **removed** — the firmware ships no packet-capture tool. Power users who want capture can install `tcpdump` on a USB stick via Entware (`opkg install tcpdump`). This keeps the image free of that dependency and its attack surface.
 
@@ -44,7 +44,7 @@ Reaper ships two build variants. A recovery loader image is produced by every bu
 
 1. Log into the router (the factory LAN address on these models is `192.168.50.1`).
 2. Go to **Administration → Firmware Upgrade**.
-3. **Manual firmware upload** → select `RT-BE96U_..._nand_squashfs.pkgtb` (the standard or noMCP firmware, **not** the `_loader`).
+3. **Manual firmware upload** → select `RT-BE96U_..._nand_squashfs.pkgtb` (the standard or noMCP firmware, **not** the `_loader`). On the first flash from stock firmware the upload may be refused: run `nvram set DOWNGRADE_CHECK_PASS=1` over SSH, then upload again.
 4. Upload and let it flash. **Do not touch power.** The router writes the image and reboots on its own (this can take several minutes).
 5. Wait for it to come back up (power LED solid). If the UI doesn’t load, give it another minute and hard‑refresh.
 
@@ -80,7 +80,7 @@ Rolling back is the same operation as installing, using the **stock ASUS RT‑BE
 
 - **Easiest:** Web UI → **Administration → Firmware Upgrade** → upload the **stock ASUS `.pkgtb`** → reboot → then **factory‑reset / format JFFS** (§3) so no Reaper nvram remains.
 - **If the UI is unavailable:** use **Rescue Mode** (§4) to push the stock image.
-- After rolling back, do a **factory reset** and reconfigure. ⚠ VERIFY ON UNIT: whether the BE96U enforces an anti‑rollback / minimum‑version gate that could block a downgrade to an older stock build (if so, roll back to a stock build at or above your current version).
+- After rolling back, do a **factory reset** and reconfigure. ⚠ VERIFY ON UNIT: whether the BE96U enforces an anti‑rollback / minimum‑version gate that could block a downgrade to an older stock build (if so, roll back to a stock build at or above your current version). On the GT‑BE98 and GT‑BE98 Pro the stock board-id and downgrade checks are on from v4.1.0: the web upload and the rescue page refuse an image without the unit's board id.
 
 There is **no cloud/account tie‑in** to undo — Reaper is de‑clouded, so rollback is purely a firmware re‑flash.
 
@@ -103,7 +103,7 @@ There is **no cloud/account tie‑in** to undo — Reaper is de‑clouded, so ro
 
 ## 7. This‑version security notes for installers
 
-- **MCP / AI Advisor (`_MCP` build):** off by default and **never started at boot**. It only runs after you explicitly *arm* it (with an arming code, optionally a USB key), binds to the LAN only, and pins the client. If you don’t want it present at all, install the **Standard** (`noMCP`) variant.
+- **MCP / AI Advisor (the build without `noMCP` in its name):** off by default and **never started at boot**. It only runs after you explicitly *arm* it (with an arming code, optionally a USB key), binds to the LAN only, and pins the client. If you don’t want it present at all, install the **Standard** (`noMCP`) variant.
 - **MCP diagnostics tier:** even after arming, the active network‑diagnostics tools (ping/traceroute/DNS/netstat) stay **off until you separately opt in per session**. Leave that opt‑in off unless you’re actively using it.
 - **De‑clouded by design:** no AiCloud, no AiMesh cloud, no TrendMicro/bwdpi, no ASUS account, no phone‑home. This removes several known ASUS cloud vulnerability classes outright.
 - **Keep WAN management off.** Do not enable remote/WAN administration or WAN SSH. The biggest real‑world ASUS threats target the internet‑facing management surface; keeping admin LAN‑only is your best protection.

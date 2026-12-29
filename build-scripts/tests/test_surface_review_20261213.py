@@ -60,12 +60,12 @@ if not CC:
 else:
     with tempfile.TemporaryDirectory(prefix="rsurf_") as td:
         # ---- program 1: the stall key and its table
-        stall = ("#include <stdio.h>\n#include <string.h>\n#include <arpa/inet.h>\n#include <netinet/in.h>\n#include <sys/socket.h>\n"
+        stall = ("#include <stdio.h>\n#include <string.h>\n#include <time.h>\n#include <arpa/inet.h>\n#include <netinet/in.h>\n#include <sys/socket.h>\n"
                  "#define RTCONFIG_IPV6 1\n"
                  "typedef union { struct sockaddr sa; struct sockaddr_in sa_in; struct sockaddr_in6 sa_in6; } usockaddr;\n"
                  "static int WANL; static int reaper_wan_listener(void) { return WANL; }\n"
                  + func(hc, "static void reaper_pool_key(")
-                 + hc[hc.index("#define REAPER_STALL_SECS"):hc.index("static int reaper_ll_known_good(const usockaddr *u);")]
+                 + hc[hc.index("#define REAPER_STALL_MIN_MS"):hc.index("static int reaper_ll_known_good(const usockaddr *u);")]   # 2026-12-20: was REAPER_STALL_SECS
                  + func(hc, "static void reaper_stall_key(") + g + r'''
 static usockaddr mk(const char *a) {
 	usockaddr u; memset(&u, 0, sizeof(u));
@@ -251,7 +251,7 @@ check("Alerts: queued in router mode only (the sender runs there only)",
 # the server waits two seconds at most for its answer (test_alerts_beta_20261214.py)
 check("Alerts test: the web server no longer waits on the destination (25 s here, 45 s before)",
       "reaper_popen_bounded(cmd, 25, &st)" not in web and "reaper_popen_bounded(cmd, 45" not in web
-      and "for (i = 0; i < 10; i++) {\n\t\t\tif (ralert_job_answer(stream, id))\n\t\t\t\treturn;\n\t\t\tusleep(200 * 1000);\n\t\t}" in web)
+      and "usleep(200 * 1000);\n\t\tif (ralert_job_answer(stream, id))\n\t\t\treturn;" in web)	# 2026-12-21 P-20: one look, not ten
 check("AiMesh list: a node's private config is copied as it is (no percent doubling before a %s print)",
       "strlcpy(config_conv_buf, config_buf, sizeof(config_conv_buf));" in web and "escape_json_char(config_buf, config_conv_buf, 1);" not in web
       and 'websWrite(wp, "\\"config\\":%s,", strlen(config_conv_buf) ? config_conv_buf : "{}");' in web)

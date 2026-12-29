@@ -77,7 +77,7 @@ has(g, 'for _i in $GKIFS; do echo \\"-I PREROUTING 1 -i $_i -j REAPER_GKN\\"; do
 has(g, '{ "iptables", GK_DIR "/nat4.rst" }, { "ip6tables", GK_DIR "/nat6.rst" }', "gatekeeper: the nat reassert knows both families' files")
 if "iptables -t nat -A REAPER_GKN -m mac --mac-source %s -j RETURN\\n\"" in g and "for T in iptables ip6tables; do $T -t nat -A REAPER_GKN" not in g:
     die("gatekeeper: a bare v4-only known-MAC RETURN into REAPER_GKN remains")
-has(read("gkd/gkd.c"), "ip6tables -t nat -nL REAPER_GKN", "gkd: chains_armed() asserts the IPv6 nat chain too")
+has(read("gkd/gkd.c"), "ip6tables -t nat -S 2>/dev/null; echo @EB", "gkd: chains_armed() asserts the IPv6 nat chain too (one dump per table since T2 EB3)")
 h = read("httpd/httpd.c")
 has(h, "reaper_nd_mac_of_str", "httpd: the captive check resolves an IPv6 peer through the shared neighbour cache")
 if re.search(r"v6 peer: ARP can't resolve - let it through", h):

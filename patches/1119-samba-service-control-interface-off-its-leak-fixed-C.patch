@@ -1,0 +1,255 @@
+From c7c4b700fff0faf1b7fec739f1a01ddca2b4ea19 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Tue, 29 Dec 2026 09:50:07 -0500
+Subject: [PATCH] samba: service control interface off, its leak fixed
+ (CVE-2026-125632); a quiet nmbd line
+
+- USB file sharing no longer offers the Windows service control interface; the two patches close
+  the over-read and the memory leak in its status answers for anyone who builds with it.
+- nmbd no longer logs a harmless line about a NULL IP address every five minutes.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ release/src/router/libdisk/write_smb_conf.c   |  3 +
+ .../src/router/samba-4.15.13/build-reaper.sh  | 18 +++--
+ ...125632-svcctl-query-status-over-read.patch | 80 +++++++++++++++++++
+ ...-2026-125632-svcctl-enum-status-leak.patch | 55 +++++++++++++
+ .../0004-nmbd-null-ip-address-log-level.patch | 23 ++++++
+ 5 files changed, 172 insertions(+), 7 deletions(-)
+ create mode 100644 release/src/router/samba-4.15.13/reaper-patches/0002-CVE-2026-125632-svcctl-query-status-over-read.patch
+ create mode 100644 release/src/router/samba-4.15.13/reaper-patches/0003-CVE-2026-125632-svcctl-enum-status-leak.patch
+ create mode 100644 release/src/router/samba-4.15.13/reaper-patches/0004-nmbd-null-ip-address-log-level.patch
+
+diff --git a/release/src/router/libdisk/write_smb_conf.c b/release/src/router/libdisk/write_smb_conf.c
+index 133c91c880c..79727e2b265 100644
+--- a/release/src/router/libdisk/write_smb_conf.c
++++ b/release/src/router/libdisk/write_smb_conf.c
+@@ -464,6 +464,9 @@ int main(int argc, char *argv[])
+ #if defined(RTCONFIG_SAMBA4)
+ 	/* reaper: Spotlight RPC (mdssvc) off: no share enables Spotlight; closes CVE-2023-34966/34967/34968 */
+ 	fprintf(fp, "rpc_server:mdssvc = disabled\n");
++	/* REAPER-SMB-SVCCTL-OFF (2026-12-27): the Windows service control RPC off - it has no use here, and it gave heap
++	 * memory of smbd to anyone on the LAN (CVE-2026-125632; also fixed in the source, reaper-patches 0002 / 0003) */
++	fprintf(fp, "rpc_server:svcctl = disabled\n");
+ #endif
+ 	fprintf(fp, "host msdfs = no\n");		// ASUS add
+ 	fprintf(fp, "strict allocate = no\n");		// ASUS add
+diff --git a/release/src/router/samba-4.15.13/build-reaper.sh b/release/src/router/samba-4.15.13/build-reaper.sh
+index c2e5a3703a4..6a090dc33d6 100644
+--- a/release/src/router/samba-4.15.13/build-reaper.sh
++++ b/release/src/router/samba-4.15.13/build-reaper.sh
+@@ -73,11 +73,11 @@ fi
+ rm -rf "$SAMBA" "$INSTROOT"; mkdir -p "$INSTROOT"
+ tar xf "$PKGDIR/reaper-src/samba-4.15.13.tar.gz" -C "$B"
+ 
+-# ---- Reaper security backports: 4.15.13 -> 4.15.13a ----------------------------
++# ---- Reaper security backports: 4.15.13 -> 4.15.13b ----------------------------
+ # Apply the vetted upstream CVE patches (file-server-reachable only) from
+-# reaper-patches/, then stamp the tree as vendor "Reaper-a" so smbd --version
+-# reports 4.15.13-Reaper-a. HARD-FAIL if any patch does not apply cleanly - we do
+-# NOT ship a silently-unpatched binary that claims the "a" suffix.
++# reaper-patches/, then stamp the tree as vendor "Reaper-b" so smbd --version
++# reports 4.15.13-Reaper-b (a = CVE-2025-9640; b = a + CVE-2026-125632). HARD-FAIL if any patch does not apply cleanly - we do
++# NOT ship a silently-unpatched binary that claims the "b" suffix.
+ cd "$SAMBA"
+ shopt -s nullglob
+ for p in "$PKGDIR"/reaper-patches/*.patch; do
+@@ -91,12 +91,16 @@ shopt -u nullglob
+ if find . -name '*.rej' | grep -q .; then echo "[build-reaper] ERROR: patch reject files present - aborting"; exit 1; fi
+ # post-condition: the CVE-2025-9640 fix MUST be present in the built source
+ grep -q 'memset(tmp + ea.value.length' source3/modules/vfs_streams_xattr.c || { echo "[build-reaper] ERROR: CVE-2025-9640 memset not in source after patching - aborting"; exit 1; }
+-sed -i 's/^SAMBA_VERSION_VENDOR_SUFFIX=.*/SAMBA_VERSION_VENDOR_SUFFIX=Reaper-a/' VERSION
+-grep -q '^SAMBA_VERSION_VENDOR_SUFFIX=Reaper-a' VERSION || { echo "[build-reaper] ERROR: vendor suffix not set in VERSION"; exit 1; }
++# ... and so must both CVE-2026-125632 fixes (2026-12-27)
++grep -q 'memcpy(r->out.buffer, blob.data, blob.length);' source3/rpc_server/svcctl/srv_svcctl_nt.c && grep -q 'talloc_zero_array(ctx, struct ENUM_SERVICE_STATUSW' source3/rpc_server/svcctl/srv_svcctl_nt.c || { echo "[build-reaper] ERROR: CVE-2026-125632 fixes not in source after patching - aborting"; exit 1; }
++# ... and the nmbd log-level change (2026-12-28, reaper-patches/0004): without it the line is logged every five minutes again
++grep -q 'DEBUG(5,("queue_query_name: interface %d has NULL IP address' source3/nmbd/nmbd_packets.c || { echo "[build-reaper] ERROR: the nmbd NULL IP address log-level change is not in source after patching - aborting"; exit 1; }
++sed -i 's/^SAMBA_VERSION_VENDOR_SUFFIX=.*/SAMBA_VERSION_VENDOR_SUFFIX=Reaper-b/' VERSION
++grep -q '^SAMBA_VERSION_VENDOR_SUFFIX=Reaper-b' VERSION || { echo "[build-reaper] ERROR: vendor suffix not set in VERSION"; exit 1; }
+ echo "[build-reaper] version marked: $(grep '^SAMBA_VERSION_VENDOR_SUFFIX=' VERSION)"
+ # --------------------------------------------------------------------------------
+ 
+-echo "[build-reaper] === samba 4.15.13a configure (FHS, router paths) ==="
++echo "[build-reaper] === samba 4.15.13b configure (FHS, router paths) ==="
+ cd "$SAMBA"
+ CPPFLAGS="-I$STG/include" LDFLAGS="-L$STG/lib -Wl,-rpath-link,$STG/lib" \
+ ./configure --cross-compile --cross-execute="$PKGDIR/reaper-qemu-run.sh" --hostcc=gcc \
+diff --git a/release/src/router/samba-4.15.13/reaper-patches/0002-CVE-2026-125632-svcctl-query-status-over-read.patch b/release/src/router/samba-4.15.13/reaper-patches/0002-CVE-2026-125632-svcctl-query-status-over-read.patch
+new file mode 100644
+index 00000000000..3ff800d573b
+--- /dev/null
++++ b/release/src/router/samba-4.15.13/reaper-patches/0002-CVE-2026-125632-svcctl-query-status-over-read.patch
+@@ -0,0 +1,80 @@
++From 4cf45438e5b6f0ed12dc6af5730a05641c1b2c62 Mon Sep 17 00:00:00 2001
++From: Volker Lendecke <vl@samba.org>
++Date: Sat, 21 Nov 2026 17:48:14 +0000
++Subject: [PATCH] CVE-2026-125632: s3:rpc_server: Fix a heap over-read in
++ _svcctl_QueryServiceStatusEx
++
++_svcctl_QueryServiceStatusEx() replaced the r->out.buffer array that
++the generated server code allocated with r->in.offered bytes with
++the 36-byte marshalled SERVICE_STATUS_PROCESS. The reply marshals
++r->in.offered bytes, so a client offering up to 8192 bytes got the
++heap memory following the blob. Copy the marshalled structure into
++the preallocated buffer instead.
++
++Also initialize svc_stat_proc: For services from "svcctl list",
++rcinit_status() returns WERR_ACCESS_DENIED without filling in the
++status, so with that option set even a client offering 36 bytes got
++28 bytes of uninitialized stack.
++
++BUG: https://bugzilla.samba.org/show_bug.cgi?id=16247
++
++Signed-off-by: Volker Lendecke <vl@samba.org>
++Reviewed-by: Ralph Boehme <slow@samba.org>
++---
++diff --git a/source3/rpc_server/svcctl/srv_svcctl_nt.c b/source3/rpc_server/svcctl/srv_svcctl_nt.c
++index 0bac31efac35..9ab0c01249a2 100644
++--- a/source3/rpc_server/svcctl/srv_svcctl_nt.c
+++++ b/source3/rpc_server/svcctl/srv_svcctl_nt.c
++@@ -648,6 +648,7 @@ WERROR _svcctl_QueryServiceStatusEx(struct pipes_struct *p,
++ 				    struct svcctl_QueryServiceStatusEx *r)
++ {
++ 	SERVICE_INFO *info = find_service_info_by_hnd( p, r->in.handle );
+++	DATA_BLOB blob = {};
++ 	uint32_t buffer_size;
++ 
++ 	/* perform access checks */
++@@ -665,9 +666,8 @@ WERROR _svcctl_QueryServiceStatusEx(struct pipes_struct *p,
++ 	switch ( r->in.info_level ) {
++ 		case SVC_STATUS_PROCESS_INFO:
++ 		{
++-			struct SERVICE_STATUS_PROCESS svc_stat_proc;
+++			struct SERVICE_STATUS_PROCESS svc_stat_proc = {};
++ 			enum ndr_err_code ndr_err;
++-			DATA_BLOB blob;
++ 
++ 			/* Get the status of the service.. */
++ 			info->ops->service_status( info->name, &svc_stat_proc.status );
++@@ -680,8 +680,7 @@ WERROR _svcctl_QueryServiceStatusEx(struct pipes_struct *p,
++ 				return WERR_INVALID_PARAMETER;
++ 			}
++ 
++-			r->out.buffer = blob.data;
++-	                buffer_size = sizeof(struct SERVICE_STATUS_PROCESS);
+++			buffer_size = blob.length;
++ 			break;
++ 		}
++ 
++@@ -697,6 +696,23 @@ WERROR _svcctl_QueryServiceStatusEx(struct pipes_struct *p,
++                 return WERR_INSUFFICIENT_BUFFER;
++ 	}
++ 
+++	/*
+++	 * buffer_size >= blob.length, the padding above only grows
+++	 * it. Still check blob.length directly, it bounds the memcpy.
+++	 */
+++	if (blob.length > r->in.offered) {
+++		return WERR_INSUFFICIENT_BUFFER;
+++	}
+++
+++	/*
+++	 * r->out.buffer was allocated by the generated server code with
+++	 * r->in.offered bytes, and that many bytes are marshalled
+++	 * back. Copy the result in instead of replacing the pointer with
+++	 * the shorter blob.
+++	 */
+++	memcpy(r->out.buffer, blob.data, blob.length);
+++	data_blob_free(&blob);
+++
++ 	return WERR_OK;
++ }
++ 
+diff --git a/release/src/router/samba-4.15.13/reaper-patches/0003-CVE-2026-125632-svcctl-enum-status-leak.patch b/release/src/router/samba-4.15.13/reaper-patches/0003-CVE-2026-125632-svcctl-enum-status-leak.patch
+new file mode 100644
+index 00000000000..d8b77f843ee
+--- /dev/null
++++ b/release/src/router/samba-4.15.13/reaper-patches/0003-CVE-2026-125632-svcctl-enum-status-leak.patch
+@@ -0,0 +1,55 @@
++From b75b697a0498b45ace6fa009cbb6b5bc43b59222 Mon Sep 17 00:00:00 2001
++From: Volker Lendecke <vl@samba.org>
++Date: Wed, 2 Dec 2026 12:44:55 +0100
++Subject: [PATCH] CVE-2026-125632: s3:rpc_server: Don't leak heap memory in
++ _svcctl_EnumServicesStatusW
++
++enumerate_status() allocates the service array with talloc_array() and
++ignores the result of service_status(). rcinit_status(), used for all
++services from "svcctl list", fails without filling in the status, so
++every such service was listed with 28 bytes of uninitialized heap
++memory. Any user may enumerate services. Allocate the array zeroed and
++zero the status if service_status() fails.
++
++BUG: https://bugzilla.samba.org/show_bug.cgi?id=16247
++
++Signed-off-by: Volker Lendecke <vl@samba.org>
++Reviewed-by: Ralph Boehme <slow@samba.org>
++---
++diff --git a/source3/rpc_server/svcctl/srv_svcctl_nt.c b/source3/rpc_server/svcctl/srv_svcctl_nt.c
++index 9ab0c01249a2..5f851d1139d8 100644
++--- a/source3/rpc_server/svcctl/srv_svcctl_nt.c
+++++ b/source3/rpc_server/svcctl/srv_svcctl_nt.c
++@@ -448,12 +448,14 @@ static int enumerate_status(TALLOC_CTX *ctx,
++ 	int i;
++ 	struct ENUM_SERVICE_STATUSW *st;
++ 	const char *display_name;
+++	WERROR werr;
++ 
++ 	/* just count */
++ 	while ( svcctl_ops[num_services].name )
++ 		num_services++;
++ 
++-	if ( !(st = talloc_array( ctx, struct ENUM_SERVICE_STATUSW, num_services )) ) {
+++	st = talloc_zero_array(ctx, struct ENUM_SERVICE_STATUSW, num_services);
+++	if (st == NULL) {
++ 		DEBUG(0,("enumerate_status: talloc() failed!\n"));
++ 		return -1;
++ 	}
++@@ -467,7 +469,15 @@ static int enumerate_status(TALLOC_CTX *ctx,
++ 						      svcctl_ops[i].name);
++ 		st[i].display_name = talloc_strdup(st, display_name ? display_name : "");
++ 
++-		svcctl_ops[i].ops->service_status( svcctl_ops[i].name, &st[i].status );
+++		werr = svcctl_ops[i].ops->service_status(svcctl_ops[i].name,
+++							 &st[i].status);
+++		if (!W_ERROR_IS_OK(werr)) {
+++			/*
+++			 * rcinit_status() fails without touching the
+++			 * status, don't send whatever is left in it
+++			 */
+++			st[i].status = (struct SERVICE_STATUS){};
+++		}
++ 	}
++ 
++ 	*status = st;
+diff --git a/release/src/router/samba-4.15.13/reaper-patches/0004-nmbd-null-ip-address-log-level.patch b/release/src/router/samba-4.15.13/reaper-patches/0004-nmbd-null-ip-address-log-level.patch
+new file mode 100644
+index 00000000000..a5b8ca3fc12
+--- /dev/null
++++ b/release/src/router/samba-4.15.13/reaper-patches/0004-nmbd-null-ip-address-log-level.patch
+@@ -0,0 +1,23 @@
++From: Reaper
++Date: Mon, 28 Dec 2026 00:00:00 +0000
++Subject: [PATCH] nmbd: "interface N has NULL IP address" is a debug line, not an error
++
++With "bind interfaces only = yes", queue_query_name() walks the interface list for an IPv4 source address.
++iface_n_ip_v4() returns NULL for an entry that holds an IPv6 address; nmbd skips that entry and uses the next one, so
++the query is still sent. The skip was logged at level 0: on a router whose LAN has an IPv6 address the line was
++written every five minutes (the master browser check). The loopback skip two lines below is logged at level 5; this
++skip now is too. Nothing else changes.
++
++Not an upstream patch. Not a security fix: the vendor suffix stays as it is.
++---
++--- a/source3/nmbd/nmbd_packets.c
+++++ b/source3/nmbd/nmbd_packets.c
++@@ -758,7 +758,7 @@
++ 			const struct in_addr *ifip = iface_n_ip_v4(i);
++ 
++ 			if (ifip == NULL) {
++-				DEBUG(0,("queue_query_name: interface %d has NULL IP address !\n", i));
+++				DEBUG(5,("queue_query_name: interface %d has NULL IP address !\n", i));
++ 				continue;
++ 			}
++ 
+-- 
+2.25.1
+

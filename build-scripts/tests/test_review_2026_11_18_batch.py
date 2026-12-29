@@ -202,7 +202,7 @@ try:
     # chains of an earlier one AFTER the commit and before the set sweep
     check("rules engine: the teardown is the rule-by-rule re-run's only; the nat chains a smaller set lacks go after the commit",
           'fputs("if [ -n \\"$RFW_NOBATCH\\" ]; then\\n", f);' in fw
-          and fw.index('"if [ \\"$RFWB\\" != 0 ]; then\\n"') < fw.index("RFW_SH_NAT_TEARDOWN, f);\n\n\t/* ---- sweep sets")
+          and fw.index('"if [ \\"$RFWB\\" != 0 ]; then\\n"') < fw.index("RFW_SH_NAT_TEARDOWN, f);\n\telse\n") < fw.index("/* ---- sweep sets")   # 2026-12-20: REAPER-NAT-HEAD's else in between
           < fw.index('"RFW_KEEP=\\"%s\\"\\n"'))
 
     # ================= 2. object sets, 3. the resolver =================
@@ -401,7 +401,11 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
             gdir = os.path.join(td, "rguest"); os.mkdir(gdir)
             XT = ('T=${0##*/}; echo "$T $*" >> "$OUT"\ntb=filter; [ "$1" = -t ] && { tb=$2; shift 2; }\n[ "$tb" = filter ] || exit 0\n'
                   'case "$1" in\n'
-                  '  -S) [ -f "$STATE/$T.$2" ] || exit 1; echo "-N $2"; cat "$STATE/$T.$2";;\n'
+                  # 2026-12-21 (REAPER-GUEST-ONEDUMP): a bare -S lists every chain file, then the jumps the hook files stand for
+                  '  -S) if [ -z "$2" ]; then for f in "$STATE/$T".*; do [ -f "$f" ] || continue; c=${f##*/$T.}; case "$c" in hook.*) continue;; esac; echo "-N $c"; cat "$f"; done\n'
+                  '        for f in "$STATE/$T".hook.*; do [ -f "$f" ] || continue; x=${f##*.hook.}; case "$x" in REAPER_GUI) echo "-A REAPER_HOOK -j $x";; REAPER_GUF|REAPER_GUA) echo "-A REAPER_HOOK_F -j $x";;\n'
+                  '          REAPER_HOOK) echo "-A INPUT -j $x";; REAPER_HOOK_F) echo "-A FORWARD -j $x";; esac; done; exit 0; fi\n'
+                  '      [ -f "$STATE/$T.$2" ] || exit 1; echo "-N $2"; cat "$STATE/$T.$2";;\n'
                   '  -C) [ -f "$STATE/$T.hook.$4" ] || exit 1;;\n'
                   '  -N) [ -f "$STATE/$T.$2" ] && exit 1; : > "$STATE/$T.$2";;\n'
                   '  -F) [ -f "$STATE/$T.$2" ] || exit 1; : > "$STATE/$T.$2";;\n'
@@ -416,7 +420,9 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
                       "ipset": "exit 0\n", "logger": 'echo "logger $*" >> "$OUT"\n', "conntrack": 'echo "conntrack $*" >> "$OUT"\n',
                       "fc": 'echo "fc $*" >> "$OUT"\n',
                       "HOOK_RUN": 'echo HOOK_RUN >> "$OUT"\nfor T in iptables ip6tables; do : > "$STATE/$T.hook.REAPER_GUI"; : > "$STATE/$T.hook.REAPER_GUF"; '
-                                  ': > "$STATE/$T.hook.REAPER_GUA"; done\n'})
+                                  ': > "$STATE/$T.hook.REAPER_GUA"; '
+                                  # 2026-12-20 (review C-3): the base-chain jumps too, as hook.sh puts them (rg_jumps asks for them)
+                                  ': > "$STATE/$T.hook.REAPER_HOOK"; : > "$STATE/$T.hook.REAPER_HOOK_F"; done\n'})
             def gen(s):
                 return subprocess.run([g3, str(s)], capture_output=True, text=True).stdout
             def run4(text, how="path", **envx):
@@ -519,8 +525,8 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
             check("guest, REAPER_GUA changed behind the layer's back: the flows ARE purged", "conntrack -D -s 192.168.53.0/24" in o, o[-400:])
             check("guest, the signature reads REAPER_GUA and its jump (source)",
                   # 2026-12-16 (REAPER-GUEST-WATCH): the text is one macro in reaper_hook.h, shared with heal.sh and rwatch
-                  "fputs(REAPER_RG_LIVE_SH REAPER_RG_STATE_SH" in guest and (lambda h: "$T -S REAPER_GUA 2>/dev/null" in h
-                      and "-j REAPER_GUA 2>/dev/null && echo \\\"$T acc\\\"" in h)(open(os.path.join(SRC, "rc", "reaper_hook.h")).read()))
+                  "fputs(REAPER_RG_LIVE_SH REAPER_RG_STATE_SH" in guest and (lambda h: "$2 == \\\"REAPER_GUA\\\" { c = c $0" in h	# 2026-12-21 REAPER-GUEST-ONEDUMP
+                      and "-j REAPER_GUA\\\" { g = 1 }" in h and "if (g) print T \\\" acc\\\"" in h)(open(os.path.join(SRC, "rc", "reaper_hook.h")).read()))
             wipe()
             o, p = run4(t4, FAKE_RESTORE_FAIL="1")
             check("guest, commit refused with a device: rule by rule, REAPER_GUA created and emptied like the other two, its rule loaded",
@@ -772,7 +778,8 @@ int main(int argc, char **argv) { struct rg_net g[2]; char wan4[2][IFNAMSIZ] = {
 
     a = qos[qos.index("int add_iQosRules(char *pcWANIF)"):qos.index("int start_iQos(void)")]
     check("QoS: after the class rules are back, the flow cache is flushed (classful hardware QoS only, behind the PBR reassert)",
-          re.search(r"reaper_pbr_reassert\(\);\s*\n\s*#ifdef HND_ROUTER\s*\n(?:\s*/\*.*?\*/\s*\n)?\s*if \(IS_HWQOS_CLASSFUL\(\)\)\s*\n\s*eval\(\"fc\", \"flush\"\);\s*\n#endif\s*\n\s*return status;",
+          # 2026-12-27 REAPER-PTB6-LIMIT: the Packet Too Big limit goes back in on the line after the reassert (the same flush took it)
+          re.search(r"reaper_pbr_reassert\(\);\s*\n(?:\s*reaper_ptb6_limit\(\);[^\n]*\n)?\s*#ifdef HND_ROUTER\s*\n(?:\s*/\*.*?\*/\s*\n)?\s*if \(IS_HWQOS_CLASSFUL\(\)\)\s*\n\s*eval\(\"fc\", \"flush\"\);\s*\n#endif\s*\n\s*return status;",
                     a, re.S) is not None, a[-900:])
     h = qos[qos.index("int start_hwqos_classful(void)"):]
     h = h[:h.index("\n}\n")]

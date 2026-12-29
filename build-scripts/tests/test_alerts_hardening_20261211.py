@@ -171,7 +171,7 @@ class Box:
         for p in (self.d, self.j, self.nvd, self.cap):
             shutil.rmtree(p, ignore_errors=True); os.makedirs(p)
         os.chmod(self.d, 0o700)
-        self.nv(rnotify_enable="1", rnotify_detail="1", ntp_ready="1", rnotify_ch=ALLCH, rnotify_ev=",".join(EV16), lan_hostname="Router-1")
+        self.nv(rnotify_enable="1", sw_mode="1", rnotify_detail="1", ntp_ready="1", rnotify_ch=ALLCH, rnotify_ev=",".join(EV16), lan_hostname="Router-1")
         self.dest(DEST)
     def nv(self, **kw):
         for k, v in kw.items():
@@ -186,6 +186,7 @@ class Box:
              "RNOTIFY_CURL": curl or os.path.join(STUB, "curl"), "RNOTIFY_CRU": os.path.join(STUB, "cru")}
         if now is not None:
             e["RNOTIFY_NOW"] = str(now)
+            e["RNOTIFY_FULL"] = "1"	# REAPER-ALERT-IDLE: every run does the full round (cadence: test_alerts_idle_20261221.py)
         if extra:
             e.update(extra)
         return e
@@ -250,7 +251,7 @@ def case_curl(b):
           n == 5 and all(b.args(i)[:1] == ["-q"] and "-K" in b.args(i) for i in range(1, 6)), [b.args(i)[:3] for i in range(1, n + 1)])
     check(t + "a send does not store the service's reply: -o /dev/null", outs[:4] == ["/dev/null"] * 4, outs)
     check(t + "the one reply that is read (pairing) goes to a file in the work folder and has a size limit; a send has no such limit",
-          n == 5 and outs[4].startswith(b.d + "/") and "\nmax-filesize = 262144\n" in cfgs[4] and not any("max-filesize" in c for c in cfgs[:4]),
+          n == 5 and outs[4].startswith(b.d + "/") and "\nmax-filesize = 1048576\n" in cfgs[4] and not any("max-filesize" in c for c in cfgs[:4]),
           (outs[4:], cfgs[4:]))
     left = [f for f in os.listdir(b.d) if re.match(r"^(out|pair|cfg|pay|t)\.", f)]
     check(t + "no reply, config or message file is left in the work folder", not left, left)
@@ -310,12 +311,14 @@ def case_classes(b):
     used = (b.ncalls(), b.qn())
     b.qf(T + 60 * 21, 999, "review-seal", "the baseline is missing"); b.rn("run", now=T + 60 * 21)
     n = b.ncalls(); p = b.pay(n); sent = (b.dfile("sent") or "").split("\n")
-    check(t + "the flood gets its 20 messages and the 21st event waits; a critical event queued then leaves in the same minute, "
-              "from the allowance kept for critical events (the first Alerts build: an hour later)",
-          used == (20, 1) and n == 21 and "baseline or the watch rules" in p and "caused a lockout" in p and b.qn() == 0
-          and sent[-1] == "%d c" % (T + 60 * 21) and len([l for l in sent if l.endswith(" o")]) == 20, (used, n, sent[-2:], p[:300]))
+    # review 2026-12-20 (D-7): the 21st flood event is the hour's one important event allowed into the critical room
+    check(t + "the flood gets its 20 messages and the 21st event goes once from the critical room; a critical event queued then leaves in the same "
+              "minute, from the allowance kept for critical events (the first Alerts build: an hour later)",
+          used == (21, 0) and n == 22 and "baseline or the watch rules" in p and b.qn() == 0
+          and sent[-1] == "%d c" % (T + 60 * 21) and len([l for l in sent if l.endswith(" o")]) == 20
+          and len([l for l in sent if l.endswith(" c")]) == 2, (used, n, sent[-3:], p[:300]))
     b.qf(T + 60 * 22, 1000, "login-lock", "5 failed logins from 192.0.2.99"); b.rn("run", now=T + 60 * 22)
-    check(t + "the flood itself gets nothing more out of that allowance: its next event waits", (b.ncalls(), b.qn()) == (21, 1), (b.ncalls(), b.qn()))
+    check(t + "the flood itself gets nothing more out of that allowance: its next event waits", (b.ncalls(), b.qn()) == (22, 1), (b.ncalls(), b.qn()))
     # ---- the allowance for critical events has an end too; lines of the release before count as ordinary ones
     b.reset(); b.nv(rnotify_ch="hook:1:1")
     wr(os.path.join(b.d, "sent"), "".join("%d\n" % (T - 100 - i) for i in range(20)) + "".join("%d c\n" % (T - 50 - i) for i in range(9)))
@@ -641,7 +644,7 @@ def case_pair(b):
     check(t + "five chats wrote to the bot; tgpair <code> answers with the one that sent exactly the code, its type and its name with the user name - "
               "not the newest chat, not a text that only holds the code, not a name or text made to look like a chat", r == "ok 4242 private Ann (@annx)", r)
     check(t + "the request is getUpdates on the bot's address, read from a root-only config; the token is not an argument",
-          'url = "https://api.telegram.org/bot123456:AAAA_bbbb/getUpdates"' in b.cfg(1) and not any("AAAA_bbbb" in a for a in b.args(1)), (b.cfg(1), b.args(1)))
+          'url = "https://api.telegram.org/bot123456:AAAA_bbbb/getUpdates?offset=-100"' in b.cfg(1) and not any("AAAA_bbbb" in a for a in b.args(1)), (b.cfg(1), b.args(1)))
     r = b.out("tgpair", "111111")
     check(t + "a code nobody sent: 'none'", r == "err none", r)
     n0 = b.ncalls(); res = []
@@ -784,12 +787,12 @@ int main(void)
         tb = out_of([os.path.join(cdir, "tab")]).splitlines()
         evs = {l.split()[1]: l.split()[2:] for l in tb if l.startswith("ev ")}
         sh_ev = dict(re.findall(r"^  ([a-z-]+)\)\s+EV_SEV=\d; EV_CLS=([cin]);", rn, re.M))
-        check("2 classes (C): header and script list the same 22 events with the same classes; six are critical, and none of those can be raised at will without a login "
+        check("2 classes (C): header and script list the same 23 events with the same classes; six are critical, and none of those can be raised at will without a login "
               "(Security Review x2, firewall reverted, watchdog critical, alert settings changed; warden-self at most once an hour)",
-              {k: v[0] for k, v in evs.items()} == sh_ev and len(sh_ev) == 22
+              {k: v[0] for k, v in evs.items()} == sh_ev and len(sh_ev) == 23
               and sorted(k for k, v in sh_ev.items() if v == "c") == ["alerts-changed", "fw-revert", "review-change", "review-seal", "warden-self", "watch-critical"], (evs, sh_ev))
-        check("2 classes (C): the notice of changed settings has no switch, the burst follows 'new device', the other 20 have their own",
-              evs.get("alerts-changed", ["", ""])[1] == "-" and evs.get("device-burst", ["", ""])[1] == "new-device"
+        check("2 classes (C): the notice of changed settings has no switch, the burst follows 'new device', a node address in use follows 'new node', the other 20 have their own",
+              evs.get("alerts-changed", ["", ""])[1] == "-" and evs.get("device-burst", ["", ""])[1] == "new-device" and evs.get("mesh-alias", ["", ""])[1] == "mesh-node"
               and sorted(k for k, v in evs.items() if v[1] == "own") == sorted(EV16), evs)
         sh_def = re.search(r"^EV_DEF=(\S+)$", rn, re.M)
         sh_lim = [re.search(r"^%s=(\d+)\b" % n, rn, re.M) for n in ("QMAX", "QIMP", "QINF")]
@@ -1026,8 +1029,8 @@ int main(int c, char **v)
           and 'snprintf(cmd, sizeof(cmd), RALERT_SH " job %llu tgpair %s >/dev/null 2>&1 &", id, code);' in cgi
           and cgi.index('strspn(code, "0123456789") != cl') < cgi.index('" job %llu tgpair %s') < cgi.index('doSystem("%s", cmd);')
           and '" tgpair 2>/dev/null"' not in cgi)
-    check("5 outside (httpd): a Save on the tab that changes the event list keeps the previous destinations for the notice too - the tab and the sender's record count the same four things",
-          'if (dchg || (was && !on) || strcmp(nvram_safe_get("rnotify_ch"), chs) || strcmp(nvram_safe_get("rnotify_ev"), ev))\n\t\t\tralert_keep_prev(cur);' in cgi)
+    check("5 outside (httpd): a Save on the tab that changes the event list keeps the previous destinations for the notice too - the tab and the sender's record count the same five things",
+          'if (dchg || (was && !on) || strcmp(nvram_safe_get("rnotify_ch"), chs) || strcmp(nvram_safe_get("rnotify_ev"), ev)\n\t\t    || strcmp(nvram_safe_get("rnotify_wo_excl"), xo))\n\t\t\tralert_keep_prev(cur);' in cgi)
 
     # ---- 5  the stock settings handler leaves the alert settings alone
     i0 = web.find("static int reaper_alert_key_refused(const char *name, const char *val)")
@@ -1130,7 +1133,7 @@ int main(int c, char **v)
             check("5 outside (httpd): nothing is written through a link the archive brought (a link named as the record, a link in place of the folder); "
                   "a router with no record (alerts off) carries nothing and the archive's files stay",
                   r2 == ("1|before\n", "keep\n") and r3 == ([], False) and r4 == (False, "1|archive\n"), (r2, r3, r4))
-    w0 = web.find("ralert_seen_carry(0);"); w1 = web.find('system("rm -rf /jffs/*");', w0); w2 = web.find("tar -xzf", w1); w3 = web.find("ralert_seen_carry(1);", w2)
+    w0 = web.find("ralert_seen_carry(0);"); w1 = web.find('rbk_jffs_wipe();', w0); w2 = web.find("tar -xzf", w1); w3 = web.find("ralert_seen_carry(1);", w2)
     check("5 outside (httpd): the restore keeps the record BEFORE it empties /jffs and puts it back right AFTER the archive is unpacked",
           0 < w0 < w1 < w2 < w3 and w3 - w2 < 120 and w1 - w0 < 900, (w0, w1, w2, w3))
     check("5 outside (rc): with alerts off the job is still started once when the sender's copy of the destinations is there (router mode only) - "
@@ -1187,7 +1190,7 @@ int main(int c, char **v)
     check("7b topic16 (page): the ntfy note explains the 16-character rule for a typed topic (RALR_89 after the topic hint) and the save names the refusal (RALR_90)",
           "{ch:'ntfy',name:'ntfy',hint:`<#RALR_15#> <#RALR_89#>`,f:[" in al and "eshort:`<#RALR_90#>`" in al and "else if(j&&j.ek==='short')why=AL_T.eshort;" in al)
     used = sorted(set(int(n) for n in re.findall(r"<#RALR_(\d+)#>", fw)))
-    check("6 pairing (page): the RALR strings the page uses are one unbroken run, now 0 to 98 (91: the first-save note, 2026-12-14; 92-97: block alerts, 98: mesh node, 2026-12-16)", used == list(range(99)), used[-5:])
+    check("6 pairing (page): the RALR strings the page uses are one unbroken run, now 0 to 101 (91: the first-save note, 2026-12-14; 92-97: block alerts, 98: mesh node, 2026-12-16; 99-101: excluded devices, 2026-12-22)", used == list(range(102)), used[-5:])
     if NODE and al:
         stub = r'''
 var els={};
@@ -1206,6 +1209,7 @@ function $(id){reg(root);if(!els[id])throw new Error('no element '+id);return el
 var root=mk('div');
 ['al_chs','al_evs','al_state','al_warn','al_msg','al_save'].forEach(function(i){var e=mk('div');e.id=i;root.appendChild(e);});
 ['al_en','al_detail'].forEach(function(i){var w=mk('span'),t=mk('span');t.id=i;t.className='tg';w.appendChild(t);root.appendChild(w);});
+var ReaperNames={refresh:function(){},byMac:function(m,d){return d;},macs:function(){return [];}};   // REAPER-ALERT-WOEXCL: the excluded devices' picker
 var document={createElement:mk},window={crypto:{getRandomValues:function(a){for(var i=0;i<a.length;i++)a[i]=(i*37+11)&255;}}};
 var REAPER_HTTPID='tok',AL_SRC={warden:'1',self:'1',dir:'both',dread:'1'},rvTimer=null,posts=[],gets=[];
 function rvLoad(){}

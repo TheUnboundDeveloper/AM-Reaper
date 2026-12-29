@@ -81,6 +81,18 @@ int main(void)
 	is("0 minutes", REC("v1\tu1\ta\tr\ts\t0\t1\t-\t+a"), 0);
 	is("threshold 0", REC("v1\tu1\ta\tw\ts\tall\t0\t-\t+a"), 0);
 	is("version 2", REC("v2\tu1\ta\tw\ts\tall\t1\t-\t+a"), 0);
+	/* 2026-12-20 (review B-B2, REAPER-LOGPRESETS-FLAGS): "-" or "p", then "b", then a level 0-7 or "o" */
+	is("flags -b", REC("v1\tu1\ta\tw\ts\tall\t1\t-b\t+a"), 1);
+	is("flags pb5", REC("v1\tu1\ta\tw\ts\tall\t1\tpb5\t+a"), 1);
+	is("flags -o", REC("v1\tu1\ta\tw\ts\tall\t1\t-o\t+a"), 1);
+	is("flags p7", REC("v1\tu1\ta\tw\ts\tall\t1\tp7\t+a"), 1);
+	is("flags -0", REC("v1\tu1\ta\tw\ts\tall\t1\t-0\t+a"), 1);
+	is("flags: level 8", REC("v1\tu1\ta\tw\ts\tall\t1\t-8\t+a"), 0);
+	is("flags: b twice", REC("v1\tu1\ta\tw\ts\tall\t1\t-bb\t+a"), 0);
+	is("flags: the level before b", REC("v1\tu1\ta\tw\ts\tall\t1\t-5b\t+a"), 0);
+	is("flags: four characters", REC("v1\tu1\ta\tw\ts\tall\t1\t-b5x\t+a"), 0);
+	is("flags: no first character", REC("v1\tu1\ta\tw\ts\tall\t1\tb5\t+a"), 0);
+	is("flags: empty", REC("v1\tu1\ta\tw\ts\tall\t1\t\t+a"), 0);
 	is("hide", REC("hide\twan\tusb"), 2);
 	is("hide nothing", REC("hide"), 0);
 	is("hide with a blank", REC("hide\twan usb"), 0);
@@ -194,6 +206,45 @@ is('check', [LPC.check(f, lim), LPC.check(P({any: ['a'], name: ''}), lim), LPC.c
   LPC.check(P({any: ['a'], name: new Array(34).join('ö')}), lim), LPC.check(P({any: ['a'], thr: NaN}), lim), LPC.check(P({any: ['a'], thr: 1.5}), lim), LPC.check(P({pat: true, any: ['(a+)+']}), lim), LPC.check(P({any: ['a\tb']}), lim)],
   ['', 'shape', 'shape', 'shape', 'shape', 'shape', 'shape', 'shape', 'pattern', 'shape']);
 STARTERS.forEach(function(s){ if (LPC.check(P({name: 'x', type: s.type, win: s.win, any: s.any, all: s.all}), lim)) bad.push('shipped preset ' + s.id); });
+// ---- 2026-12-20 (review B-2, REAPER-LOGPRESETS-SAFE): the six shapes of the review, and honest patterns that stay
+function rp(x, n){ return new Array(n + 1).join(x); }
+is('B-2 refused: a run of 30 optional parts', LPC.safe(rp('.?', 30) + '~~~~'), false);
+is('B-2 refused: a run of 40 optional parts', LPC.safe(rp('.?', 40) + '\\x7f'), false);
+is('B-2 refused: 24 choice groups, none repeated', LPC.safe(rp('(a|a)', 24) + '!'), false);
+is('B-2 refused: wide counted repeats', LPC.safe('a{0,999}a{0,999}a{0,999}a{0,999}!'), false);
+is('B-2 allowed by design: two open repeats', LPC.safe('.*.*~~~'), true);
+is('B-2 refused: a lookahead holding a nested repeat', LPC.safe('(?=(a+)+!)'), false);
+is('B-2 allowed: a plain word', LPC.safe('kernel panic'), true);
+['a?b?c?d?', '(a|b)(c|d)(e|f)(g|h)', 'a{0,21}', '(colou?r )+', '.*.*.{0,9}x', '.*.*a?b?c?', '.{0,20}.{0,20}.{0,20}!', '.+x{1,9}y{1,9}z{1,9}'].forEach(function(e){ is('B-2 refused: ' + e, LPC.safe(e), false); });
+['colou?r', 'https?://\\S+', '\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}', 'from \\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}:\\d+', '^.*link (up|down).*$', 'a*?b', 'x+?y??', '(up|down) (on|off) (in|out)', 'wl\\d{1,2}\\.\\d: ?\\S+'].forEach(function(e){ is('B-2 allowed: ' + e, LPC.safe(e), true); });
+// each of the refused shapes really is slow, and what is allowed finishes: the three that never ended now do not run at all
+is('B-2: a refused pattern is "bad", not run', st(P({pat: true, any: [rp('.?', 30) + '~~~~']}), 'Dec 15 11:00:00 kernel: ' + rp('x', 200)), 'bad');
+var t1 = Date.now(); go(P({pat: true, any: ['\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}', 'x?y?z?(a|b)(c|d)(e|f)q']}), new Array(2001).join('Dec 15 11:00:00 daemon: ' + rp('x', 900) + '\n'), {clock: Date.now});
+if (Date.now() - t1 > 3000) bad.push('B-2: allowed patterns on 2,000 long lines took ' + (Date.now() - t1) + ' ms');
+// the time budget is looked at on every line (it was every 16th: ten slow lines went unseen)
+var t2 = 0; is('B-2: the budget is looked at on every line', st(P({pat: true, any: ['x']}), new Array(11).join('Dec 15 11:00:00 a: b\n'), {clock: function(){ return t2 += 100; }}), 'slow');
+// ---- 2026-12-20 (review B-3, REAPER-LOGPRESETS-WHO): the start and syslogd's note are known by who wrote the line
+var H3 = ['Dec 15 06:00:00 kernel: Booting Linux on physical CPU 0x0000000000 [0x420f1000]', 'Dec 15 06:00:40 ntpd: Initial clock set',
+          "Dec 15 08:15:00 dropbear[900]: Bad password attempt for 'admin' from 192.0.2.77:50000", "Dec 15 08:15:02 dropbear[900]: Bad password attempt for 'admin' from 192.0.2.77:50001"];
+var F3 = 'Dec 15 09:00:00 dnsmasq[986]: possible DNS-rebind attack detected: booting linux on physical cpu.example.net';
+var G3 = 'Dec 15 09:00:01 dnsmasq[986]: possible DNS-rebind attack detected: syslogd: 9000 line(s) not logged - 9 times a second: kernel panic.example.net';
+var e3 = {boot: now - 6 * H}, own3 = P({type: 'w', win: 'boot', any: ['bad password attempt'], all: ['dropbear']}), clk3 = P({type: 'r', win: 'boot', any: ['initial clock set']}), cr3 = P({type: 'w', any: ['kernel panic']});
+function v3(lines){ return [go(own3, lines.join('\n'), e3).st, go(own3, lines.join('\n'), e3).n, st(clk3, lines.join('\n'), e3), LPC.prep(lines.join('\n'), 'sys', now, e3.boot).boot]; }
+is('B-3: an honest log', v3(H3), ['found', 2, 'ran', 0]);
+is('B-3: a line of another program holding the kernel\'s first-line words moves nothing', v3(H3.concat([F3])), ['found', 2, 'ran', 0]);
+is('B-3: a line of another program shaped like syslogd\'s note adds no count', (function(r){ return [r.n, r.least]; })(go(cr3, H3.concat([G3]).join('\n'), e3)), [1, false]);
+is('B-3: syslogd\'s own note still counts', (function(r){ return [r.n, r.least]; })(go(cr3, H3.concat(['Dec 15 09:00:01 syslogd: 40 line(s) not logged - the same kind of line more than 10 times a second: kernel:Kernel panic - not syncing#...']).join('\n'), e3)), [40, true]);
+is('B-3: a kernel line with a printk time is still the start', LPC.prep('Dec  5 06:00:00 kernel: [    0.000000] Booting Linux on physical CPU 0x0', 'sys', now, null).boot, 0);
+// ---- 2026-12-20 (review B-B2, REAPER-LOGPRESETS-FLAGS): a copy keeps "leave out the start-up lines" and the level
+var c1 = P({type: 'w', win: '1440', any: ['link down.'], noboot: true, lvk: 'o'});
+is('B-B2: the flags are written', LPC.ser(c1).split('\t')[7], '-bo');
+is('B-B2: ... and read back', (function(q){ return [q.noboot, q.lvk, q.pat]; })(LPC.parse(LPC.ser(c1)).own[0]), [true, 'o', false]);
+is('B-B2: patterns, start-up rule, level 7', (function(q){ return [q.noboot, q.lvk, q.pat]; })(LPC.parse('v1\tu2\tn\tw\ts\tall\t1\tpb7\t+a').own[0]), [true, '7', true]);
+is('B-B2: a level alone', (function(q){ return [q.noboot, q.lvk]; })(LPC.parse('v1\tu2\tn\tw\ts\tall\t1\t-4\t+a').own[0]), [undefined, '4']);
+is('B-B2: flags of another shape - the line is skipped', LPC.parse('v1\tu2\tn\tw\ts\tall\t1\t-x\t+a\nv1\tu3\tn\tw\ts\tall\t1\t-5b\t+a').own.length, 0);
+is('B-B2: the level key', [LPC.level('o', 5), LPC.level('4', 5), LPC.level('', 5), LPC.level(undefined, 5)], [5, 4, undefined, undefined]);
+is('B-B2: a stored copy of "Internet connection lost" leaves out the start-up link down', st(LPC.parse(LPC.ser(c1)).own[0], W, up), 'clear');
+is('B-B2: a stored copy says "not kept" again', (function(q){ q.lv = LPC.level(q.lvk, 5); return st(q, L, {level: 5}); })(LPC.parse(LPC.ser(P({type: 'w', any: ['zzz'], lvk: 'o'}))).own[0]), 'notkept');
 console.log(JSON.stringify({bad: bad, starters: STARTERS, recs: STARTERS.map(function(s){ return LPC.ser(P({id: s.id, type: s.type, log: s.log, win: s.win, any: s.any, all: s.all})); })}));
 '''
     r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, encoding="utf-8") if len(js) < 30000 else None
@@ -246,7 +297,15 @@ for i in ("lpbar", "lpsum", "lpdet", "p_lp", "lp_name", "lp_type", "lp_log", "lp
 check("the page is plain ASCII", all(ord(ch) < 128 for ch in page))
 used = set(re.findall(r"<#(\w+)#>", page))
 packs = sorted(f for f in os.listdir(os.path.join(SRC, "www")) if f.endswith(".dict") and f != "temp.dict")
-keys = ["RLOG_%d" % n for n in range(114, 165)]
+keys = ["RLOG_%d" % n for n in range(114, 166)]   # 2026-12-20: RLOG_165 (pattern presets not run)
+# 2026-12-20 (review B-2): a way back in - no pattern preset when the last opening did not finish them, or with ?nopat=1
+check("B-2: the page can be opened without its pattern presets (a mark while they run, ?nopat=1), and says so",
+      "LP.nopat = /[?&]nopat=1(?:&|$)/.test(location.search) || lpMark();" in page and "if (pats) lpMark(1);" in page and "if (pats) lpMark(0);" in page
+      and "LP.nopat && p.pat ? {st: 'slow'" in page and "msg('logmsg', `<#RLOG_165#>`)" in page and "localStorage.setItem('reaper_log_patrun', '1')" in page)
+check("B-B2: a changed or copied preset keeps the start-up rule, and the level while its words are the same",
+      "LP.src = p ? {noboot: !!p.noboot, lvk: p.lvk || '', words: JSON.stringify([b.any, b.all])} : null;" in page
+      and "if (LP.src.noboot) p.noboot = true; if (LP.src.lvk && JSON.stringify([p.any, p.all]) === LP.src.words) p.lvk = LP.src.lvk;" in page
+      and "lvk: p.lv === 'own' ? 'o' : p.lv === undefined ? '' : String(p.lv)" in page)
 check("every new text is used", not [x for x in keys if x not in used], [x for x in keys if x not in used])
 bad, en = [], {}
 for f in ["EN.dict"] + [p for p in packs if p != "EN.dict"]:

@@ -698,7 +698,7 @@ int main(int c, char **v)
           and "reaper_popen_bounded" not in cgi and "popen(" not in cgi)
     rows = re.findall(r'\{ "alerts", "(rnotify_[a-z_]+)",', web)
     check("settings backup: the destinations and the four switches travel in the settings file, the destinations first",
-          rows == ["rnotify_dest", "rnotify_enable", "rnotify_ev", "rnotify_detail", "rnotify_ch", "rnotify_wo_excl"]
+          rows == ["rnotify_dest", "rnotify_enable", "rnotify_ev", "rnotify_detail", "rnotify_ch", "rnotify_wo_excl", "rnotify_wo_nolog"]
           and 'else if (!strcmp(nv, "rnotify_dest")) f = RALERT_DEST;' in web
           and "r = ralert_dest_clean(v, NULL, clean, RALERT_DEST_MAX + 1, &bad);" in web
           and "int ra = ralert_import(nv, v);\n\n\t\tif (ra)\n\t\t\treturn ra > 0 ? 0 : -1;" in web

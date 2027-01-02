@@ -35,6 +35,8 @@ par = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "u
 covered = [k for k, v in par["fields"].items() if v == "covered"]
 missing = [k for k in covered if not re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(k), t[t.rfind("<script>"):])]
 check("every covered setting is named in the page script, rp.changed posts it (%d)" % len(covered), not missing, missing)
+# second review 2027-01-01 (F2-2; first review E-9): the Contrast panel is headed by its own text, not by the colour-blind one
+check("the Contrast panel has its own heading", '<div class="panel" id="p_hc">\n    <h2><#RADM_111#></h2>' in t and '<h2><#RADM_82#></h2>' not in t[t.index('id="p_hc"'):t.index('id="p_hc"') + 200])
 check("the form posts to start_apply.htm with its own page name", 'name="current_page" value="Reaper_System.asp"' in t and 'name="next_page" value="Reaper_System.asp"' in t)
 check("only changed settings are posted (rp.post with the diff) and the script is built per change",
       "rp.post(document.form, changed, script, wait, false)" in t and "if (has('ntpd_enable')) S.push('restart_dnsmasq');" in t
@@ -85,7 +87,7 @@ check("access-list switch shows nvram's state (r19 handed setChk a boolean that 
       "setChk('t_acl', isOn(NV.enable_acc_restriction) || isOn(NV.http_client));" in t and "setChk = rp.setChk" in t
       and "rp.setChk = function(id, on){ rp.q(id).checked = !!on; };" in rd(os.path.join(www, "reaper", "rp.js")))
 check("hidden rows post nothing: the WPS-button row only when shown; an unset switch is not an edit",
-      "if (shown('r_wpsbtn')){" in t and "if (was === '' && c[k] === '0' && /^t_/.test(FIELD_CTL[k] || '')) continue;" in t)
+      "if (shown('r_wpsbtn')){" in t and "if (was === '' && c[k] === '0' && (/^t_/.test(FIELD_CTL[k] || '') || k === 'reaper_hcmode')) continue;" in t)   # 2027-01-01: the Contrast selector too
 
 # tokens
 en = rd(os.path.join(www, "EN.dict"))

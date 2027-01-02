@@ -632,7 +632,7 @@ check("F-1 the DDNS page has the switch (label in a child span), loads it, saves
       and pg.find("c.reaper_realip = chk('t_realip');") < pg.find("if (!q('t_ddns').checked) return;") and "c.reaper_realip = chk('t_realip');" in pg
       and "if (changed.reaper_realip !== undefined) ddns = true;" in pg and "reaper_realip: 1};" in pg)
 check("F-1 the page says so when DDNS is on, the WAN address is private and the lookup is off",
-      'id="h_realip" style="display:none' in pg and "show('h_realip', q('t_ddns').checked && !q('t_realip').checked && ddnsWanPrivate());" in pg
+      '<div class="hint warn off" id="h_realip"' in pg and re.search(r'id="h_realip"[^>]*display:\s*none', pg) is None and "show('h_realip', q('t_ddns').checked && !q('t_realip').checked && ddnsWanPrivate());" in pg
       and "function ddnsWanPrivate(){" in pg)
 wwwd = os.path.join(SRC, "www")
 packs = sorted(f for f in os.listdir(wwwd) if re.match(r"^[A-Z]{2}\.dict$", f)) if os.path.isdir(wwwd) else []

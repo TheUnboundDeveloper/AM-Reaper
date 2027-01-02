@@ -11,6 +11,10 @@ path of the same tiles already skipped nodes (d.node); the router-mode path did 
 WHAT IT DOES. Runs the page's real pollClients() under node with a stand-in client list and checks the node is left out
 and everything else is bucketed as before.
 
+2026-12-31 (REAPER-SHELL-NODE-NOTCLIENT, field report GT-BE98): the top ribbon of every other page has a counter of its
+own, pollPills() in reaper_shell.asp, and the 12-06 change missed it: Clients 17 there, 15 on the Dashboard, with two
+nodes. The same stand-in list is run through that function too.
+
 Exit 0 pass, 1 fail, 77 skipped (no router tree - argv[1] or REAPER_ROUTER_SRC - or no node).
 """
 import json, os, re, shutil, subprocess, sys, tempfile
@@ -81,5 +85,41 @@ check(all(v[0] == 1 for v in vals.values()) and len({v[1] for v in vals.values()
 check(all(v[2] and v[2] != vals["EN"][2] for p, v in vals.items() if p != "EN") and vals["EN"][2] == "Whole mesh",
       "RDSH_130 is translated in the 24 other packs")
 check(not any(c in v[2] for v in vals.values() for c in "\"'`\\<>"), "RDSH_130 carries no quote, backtick, backslash or markup in any pack")
+# ---- 2026-12-31: the ribbon's own counter (reaper_shell.asp pollPills)
+shell = open(os.path.join(SRC, "www", "reaper_shell.asp"), encoding="utf-8", errors="replace").read()
+m = re.search(r"\n  function pollPills\(\)\{", shell)
+check(m is not None, "the shell's pollPills() is found")
+if m:
+    i = shell.index("{", m.end() - 1); d = 0
+    for j in range(i, len(shell)):
+        if shell[j] == "{": d += 1
+        elif shell[j] == "}":
+            d -= 1
+            if d == 0: break
+    pfn = shell[m.start():j + 1]
+    def pills(lst, cfg):
+        JS = ("var out={}, document={hidden:false};\nfunction $t(i,v){ out[i]=v; }\n"
+              "function XMLHttpRequest(){ this.open=function(m,u){ out.url=u; }; this.send=function(){ this.readyState=4; this.status=200;"
+              " this.responseText=JSON.stringify({get_clientlist:" + json.dumps(lst) + ",get_cfg_clientlist:" + json.dumps(cfg) + "});"
+              " this.onreadystatechange(); }; }\n" + pfn + "\npollPills();\nconsole.log(JSON.stringify(out));\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+            tf.write(JS)
+        try:
+            r = subprocess.run([NODE, tf.name], capture_output=True, text=True, timeout=30)
+        finally:
+            os.unlink(tf.name)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except Exception:
+            return {"err": r.stderr[-300:]}
+    two = dict(LIST); two["maclist"] = LIST["maclist"] + ["FF", "GG"]
+    two["FF"] = {"isOnline": "1", "isWL": "4", "amesh_isRe": "1"}      # a second node
+    two["GG"] = {"isOnline": "0", "isWL": "1", "amesh_isRe": "0"}      # a device that left
+    o = pills(two, [{}, {}, {}])
+    check(o.get("p_clients") == "4" and o.get("p_mesh") == "2",
+          "ribbon: 4 devices and 2 nodes online -> Clients 4, Mesh Nodes 2 (the nodes are not clients; got %s)" % o)
+    o = pills(nonode, [{}])
+    check(o.get("p_clients") == "4" and o.get("p_mesh") == "0", "ribbon: no node -> the count is unchanged (got %s)" % o)
+    check("get_clientlist()%3bget_cfg_clientlist()" in o.get("url", ""), "ribbon: still one request for both lists")
 print("\nall checks passed" if not fails else "\n%d failing" % len(fails))
 sys.exit(1 if fails else 0)

@@ -1,0 +1,398 @@
+From 85b1f8310e378aa76565b784cf7cb6e4f79e496d Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:27 -0500
+Subject: [PATCH] httpd: firewall log search, contrast levels, Aura switch, old
+ key exchange count
+
+- Find on the Firewall view reads both log files on the router: up to 8 words, behind sign-in and
+  the page token.
+- The contrast level and its style sheet reach the kept stock pages.
+- The Aura RGB tab has a switch of its own in the build.
+- The VPN Server page gets the number of 1024-bit key exchanges since the server started.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/httpd/reaper_inject.c |  49 +++++--
+ release/src/router/httpd/web.c           | 164 ++++++++++++++++++++---
+ 2 files changed, 181 insertions(+), 32 deletions(-)
+
+diff --git a/release/src/router/httpd/reaper_inject.c b/release/src/router/httpd/reaper_inject.c
+index 226cca06db6..b92f21ee949 100644
+--- a/release/src/router/httpd/reaper_inject.c
++++ b/release/src/router/httpd/reaper_inject.c
+@@ -228,6 +228,17 @@ extern int reaper_req_authed;	/* httpd.c: auth_check() passed for this request *
+ 	"<link rel=\"stylesheet\" href=\"/reaper/reaper_cb.css\">" \
+ 	"<script>document.documentElement.classList.add(\"cb\")</script>"
+ static const char RP_CB[] = REAPER_CB_BLOCK;
++/* REAPER-HCMODE (2026-12-31, owner): high-contrast mode, the same way: the sheet needs class "hc" on <html>, a Reaper page
++ * loads it by itself, a kept stock page gets it here. After the colour-blind block: with both on, html.hc.cb applies. */
++#define REAPER_HC_BLOCK \
++	"<link rel=\"stylesheet\" href=\"/reaper/reaper_hc.css\">" \
++	"<script>document.documentElement.classList.add(\"hc\")</script>"
++static const char RP_HC[] = REAPER_HC_BLOCK;
++/* REAPER-EDGES (2027-01-01): reaper_hcmode 2, stronger borders: the same sheet, class "edges" */
++#define REAPER_EDGES_BLOCK \
++	"<link rel=\"stylesheet\" href=\"/reaper/reaper_hc.css\">" \
++	"<script>document.documentElement.classList.add(\"edges\")</script>"
++static const char RP_EDGES[] = REAPER_EDGES_BLOCK;
+ static const char RP_LINK_CSS[] = REAPER_LINK_CSS;
+ static const char RP_NATIVE_JS[] = REAPER_NATIVE_JS;
+ static const char RP_ADDON_CSS[] = REAPER_ADDON_CSS;
+@@ -352,12 +363,12 @@ static const struct reaper_page_row { const char *name, *to; int shipped; } reap
+ 	{ "aimesh.asp", "Reaper_AiMesh.asp", 0 },
+ #if defined(RTCONFIG_AURALED)
+ 	/* REAPER-AURA-TAB (owner 2026-12-08): the stock light-effect page (the device-map frame and the page it frames) is
+-	 * replaced by Administration > System > Aura RGB. Both files still ship: the firmware sets ui_support "ledg" only
+-	 * while /www/light_effect/light_effect.html exists, and the tab shows on that. So they are shipped = 1 rows: on a
+-	 * router their addresses go to the tab, an AiMesh node keeps them. light_effect.html is the one .html row (see
+-	 * reaper_output()). */
+-	{ "router_light_effect.asp", "Reaper_System.asp?tab=aura", 1 },
+-	{ "light_effect.html", "Reaper_System.asp?tab=aura", 1 },
++	 * replaced by Administration > System > Aura RGB. REAPER-AURA-ANCHOR (owner 2026-12-31): neither file ships any
++	 * more. The tab shows on the build's own switch (web.c ej_reaper_aura), no longer on ui_support "ledg", which the
++	 * firmware sets only while /www/light_effect/light_effect.html exists. Both addresses go to the tab;
++	 * light_effect.html is the one shipped = 0 row with an .html name (see reaper_output()). */
++	{ "router_light_effect.asp", "Reaper_System.asp?tab=aura", 0 },
++	{ "light_effect.html", "Reaper_System.asp?tab=aura", 0 },
+ #endif
+ 	{ "amesh.asp", "Reaper_AiMesh.asp", 0 },	/* device-map/amesh.asp (start_apply.htm) */
+ 	{ "clients.asp", "Reaper_Devices.asp", 0 },	/* device-map/clients.asp (start_apply.htm) */
+@@ -1029,13 +1040,21 @@ void reaper_output(struct mime_handler *handler, char *file, FILE *conn_fp)
+ 				return;
+ 			}
+ 		}
+-		/* REAPER-AURA-TAB (2026-12-08): a stock .html page with a shipped = 1 row (light_effect.html, the frame of the
+-		 * light-effect page) goes to its Reaper page on a router as the .asp rows do. Every other row names an .asp,
+-		 * so no other .html can match. */
+-		else if (ext && !strcasecmp(ext, ".html") && !reaper_is_node()) {
+-			const char *to = reaper_gone_target(file, 1);
+-			if (to && reaper_inj_app && reaper_app_page(file))	/* REAPER-STOCKDOOR: the app's web view keeps its document */
+-				to = NULL;
++		/* A stock .html page with a row goes to its Reaper page on a router as the .asp rows do (REAPER-AURA-TAB,
++		 * 2026-12-08); a shipped = 2 row keeps its document for the app's web view.
++		 * REAPER-AURA-ANCHOR (2026-12-31): light_effect.html no longer ships - the first shipped = 0 row with an .html
++		 * name. Absent, its address answers with the stub on a router and on a node alike, as an absent .asp page
++		 * does. The table is asked first, so no other .html request pays the file test. */
++		else if (ext && !strcasecmp(ext, ".html")) {
++			const char *to = reaper_gone_target(file, 0);
++			if (to) {
++				if (reaper_is_node() && access(file, R_OK) == 0)
++					to = NULL;	/* a node with a file at that address: served as it is */
++			} else if (!reaper_is_node()) {
++				to = reaper_gone_target(file, 1);
++				if (to && reaper_inj_app && reaper_app_page(file))	/* REAPER-STOCKDOOR: the app's web view keeps its document */
++					to = NULL;
++			}
+ 			if (to) {
+ 				reaper_put_stub(conn_fp, to);
+ 				return;
+@@ -1085,6 +1104,10 @@ void reaper_output(struct mime_handler *handler, char *file, FILE *conn_fp)
+ 		}
+ 		if (reaper_req_authed && nvram_match("reaper_cbmode", "1"))	/* REAPER-CBMODE: palette + class */
+ 			RP_PUT(conn_fp, RP_CB);
++		if (reaper_req_authed && nvram_match("reaper_hcmode", "1"))	/* REAPER-HCMODE: the same */
++			RP_PUT(conn_fp, RP_HC);
++		if (reaper_req_authed && nvram_match("reaper_hcmode", "2"))	/* REAPER-EDGES */
++			RP_PUT(conn_fp, RP_EDGES);
+ 		{	/* B-1: the token hook, every mode, authenticated responses only, a plain token only */
+ 			const char *tk = nvram_get("http_id");
+ 			size_t tn = tk ? strlen(tk) : 0;
+diff --git a/release/src/router/httpd/web.c b/release/src/router/httpd/web.c
+index abf732b3e00..5001af4e520 100644
+--- a/release/src/router/httpd/web.c
++++ b/release/src/router/httpd/web.c
+@@ -21961,6 +21961,14 @@ static void reaper_alert_login(const char *ip, int wan)
+  * watchdog's own `mkdir -p` from cron. */
+ #define RVIEW_SH      "/tmp/reaper/rwatch.sh"
+ #define RVIEW_JSON    "/tmp/reaper/review.json"
++/* REAPER-REVIEW-CLOCK (field report 2026-12-31): the review compares watched files by the date text ls prints, which
++ * depends on the clock. Set = a time server set it (ntp_ready), or it plainly was set by hand (the unset clock starts
++ * years before 2026-01-01). rwatch waits on the same test (_rv_clock); Accept is refused until then, so a baseline
++ * with the wrong date text cannot be stored. */
++static int rview_clock_ok(void)
++{
++	return nvram_get_int("ntp_ready") == 1 || time(NULL) >= 1767225600;
++}
+ #define RVIEW_INV     "/tmp/reaper/review.inv"
+ #define RVIEW_LAST    "/tmp/reaper/review.last"
+ #define RVIEW_AUTH    "/tmp/reaper/review.auth"
+@@ -22864,6 +22872,7 @@ static void ralert_emit(FILE *stream)
+ 	ralert_jstr(stream, ralert_ev_ok(ev) ? ev : "");
+ 	websWrite(stream, ",\"xo\":");
+ 	ralert_jstr(stream, ralert_xo_ok(nvram_safe_get("rnotify_wo_excl")) ? nvram_safe_get("rnotify_wo_excl") : "");
++	websWrite(stream, ",\"xl\":%d", nvram_match("rnotify_wo_nolog", "1") ? 1 : 0);	/* REAPER-WARDEN-NOLOG */
+ 	websWrite(stream, ",\"evdef\":\"" RALERT_EV_DEF "\",\"ch\":");
+ 	ralert_jstr(stream, ralert_ch_ok(chs) ? chs : "");
+ 	websWrite(stream, ",\"d\":{");
+@@ -22923,6 +22932,8 @@ static int ralert_import(const char *nv, const char *v)
+ 		return ralert_ch_ok(v) ? 0 : -1;
+ 	if (!strcmp(nv, "rnotify_wo_excl"))
+ 		return ralert_xo_ok(v) ? 0 : -1;
++	if (!strcmp(nv, "rnotify_wo_nolog"))
++		return (!strcmp(v, "0") || !strcmp(v, "1")) ? 0 : -1;
+ 	if (strcmp(nv, "rnotify_dest"))
+ 		return 0;
+ 	cur = ralert_cur();
+@@ -22997,17 +23008,19 @@ do_reaper_alerts_cgi(char *url, FILE *stream)
+ 	}
+ 
+ 	if (!strcmp(action, "save")) {
+-		char *en = get_cgi("enable"), *dt = get_cgi("detail"), *ev = get_cgi("ev"), *chs = get_cgi("ch"), *d = get_cgi("d"), *xo = get_cgi("xo");
++		char *en = get_cgi("enable"), *dt = get_cgi("detail"), *ev = get_cgi("ev"), *chs = get_cgi("ch"), *d = get_cgi("d"), *xo = get_cgi("xo"), *xl = get_cgi("xl");
+ 		char *cur = NULL, *clean = NULL;
+-		int bad = 0, on, was, need, dchg, changed;
++		int bad = 0, on, was, need, dchg, changed, nolog;
+ 
+ 		if (!en || !dt || (strcmp(en, "0") && strcmp(en, "1")) || (strcmp(dt, "0") && strcmp(dt, "1"))
+-		    || !ralert_ev_ok(ev) || !ralert_ch_ok(chs) || (xo && !ralert_xo_ok(xo))) {
++		    || !ralert_ev_ok(ev) || !ralert_ch_ok(chs) || (xo && !ralert_xo_ok(xo))
++		    || (xl && strcmp(xl, "0") && strcmp(xl, "1"))) {
+ 			websWrite(stream, "{\"ok\":0,\"ek\":\"bad\"}");
+ 			return;
+ 		}
+ 		if (!xo)	/* a tab loaded before the update does not send it: keep the list */
+ 			xo = nvram_safe_get("rnotify_wo_excl");
++		nolog = xl ? *xl == '1' : nvram_match("rnotify_wo_nolog", "1") != 0;	/* REAPER-WARDEN-NOLOG: the same for its switch */
+ 		on = (*en == '1');
+ 		was = nvram_match("rnotify_enable", "1");
+ 		cur = ralert_cur();
+@@ -23033,7 +23046,8 @@ do_reaper_alerts_cgi(char *url, FILE *stream)
+ 		}
+ 		dchg = strcmp(cur, clean) != 0;
+ 		changed = dchg || on != was || strcmp(nvram_safe_get("rnotify_detail"), dt) || strcmp(nvram_safe_get("rnotify_ev"), ev)
+-			  || strcmp(nvram_safe_get("rnotify_ch"), chs) || strcmp(nvram_safe_get("rnotify_wo_excl"), xo);
++			  || strcmp(nvram_safe_get("rnotify_ch"), chs) || strcmp(nvram_safe_get("rnotify_wo_excl"), xo)
++			  || nolog != (nvram_match("rnotify_wo_nolog", "1") != 0);
+ 		if (!changed) {
+ 			websWrite(stream, "{\"ok\":1,\"changed\":0}");
+ 			goto done;
+@@ -23057,6 +23071,7 @@ do_reaper_alerts_cgi(char *url, FILE *stream)
+ 		nvram_set("rnotify_ch", chs);
+ 		if (strcmp(nvram_safe_get("rnotify_wo_excl"), xo))
+ 			nvram_set("rnotify_wo_excl", xo);
++		nvram_set("rnotify_wo_nolog", nolog ? "1" : "0");
+ 		nvram_commit();
+ 		if (on)
+ 			ralert_login_known(rbk_peer(), 1);	/* whoever saves this is not "a new address" */
+@@ -23185,8 +23200,8 @@ do_reaper_watch_cgi(char *url, FILE *stream)
+ 			int armed = en && lstat(RVIEW_BASE, &bs) == 0 && S_ISREG(bs.st_mode) && bs.st_size > 0;
+ 			/* 2026-11-21: and the state of the seal, so the pages can paint a changed / removed / unsealed
+ 			 * baseline before the first run after a boot (rwatch writes the same field into its report) */
+-			websWrite(stream, "{\"ok\":0,\"enabled\":%d,\"seal\":\"%s\",\"rwatch\":%d,\"armed\":%d,\"error\":\"no report yet\"}",
+-				  en, rview_seal_word[en ? rview_seal_state() : RVS_NONE], rw, armed);
++			websWrite(stream, "{\"ok\":0,\"enabled\":%d,\"seal\":\"%s\",\"rwatch\":%d,\"armed\":%d,\"clock\":%d,\"error\":\"no report yet\"}",
++				  en, rview_seal_word[en ? rview_seal_state() : RVS_NONE], rw, armed, rview_clock_ok());
+ 			return;
+ 		}
+ 		while ((rn = fread(rb, 1, sizeof(rb), rf)) > 0)
+@@ -23226,6 +23241,11 @@ do_reaper_watch_cgi(char *url, FILE *stream)
+ 			websWrite(stream, "{\"ok\":0,\"ek\":\"RFW_338\"}");
+ 			return;
+ 		}
++		if (!rview_clock_ok()) {	/* REAPER-REVIEW-CLOCK */
++			logmessage("review", "accept REFUSED: the clock of the router is not set yet, so the dates of the watched files cannot be recorded correctly - accept once the clock is set");
++			websWrite(stream, "{\"ok\":0,\"ek\":\"RFW_445\"}");
++			return;
++		}
+ 		fd = open(RVIEW_INV, O_RDONLY | O_NOFOLLOW);
+ 		if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+ 		    st.st_size <= 0 || st.st_size > RVIEW_INV_MAX) {
+@@ -27927,8 +27947,52 @@ fw_line_is_fwlog(const char *line)
+ #define RFW_CONFIRM_FLOOR	15
+ #define RFW_CONFIRM_CEIL	3600
+ 
++/* REAPER-FWLOG-FIND (field report 2026-12-31): the page loads the newest FW_DROPS_MAX lines and its Find box searched
++ * only those - on a router with steady inbound drops an outbound block was out of reach within the hour. With
++ * find=<words> the reader keeps only the lines that hold one of the words (the page's own rule: comma separated,
++ * any word, no case), so the answer is the newest FW_DROPS_MAX MATCHING lines of both files. Never more lines than
++ * before; the words are compared, never run or written anywhere. */
++#define FW_FIND_WORDS	8
++#define FW_FIND_LEN	64
++#define FW_FIND_MAX	256
++static int fw_find_words(const char *s, char w[FW_FIND_WORDS][FW_FIND_LEN])
++{
++	int n = 0;
++	size_t used = 0;
++
++	while (s && *s && n < FW_FIND_WORDS && used < FW_FIND_MAX) {
++		size_t l = 0;
++
++		while (*s == ' ' || *s == ',') { s++; used++; }
++		while (*s && *s != ',' && used < FW_FIND_MAX) {
++			if (l < FW_FIND_LEN - 1)
++				w[n][l++] = (*s >= 'A' && *s <= 'Z') ? *s + 32 : *s;
++			s++; used++;
++		}
++		while (l > 0 && w[n][l - 1] == ' ') l--;
++		w[n][l] = '\0';
++		if (l > 0) n++;
++	}
++	return n;
++}
++
++static int fw_line_wanted(const char *line, char w[FW_FIND_WORDS][FW_FIND_LEN], int nw)
++{
++	char low[FW_DROPS_LINE];
++	size_t i;
++	int k;
++
++	for (i = 0; line[i] && i < sizeof(low) - 1; i++)
++		low[i] = (line[i] >= 'A' && line[i] <= 'Z') ? line[i] + 32 : line[i];
++	low[i] = '\0';
++	for (k = 0; k < nw; k++)
++		if (strstr(low, w[k]))
++			return 1;
++	return 0;
++}
++
+ static void
+-fw_scan_syslog(const char *path, char *ring, int *head, int *count)
++fw_scan_syslog(const char *path, char *ring, int *head, int *count, char want[FW_FIND_WORDS][FW_FIND_LEN], int nw)
+ {
+ 	FILE *f;
+ 	char line[FW_DROPS_LINE];
+@@ -27937,6 +28001,7 @@ fw_scan_syslog(const char *path, char *ring, int *head, int *count)
+ 		return;
+ 	while (fgets(line, sizeof(line), f) != NULL) {
+ 		if (!fw_line_is_fwlog(line)) continue;
++		if (nw > 0 && !fw_line_wanted(line, want, nw)) continue;
+ 		strlcpy(ring + (size_t)(*head) * FW_DROPS_LINE, line, FW_DROPS_LINE);
+ 		*head = (*head + 1) % FW_DROPS_MAX;
+ 		if (*count < FW_DROPS_MAX) (*count)++;
+@@ -28446,6 +28511,8 @@ do_reaper_fw_cgi(char *url, FILE *stream)
+ 		 * heap not stack. */
+ 		char *ring = calloc(FW_DROPS_MAX, FW_DROPS_LINE);
+ 		int head = 0, count = 0, i;
++		char want[FW_FIND_WORDS][FW_FIND_LEN];	/* REAPER-FWLOG-FIND */
++		int nw = fw_find_words(get_cgi("find"), want);
+ 
+ 		if (!ring) {
+ 			websWrite(stream, "{\"ok\":0,\"error\":\"oom\"}");
+@@ -28454,19 +28521,19 @@ do_reaper_fw_cgi(char *url, FILE *stream)
+ 		/* 2026-11-08: the collector's ring while it runs, syslog for the limited-LOG fallback; the source in
+ 		 * use now is read last, so the ring ends holding the newest lines */
+ 		if (rfl_nflog()) {
+-			fw_scan_syslog(get_syslog_fname(1), ring, &head, &count);
+-			fw_scan_syslog(get_syslog_fname(0), ring, &head, &count);
+-			fw_scan_syslog(RFL_DIR "/prev.log", ring, &head, &count);
+-			fw_scan_syslog(RFL_DIR "/current.log", ring, &head, &count);
++			fw_scan_syslog(get_syslog_fname(1), ring, &head, &count, want, nw);
++			fw_scan_syslog(get_syslog_fname(0), ring, &head, &count, want, nw);
++			fw_scan_syslog(RFL_DIR "/prev.log", ring, &head, &count, want, nw);
++			fw_scan_syslog(RFL_DIR "/current.log", ring, &head, &count, want, nw);
+ 		} else {
+-			fw_scan_syslog(RFL_DIR "/prev.log", ring, &head, &count);
+-			fw_scan_syslog(RFL_DIR "/current.log", ring, &head, &count);
+-			fw_scan_syslog(get_syslog_fname(1), ring, &head, &count);
+-			fw_scan_syslog(get_syslog_fname(0), ring, &head, &count);
++			fw_scan_syslog(RFL_DIR "/prev.log", ring, &head, &count, want, nw);
++			fw_scan_syslog(RFL_DIR "/current.log", ring, &head, &count, want, nw);
++			fw_scan_syslog(get_syslog_fname(1), ring, &head, &count, want, nw);
++			fw_scan_syslog(get_syslog_fname(0), ring, &head, &count, want, nw);
+ 		}
+ 
+-		websWrite(stream, "{\"ok\":1,\"wlog\":%d,\"n\":%d,\"log\":",
+-			nvram_match("rwarden_log", "1") ? 1 : 0, count);
++		websWrite(stream, "{\"ok\":1,\"wlog\":%d,\"n\":%d,\"find\":%d,\"log\":",
++			nvram_match("rwarden_log", "1") ? 1 : 0, count, nw);
+ 		gk_json_esc(stream, nvram_safe_get("fw_log_x"));
+ 		websWrite(stream, ",\"lines\":\"");
+ 		for (i = 0; i < count; i++) {
+@@ -29711,7 +29778,7 @@ static const struct { const char *sect; const char *nv; size_t max; } rcfg_flags
+ 	{ "alerts", "rnotify_dest",    RALERT_DEST_MAX + 1 },
+ 	{ "alerts", "rnotify_enable",  2    }, { "alerts", "rnotify_ev",     512 },
+ 	{ "alerts", "rnotify_detail",  2    }, { "alerts", "rnotify_ch",     128 },
+-	{ "alerts", "rnotify_wo_excl", 512 },
++	{ "alerts", "rnotify_wo_excl", 512 }, { "alerts", "rnotify_wo_nolog", 2 },
+ 	/* 2026-10-26: the System Log's saved exclusions (a /jffs file, multi-line, rlogf_ok) */
+ 	{ "log",    "rlog_filter",     RLOGF_BYTES },
+ 	{ "log",    "rlog_presets",    RLOGP_BYTES },	/* REAPER-LOGPRESETS (2026-12-15): a /jffs file, rlogp_ok */
+@@ -29769,6 +29836,7 @@ static const struct { const char *sect; const char *nv; size_t max; } rcfg_flags
+ 	{ "misc",   "reaper_ap_isolate_lan", 2 },	/* 2026-11-19: AP Isolation of the main network: 0 Wi-Fi only, 1 Wi-Fi and LAN ports */
+ 	{ "misc",   "reaper_sdn_defer", 2 },	/* 2026-11-20: Network page - hold the Wi-Fi restart until Apply (REAPER-SDN-DEFER) */
+ 	{ "misc",   "reaper_cbmode", 2 },	/* 2026-11-26: Administration > System > Accessibility, colour-blind mode (REAPER-CBMODE) */
++	{ "misc",   "reaper_hcmode", 2 },	/* 2026-12-31: the same tab, high-contrast mode (REAPER-HCMODE) */
+ 	{ "misc",   "reaper_usb_nosuid", 2 },	/* review 2026-11-30 (E-2): Administration > System > USB, no setuid on USB volumes (REAPER-USB-NOSUID) */
+ 	/* 2026-11-20 (REAPER-DUT-REDIR): Tweaks > the login redirect's address (checked in rcfg_put) */
+ 	{ "misc",   "reaper_dut_redir_proto", 6 }, { "misc",   "reaper_dut_redir_host", 64 },
+@@ -40312,7 +40380,7 @@ struct mime_handler mime_handlers[] =
+     { "gundam.css", "text/css", no_cache, NULL, do_file, NULL },
+     { "icon.css", "text/css", no_cache, NULL, do_file, NULL },
+     { "index_style.css", "text/css", no_cache, NULL, do_file, NULL },
+-    { "light_effect.css", "text/css", no_cache, NULL, do_file, NULL },
++    /* REAPER-AURA-ANCHOR: "light_effect.css" row removed - the stock light-effect page set no longer ships (2026-12-31) */
+     { "main_login.css", "text/css", no_cache, NULL, do_file, NULL },
+     /* REAPER-UNUSED-CUT8: "networkMap.css" row removed - its last caller left with the stock UI (stage 5) */
+     /* REAPER-UNUSED-CUT8: "NM_style.css" row removed - its last caller left with the stock UI (stage 5) */
+@@ -53029,10 +53097,68 @@ ej_reaper_list_urls(int eid, webs_t wp, int argc, char_t **argv)
+ 	return ret;
+ }
+ 
++/* REAPER-AURA-ANCHOR (owner 2026-12-31): Administration > System > Aura RGB shows on this - the build's own switch.
++ * It showed on ui_support "ledg", which the firmware sets only while the stock light-effect page
++ * (/www/light_effect/light_effect.html) is on the router, so that page set kept shipping for a tab that never loads
++ * it. var RAURA = <% reaper_aura(); %>;  ->  {"on":1} on a build with Aura lighting, {} on every other.
++ * The zone count, Night Mode and the schedule limits stay in ui_support: the firmware reports those whether the
++ * page is there or not. */
++static int
++ej_reaper_aura(int eid, webs_t wp, int argc, char_t **argv)
++{
++#if defined(RTCONFIG_AURALED)
++	return websWrite(wp, "{\"on\":1}");
++#else
++	return websWrite(wp, "{}");
++#endif
++}
++
++/* REAPER-IPSEC-DH (owner 2027-01-01): how many IKE key exchanges ended on the 1024-bit group since strongSwan
++ * started. The VPN Server page shows the number beside the switch that allows that group, so the owner sees when
++ * no client needs it any more. Read from charon's own log line ("selected proposal: IKE:.../MODP_1024"), which it
++ * writes at its default level; the log starts anew with each start of strongSwan. <% reaper_ipsec_old(); %> is
++ * that number, or -1 when there is no log. */
++static int
++reaper_ipsec_old_count(FILE *fp)
++{
++	char line[512];
++	const char *p;
++	long seen = 0;
++	int n = 0;
++
++	while (seen++ < 400000 && fgets(line, sizeof(line), fp)) {
++		if ((p = strstr(line, "selected proposal: IKE:")) == NULL)
++			continue;
++		if ((p = strstr(p, "/MODP_1024")) == NULL || p[10] == '_')	/* MODP_1024_160 is another group */
++			continue;
++		n++;
++	}
++	return n;
++}
++
++static int
++ej_reaper_ipsec_old(int eid, webs_t wp, int argc, char_t **argv)
++{
++	FILE *fp;
++	int n;
++
++	/* 2027-01-01 (pre-release review D-6): the page shows the count only while the server is on - no read of the
++	 * whole log (it has no size limit while strongSwan runs) for a row that stays hidden */
++	if (!nvram_match("ipsec_server_enable", "1"))
++		return websWrite(wp, "-1");
++	if ((fp = fopen("/var/log/strongswan.charon.log", "r")) == NULL)
++		return websWrite(wp, "-1");
++	n = reaper_ipsec_old_count(fp);
++	fclose(fp);
++	return websWrite(wp, "%d", n);
++}
++
+ struct ej_handler ej_handlers[] = {
+ 	{ "nvram_get", ej_nvram_get},
+ 	{ "nvram_get_js", ej_nvram_get_js},	/* reaper 2026-10-26: a setting as a safe JS string literal */
+ 	{ "reaper_list_urls", ej_reaper_list_urls},	/* reaper 2026-11-02: built-in list addresses (Dreadwatch, Wallguard) */
++	{ "reaper_aura", ej_reaper_aura},	/* REAPER-AURA-ANCHOR 2026-12-31: the Aura RGB tab's own switch */
++	{ "reaper_ipsec_old", ej_reaper_ipsec_old},	/* REAPER-IPSEC-DH 2027-01-01: key exchanges on the 1024-bit group */
+ 	{ "wl_nvram_get", ej_wl_nvram_get},
+ 	{ "nvram_default_get", ej_nvram_default_get},
+ 	{ "nvram_match", ej_nvram_match},
+-- 
+2.25.1
+

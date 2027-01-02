@@ -1,0 +1,163 @@
+From 6aeaa8bea9800318bca456ce2597d7f315ad85f5 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:24 -0500
+Subject: [PATCH] bq16, bq16 pro: smarthaul no longer crashes on a node that
+ reports no MLO link
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/rc/smarthaul.c | 65 ++++++++++++++++++++++++-------
+ 1 file changed, 51 insertions(+), 14 deletions(-)
+
+diff --git a/release/src/router/rc/smarthaul.c b/release/src/router/rc/smarthaul.c
+index 48831b3fa12..cd409ccc224 100644
+--- a/release/src/router/rc/smarthaul.c
++++ b/release/src/router/rc/smarthaul.c
+@@ -142,9 +142,11 @@ void sh_ipc_receive(void* arg, int sockfd)
+     smarthaul_t *smarthaul = (smarthaul_t *)arg;
+ 
+ 	int length = 0;
++	int i;
+ 	char buf[2048];
+ 	memset(buf, 0, sizeof(buf));
+-	if ((length = read(sockfd, buf, sizeof(buf))) <= 0)
++	/* REAPER-SHFIX: one byte is kept for the end of the text (a full buffer had none) */
++	if ((length = read(sockfd, buf, sizeof(buf) - 1)) <= 0)
+ 	{
+ 		SMARTHAUL_ERROR("ipc read socket error!\n");
+ 		return;
+@@ -163,13 +165,17 @@ void sh_ipc_receive(void* arg, int sockfd)
+ 
+ 	if(eidObj) {
+ 		EID = safe_atoi(json_object_get_string(eidObj));
+-		for(handler = &SH_CFG_EVENTS[0]; handler->event_id > 0; handler++)
++		/* REAPER-SHFIX: the table has no end row, so the search stops at its last row
++		 * (for an id that is not in it the stock loop read on past the table) */
++		for (i = 0; i < (int)(sizeof(SH_CFG_EVENTS) / sizeof(SH_CFG_EVENTS[0])); i++)
+ 		{
+-			if (handler->event_id == EID)
+-			break;
++			if (SH_CFG_EVENTS[i].event_id == EID) {
++				handler = &SH_CFG_EVENTS[i];
++				break;
++			}
+ 		}
+ 
+-		if (handler == NULL || handler->event_id < 0)
++		if (handler == NULL)
+ 			SMARTHAUL_TRACE("no corresponding function pointer(%d)", EID);
+ 		else
+ 		{
+@@ -258,13 +264,25 @@ error:
+         return ret;
+ }
+ 
++/* REAPER-SHFIX: copy one text field of a message. A field that is missing gives an empty text
++ * (the stock code handed the field to snprintf() as its format, a missing one as a NULL format). */
++static void sh_json_str(json_object *obj, char *out, size_t len)
++{
++    const char *s = obj ? json_object_get_string(obj) : NULL;
++
++    snprintf(out, len, "%s", s ? s : "");
++}
++
+ int sh_sta_add(void *arg, char *data)
+ {
+     smarthaul_t *smarthaul = (smarthaul_t *)arg;
+     sh_dev_info_t *new_dev;
+     new_dev = calloc(1, sizeof(sh_dev_info_t));
++    if (new_dev == NULL)	/* REAPER-SHFIX */
++        return 0;
+ 
+     if(!sh_process_ipc_data(new_dev, data)){
++        free(new_dev);	/* REAPER-SHFIX: was not freed */
+         return 0;
+     }
+ 	sh_add_dev2list(smarthaul, new_dev);
+@@ -274,14 +292,21 @@ int sh_sta_add(void *arg, char *data)
+ }
+ 
+ int sh_sta_upd(void *arg, char *data)
+-{ 
++{
+     smarthaul_t *smarthaul = (smarthaul_t *)arg;
+     sh_repeater_node_t *curr;
+     sh_root_info_t* root_info = (sh_root_info_t *)smarthaul->dev_info;
+     sh_dev_info_t *new_dev;
+     new_dev = calloc(1, sizeof(sh_dev_info_t));
+     char new_mac[18], list_mac[18];
+-    sh_process_ipc_data(new_dev, data);
++    if (new_dev == NULL)	/* REAPER-SHFIX */
++        return 0;
++    /* REAPER-SHFIX: a message that names no node or no MLO link changes nothing: the node keeps
++     * the entry it has (the stock code ignored the result and went on with an empty record) */
++    if (!sh_process_ipc_data(new_dev, data)) {
++        free(new_dev);
++        return 0;
++    }
+ 
+     ether_etoa(new_dev->self_mac.octet, new_mac);
+     curr = root_info->rpt_list;
+@@ -291,6 +316,7 @@ int sh_sta_upd(void *arg, char *data)
+             SMARTHAUL_TRACE("Update mlo info of %s\n", new_mac);
+             if(!memcmp(&curr->mlo_info, &new_dev->mlo_info, sizeof(sh_mlo_info_t))){
+                 SMARTHAUL_TRACE("No info of %s need to update\n", new_mac);
++                free(new_dev);	/* REAPER-SHFIX: was not freed */
+                 return 1;
+             }
+             if (curr == active_bh){
+@@ -334,7 +360,7 @@ int sh_sta_del(void *arg, char *data)
+ 
+     json_object_object_get_ex(rootObj, "CFG", &cfgObj);
+     json_object_object_get_ex(cfgObj, "re_mac", &re_macObj);
+-    snprintf(del_mac, sizeof(del_mac), json_object_get_string(re_macObj));
++    sh_json_str(re_macObj, del_mac, sizeof(del_mac));	/* REAPER-SHFIX */
+     json_object_put(rootObj);
+ 
+     curr = root_info->rpt_list;
+@@ -400,25 +426,36 @@ int sh_process_ipc_data(sh_dev_info_t *new_dev, char *data)
+     json_object_object_get_ex(dev_infoObj, "map_unit", &map_unitObj);
+     json_object_object_get_ex(dev_infoObj, "mlo_link_info", &mlo_link_infoObj);
+ 
+-    snprintf(re_mac, sizeof(re_mac), json_object_get_string(re_macObj));
+-    ether_atoe(re_mac, new_dev->self_mac.octet);
+-    snprintf(mld_mac, sizeof(mld_mac), json_object_get_string(mld_macObj));
++    /* REAPER-SHFIX: a node whose multi-link uplink is down reports with no "mlo_link_info". The
++     * loop below then read through a NULL object and the program ended (field report 2026-12-30,
++     * BQ16). Such a message, and one that names no node, is refused: 0 = nothing to add or update. */
++    sh_json_str(re_macObj, re_mac, sizeof(re_mac));
++    if (strlen(re_mac) != 17 || !ether_atoe(re_mac, new_dev->self_mac.octet) ||
++        mlo_link_infoObj == NULL || !json_object_is_type(mlo_link_infoObj, json_type_object)) {
++        SMARTHAUL_ERROR("no node address or no mlo_link_info in the message\n");
++        json_object_put(rootObj);
++        return 0;
++    }
++    sh_json_str(mld_macObj, mld_mac, sizeof(mld_mac));
+     ether_atoe(mld_mac, new_dev->mlo_info.self_mld_addr.octet);
+     //char *map_wlc_unit = json_object_get_string(json_object_object_get(root, "map_unit"));
+     //idk where it should be for now
+ 
+     json_object_object_foreach(mlo_link_infoObj, key, value){
++        if (cnt >= MAX_MLO_LINKS)	/* REAPER-SHFIX: the record holds MAX_MLO_LINKS links */
++            break;
+         json_object_object_get_ex(value, "pap_bssid", &pap_bssidObj);
+         SMARTHAUL_TRACE("pap :%s\n", json_object_to_json_string(pap_bssidObj));
+-        snprintf(cap_bssid, sizeof(cap_bssid), json_object_get_string(pap_bssidObj));
++        sh_json_str(pap_bssidObj, cap_bssid, sizeof(cap_bssid));	/* REAPER-SHFIX */
+         ether_atoe(cap_bssid, new_dev->mlo_info.mlo_link_info[cnt].pap_bssid.octet);
+         new_dev->mlo_info.mlo_link_info[cnt].wlc_unit = safe_atoi(key);
+-        new_dev->mlo_info.mlo_link_info[cnt].link_id = cnt; 
+-        cnt++;    
++        new_dev->mlo_info.mlo_link_info[cnt].link_id = cnt;
++        cnt++;
+     }
+ 
+     new_dev->mlo_info.mlo_num_links = cnt;
+ 
++    json_object_put(rootObj);	/* REAPER-SHFIX: was never freed */
+     return cnt;
+ }
+ 
+-- 
+2.25.1
+

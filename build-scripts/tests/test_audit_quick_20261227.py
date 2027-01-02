@@ -99,8 +99,10 @@ txt = {x: re.findall(r"^RTWK_58=(.+)$", rd("www/" + x), re.M) for x in packs}
 n = {x: rd("www/" + x).count("\n") for x in packs}
 check("25 language packs carry the note once, translated, each naming HTTPS",
       len(packs) == 25 and all(len(v) == 1 and "HTTPS" in v[0] for v in txt.values()) and len({v[0] for v in txt.values()}) == 25)
-check("the packs have the same number of lines and the note is their last line",
-      len(set(n.values())) == 1 and all(rd("www/" + x).rstrip("\n").rsplit("\n", 1)[1].startswith("RTWK_58=") for x in packs), set(n.values()))
+at = {x: [i for i, l in enumerate(rd("www/" + x).split("\n")) if l.startswith("RTWK_58=")] for x in packs}
+check("the packs have the same number of lines and the note is on the same line in each (packs are read by line position)",
+      len(set(n.values())) == 1 and all(len(v) == 1 for v in at.values()) and len({v[0] for v in at.values() if v}) == 1,
+      (set(n.values()), {v[0] for v in at.values() if v}))
 check("no markup or script character in a translation", not any(re.search(r"[<>`\\]", v[0]) for v in txt.values()))
 login = rd("www/Main_Login.asp")
 check("the login page still moves only after the https address answered (what the note says)",

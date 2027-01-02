@@ -1190,7 +1190,7 @@ int main(int c, char **v)
     check("7b topic16 (page): the ntfy note explains the 16-character rule for a typed topic (RALR_89 after the topic hint) and the save names the refusal (RALR_90)",
           "{ch:'ntfy',name:'ntfy',hint:`<#RALR_15#> <#RALR_89#>`,f:[" in al and "eshort:`<#RALR_90#>`" in al and "else if(j&&j.ek==='short')why=AL_T.eshort;" in al)
     used = sorted(set(int(n) for n in re.findall(r"<#RALR_(\d+)#>", fw)))
-    check("6 pairing (page): the RALR strings the page uses are one unbroken run, now 0 to 101 (91: the first-save note, 2026-12-14; 92-97: block alerts, 98: mesh node, 2026-12-16; 99-101: excluded devices, 2026-12-22)", used == list(range(102)), used[-5:])
+    check("6 pairing (page): the RALR strings the page uses are one unbroken run, now 0 to 103 (91: the first-save note, 2026-12-14; 92-97: block alerts, 98: mesh node, 2026-12-16; 99-101: excluded devices, 2026-12-22; 102-103: kept out of the firewall log, 2026-12-31)", used == list(range(104)), used[-5:])
     if NODE and al:
         stub = r'''
 var els={};

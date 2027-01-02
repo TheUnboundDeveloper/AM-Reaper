@@ -1,0 +1,89 @@
+From 64b6e968fff7c37e77185cbc30a6aec1f62abfba Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:21 -0500
+Subject: [PATCH] security review: one check at a time, and none before the
+ clock is set
+
+- Two checks at once could list thousands of empty changes and drop settings from the baseline.
+- A check before the clock was set listed every watched file as changed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/rc/rwatch.c | 45 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/release/src/router/rc/rwatch.c b/release/src/router/rc/rwatch.c
+index b472e6e4613..f19f62a2bef 100644
+--- a/release/src/router/rc/rwatch.c
++++ b/release/src/router/rc/rwatch.c
+@@ -397,7 +397,7 @@ static void rwatch_gen(void)
+ 	  "  # the single-line settings in ONE guarded nvram read (_nvs, reaper_nv.h; review 2026-10-24 Q-A-6); a read\n"
+ 	  "  # that hung marks the walk failed, and the tick is skipped rather than report every setting removed\n"
+ 	  "  _ak=$(_rv_addkeys | tr '\\n' ' ')\n"
+-	  "  if _nvs $RV_NV_S $RV_WGP $_ak $RV_WIFI > $RV_TMP/review.nvs; then awk -F'\\t' -v A=\"$_ak\" 'BEGIN { n = split(A, a, \" \"); for (i = 1; i <= n; i++) h[a[i]] = 1 }\n"
++	  "  if _nvs $RV_NV_S $RV_WGP $_ak $RV_WIFI > $RV_TMP/review.nvs && [ \"$(wc -l < $RV_TMP/review.nvs | tr -d ' ')\" = \"$(set -- $RV_NV_S $RV_WGP $_ak $RV_WIFI; echo $#)\" ]; then awk -F'\\t' -v A=\"$_ak\" 'BEGIN { n = split(A, a, \" \"); for (i = 1; i <= n; i++) h[a[i]] = 1 }\n"
+ 	  "      $1 !~ /^wgs[12]_c[0-9]+_/ && $1 !~ /^wl[0-9](\\.[0-9])?_(bss_enabled|auth_mode_x|wep_x)$/ && !($1 in h) { print \"N\\t\" $1 \"\\t\" $2 }' $RV_TMP/review.nvs\n"
+ 	  "    for k in $_ak; do v=$(awk -F'\\t' -v k=\"$k\" '$1 == k { print $2; exit }' $RV_TMP/review.nvs); [ -n \"$v\" ] && v=$(printf '%s' \"$v\" | md5sum | cut -d' ' -f1); printf 'N\\t%s\\t%s\\n' \"$k\" \"$v\"; done\n"
+ 	  "    _wp=$(awk -F'\\t' '$1 ~ /^wgs[12]_c[0-9]+_/ && $2 != \"\"' $RV_TMP/review.nvs); [ -n \"$_wp\" ] && _wp=$(printf '%s\\n' \"$_wp\" | md5sum | cut -d' ' -f1); printf 'N\\twgs_peers\\t%s\\n' \"$_wp\"\n"
+@@ -683,8 +683,47 @@ static void rwatch_gen(void)
+ 	  "  _rsf=\"$(_rv_fp)\"; [ ${#_rsf} = 64 ] || return 0\n"
+ 	  "  nvram set \"$RV_SEAL=$_rsf $(date +%s) rwatch\" && nvram commit\n"
+ 	  "}\n"
++	  "# REAPER-REVIEW-LOCK (field report 2026-12-31): ONE check at a time. Accept and Check now start a check of their\n"
++	  "# own (rwatch.sh review) while the five-minute check may be running; both used the same working files, so one\n"
++	  "# read what the other had half written (3628 empty rows, 129 settings retired). EVERY check waits for the lock\n"
++	  "# and then does its work (owner 2026-12-31): none is skipped because another one runs. _rv_lock <seconds>:\n"
++	  "# 0 = the lock is held; 1 = another check still held it after that many seconds (a hung check must not stop\n"
++	  "# every later one for good: the caller says so and does not run); 2 = no lock can be had here (the file\n"
++	  "# cannot be made, or there is no flock) - the caller runs without one, as before this change. Nothing here\n"
++	  "# can end the script: the file is tried in a subshell first. BusyBox flock has no wait option, so the wait is\n"
++	  "# a loop. The lock is given back before its descriptor is closed, so a program this check started cannot keep it.\n"
++	  "_rv_lock() {\n"
++	  "  ( : >> $RV_TMP/review.lock ) 2>/dev/null || return 2\n"
++	  "  exec 7>>$RV_TMP/review.lock\n"
++	  "  _lw=0\n"
++	  "  while :; do\n"
++	  "    flock -n 7 2>/dev/null; _lr=$?\n"
++	  "    [ \"$_lr\" = 0 ] && return 0\n"
++	  "    [ \"$_lr\" = 1 ] || { exec 7>&-; return 2; }\n"
++	  "    [ \"$_lw\" -ge \"$1\" ] && { exec 7>&-; return 1; }\n"
++	  "    sleep 1; _lw=$((_lw + 1))\n"
++	  "  done\n"
++	  "}\n"
++	  "# REAPER-REVIEW-CLOCK (field report 2026-12-31): watched files are compared by the date text ls prints, and that\n"
++	  "# text depends on the clock of the router - a check before the clock was set listed every watched file as\n"
++	  "# changed. The clock counts as set once a time server set it (ntp_ready), or when it plainly was set by hand:\n"
++	  "# the unset clock starts years before 2026. RV_CLOCK is for the tests.\n"
++	  "_rv_clock() { case \"$RV_CLOCK\" in 1) return 0;; 0) return 1;; esac; [ \"$(_nv ntp_ready)\" = 1 ] || [ \"$(date +%Y)\" -ge 2026 ]; }\n"
+ 	  "_rv_run() {\n"
++	  "  if [ \"$_rv_in\" != 1 ] && [ \"$(_nvc rwatch_review)\" = 1 ]; then\n"	/* REAPER-REVIEW-LOCK: the first call takes the lock and calls back; switched off = no lock, the clean-up below */
++	  "    _rvlt=${RV_LW:-180}; _rv_lock \"$_rvlt\"; _rvlk=$?\n"	/* RV_LW is for the tests */
++	  "    if [ \"$_rvlk\" = 1 ]; then logger -p user.warning -t rwatch \"security review: another check did not end in $_rvlt s - this one was not run\"; return 0; fi\n"
++	  "    _rv_in=1; _rv_run; _rv_in=0\n"
++	  "    [ \"$_rvlk\" = 0 ] && { flock -u 7; exec 7>&-; }\n"
++	  "    return 0\n"
++	  "  fi\n"
++	  "  [ \"$(_nvc rwatch_review)\" = 1 ] || rm -f $RV_TMP/review.clock\n"	/* 2027-01-01 (C-11): the lock file stays - a check that still runs holds it */
+ 	  "  if [ \"$(_nvc rwatch_review)\" != 1 ]; then rm -f $RV_TMP/review.json $RV_TMP/review.last $RV_TMP/review.seal $RV_TMP/review.inv $RV_TMP/review.diff $RV_TMP/review.live $RV_TMP/review.addr $RV_TMP/review.auth $RV_TMP/auth.cur $RV_TMP/auth.seen $RV_TMP/review.wwfs $RV_TMP/wwfs.said $RV_TMP/review.wwt $RV_TMP/wwt.said $RV_TMP/review.ww $RV_TMP/ww.said 2>/dev/null; return 0; fi\n"
++	  "  if ! _rv_clock; then\n"	/* REAPER-REVIEW-CLOCK: one line while it waits, then nothing until the clock is set */
++	  "    [ -f $RV_TMP/review.clock ] || { : > $RV_TMP/review.clock; logger -p user.warning -t rwatch \"security review: waiting for the router's clock to be set - no check runs until then\"; }\n"
++	  "    return 0\n"
++	  "  fi\n"
++	  "  rm -f $RV_TMP/review.clock\n"
+ 	  "  _rv_seal_get; _rvt=0; [ \"$_rss\" = ok ] && _rvt=1\n"	/* REAPER-REVIEW-LIVE: "off" rows come from a trusted baseline only */
+ 	  "  _rv_inv > $RV_TMP/review.inv.tmp 2>/dev/null && mv -f $RV_TMP/review.inv.tmp $RV_TMP/review.inv || return 0\n"
+ 	  "  _rv_auth\n"
+@@ -697,6 +736,10 @@ static void rwatch_gen(void)
+ 	  "  _rv_seal_log\n"
+ 	  "  _rb=$_rsb; _ra=0; [ \"$_rss\" = ok ] && _ra=1; _rw=0\n"
+ 	  "  if [ \"$_rb\" = 1 ]; then _rv_diff \"$RV_BASE\" $RV_TMP/review.inv; else awk '{print \"new\\t\" $0}' $RV_TMP/review.inv; fi | tr -d '\\000-\\010\\013-\\037\\177' > $RV_TMP/review.diff\n"
++	  /* REAPER-REVIEW-LOCK (2026-12-31): Accept (httpd) writes a new baseline without this lock. When that happened
++	   * since this check read the seal, nothing of this check may go into the new baseline: stop here - the check
++	   * that Accept started is waiting for the lock and does the work again. */
++	  "  [ \"$(_nv $RV_SEAL)\" = \"$_rsl\" ] || return 0\n"
+ 	  /* REAPER-REVIEW-WATCH-MORE: the list files this firmware began to watch are adopted as they stand in the ONE pass that
+ 	   * adopts the marker setting rwatch_review_lists (a baseline from an older firmware lacks it) - before the
+ 	   * setting adoption below takes the marker in. From then on a new or edited list file is a change. */
+-- 
+2.25.1
+

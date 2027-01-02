@@ -1,0 +1,599 @@
+From facf30ba647dff2393a1ac527fad6cb74818cbf6 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:19 -0500
+Subject: [PATCH] gatekeeper: rules rebuilt without taking them down first
+ (REAPER-GK-NOTEAR)
+
+- The rule script goes from what is live to what is wanted: one restore for the filter table, one
+  for nat, and a second bridge chain that is built beside the first and then takes its name.
+- One run of the script at a time; the teardown waits for a live run, and a run whose script was
+  withdrawn ends without touching a table.
+- The waiting page's admit rule is not put back in "allow by default".
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/gkd/gkd.c       |   8 +-
+ release/src/router/rc/gatekeeper.c | 327 ++++++++++++++++++++++-------
+ 2 files changed, 251 insertions(+), 84 deletions(-)
+
+diff --git a/release/src/router/gkd/gkd.c b/release/src/router/gkd/gkd.c
+index 46506982bf6..3b18dd62aba 100644
+--- a/release/src/router/gkd/gkd.c
++++ b/release/src/router/gkd/gkd.c
+@@ -742,7 +742,7 @@ static void heal_networks(void)
+ 	/* security review 2026-08-22: the nvram reads happen HERE (libnvram from a
+ 	 * daemon, same as every other gkd read), not in the root shell snippet -
+ 	 * a bare `nvram get` in a generated script is the v2.6.1 rule violation. */
+-	snprintf(nvbuf, sizeof(nvbuf), "GKCAP=%d; HTTPEN=%d; ", nvram_get_int("gk_captive"), nvram_get_int("http_enable"));
++	snprintf(nvbuf, sizeof(nvbuf), "GKCAP=%d; HTTPEN=%d; GKDEF=%d; ", nvram_get_int("gk_captive"), nvram_get_int("http_enable"), nvram_get_int("gk_default"));
+ 	snprintf(cmd, sizeof(cmd), "%s%s", nvbuf,
+ 	          "IFS_=\"$(cat " GK_DIR "/ifs 2>/dev/null)\"; MISS=\"\"; "
+ 	          "EX_=\"$(cat " GK_DIR "/exempt 2>/dev/null)\"; "	/* reaper 2026-11-10: Guest Portal bridges are left unhooked on purpose */
+@@ -751,7 +751,7 @@ static void heal_networks(void)
+ 	          "ip -4 addr show dev $B 2>/dev/null | grep -q inet || continue; "
+ 	          "case \" $IFS_ \" in *\" $B \"*) ;; *) MISS=\"$MISS $B\";; esac; done; "
+ 	          "echo \"MISS=$MISS\"; "
+-	          "if iptables -nL SDN_FI >/dev/null 2>&1 && [ \"$GKCAP\" != 0 ] && [ \"$HTTPEN\" != 0 ]; then "
++	          "if iptables -nL SDN_FI >/dev/null 2>&1 && [ \"$GKCAP\" != 0 ] && [ \"$HTTPEN\" != 0 ] && [ \"$GKDEF\" != 1 ]; then "	/* 2027-01-01 (C-6): as sdnfi.sh */
+ 	          "iptables -nL SDN_FI 2>/dev/null | grep -q 'ctstate DNAT' && echo SDNFI=ok || echo SDNFI=missing; else echo SDNFI=n/a; fi; "
+ 	          "CUR=\"$(for B in $IFS_; do ip -6 addr show dev $B scope global 2>/dev/null | awk '/inet6/{print $2}'; done | sort -u | tr '\\n' ' ')\"; "
+ 	          "[ \"$CUR\" = \"$(cat " GK_DIR "/v6pfx 2>/dev/null)\" ] && echo V6=same || echo V6=changed");
+@@ -910,8 +910,8 @@ static void self_heal(void)
+ 	/* start_firewall rebuilds iptables wholesale (user chains deleted) and
+ 	 * start_lan/lan_up/restart_wireless/setup_dnsmq/wanduck run a full
+ 	 * "ebtables -F" (chains survive but EMPTY, hook rules gone) - so test
+-	 * the iptables CHAIN but the ebtables HOOK RULE. apply.sh is a full
+-	 * teardown+rebuild, safe to re-run.
++	 * the iptables CHAIN but the ebtables HOOK RULE. apply.sh is idempotent
++	 * (no teardown since REAPER-GK-NOTEAR), safe to re-run.
+ 	 *
+ 	 * reaper v1.7.3: also maintains /tmp/gk/chains.ok - the "armed" stamp the
+ 	 * status CGI reports to the UI - and logs only the armed<->unarmed
+diff --git a/release/src/router/rc/gatekeeper.c b/release/src/router/rc/gatekeeper.c
+index de9c419e771..b8a673a62ab 100644
+--- a/release/src/router/rc/gatekeeper.c
++++ b/release/src/router/rc/gatekeeper.c
+@@ -30,8 +30,8 @@
+  *     that IP alone), else a LAN-hosted resolver (AdGuard/Pi-hole) is
+  *     sealed off and "internet only" has no working DNS. See gk_emit_mac.
+  *
+- * The rule set is written to /tmp/gk/apply.sh (idempotent: full teardown
+- * then rebuild) so gkd can self-heal after a firewall or wireless restart
++ * The rule set is written to /tmp/gk/apply.sh (idempotent; no teardown since
++ * 2027-01-01, REAPER-GK-NOTEAR: each table goes from what is live to what is wanted) so gkd can self-heal after a firewall or wireless restart
+  * flushes the tables. The flow accelerator is flushed on every apply so
+  * already-offloaded flows re-traverse the fresh rules.
+  *
+@@ -63,10 +63,15 @@
+  * a held device's port 53 there, so the OS captive probe still resolves to the
+  * router (the sign-in sheet still appears) and nothing else can be learned or
+  * tunnelled. Known MACs RETURN from REAPER_GKN before the redirect. The conf is
+- * written beside apply.sh, the process is (re)started by apply.sh itself and
+- * reaped by the teardown, gkd restarts a dead one (heal_sink). 5353 is mDNS. */
++ * written beside apply.sh, the process is started by apply.sh itself (and left
++ * alone while it runs from the same conf, REAPER-GK-NOTEAR), stopped by the
++ * teardown of a stop, gkd restarts a dead one (heal_sink). 5353 is mDNS. */
+ #define GK_SINK_CONF GK_DIR "/sink.conf"
+ #define GK_SINK_PID  GK_DIR "/sink.pid"
++/* REAPER-GK-NOTEAR (2027-01-01): the conf the running sinkhole was started with (apply.sh leaves a running one alone
++ * while sink.conf still equals it), and the bridge rule list of the last whole load (_gk_ebt). */
++#define GK_SINK_RUN  GK_DIR "/sink.run"
++#define GK_EBT_LAST  GK_DIR "/ebt.last"
+ #define GK_SINK_PORT "5300"
+ /* The sinkhole runs as GK_SINK_BIN, a symlink to the real dnsmasq inside root's
+  * own /tmp/gk, exec'd by that path. r3 metal (2026-10-20): every full dnsmasq
+@@ -278,7 +283,8 @@ static void gk_gen_sdnfi(void)
+ 		   "R=\"-m conntrack --ctstate DNAT -d $LANIP -p tcp --dport 80 -j ACCEPT\"\n"
+ 		   "iptables -nL SDN_FI >/dev/null 2>&1 || exit 0\n"
+ 		   "while iptables -D SDN_FI $R 2>/dev/null; do :; done\n"
+-		   "[ \"$(_nv gk_enable)\" = 1 ] && [ \"$(_nv gk_captive)\" != 0 ] && [ \"$(_nv http_enable)\" != 0 ] && iptables -I SDN_FI 1 $R\n"
++		   /* 2027-01-01 (pre-release review C-6): only while unknown devices are held - "allow by default" has no waiting page */
++		   "[ \"$(_nv gk_enable)\" = 1 ] && [ \"$(_nv gk_default)\" != 1 ] && [ \"$(_nv gk_captive)\" != 0 ] && [ \"$(_nv http_enable)\" != 0 ] && iptables -I SDN_FI 1 $R\n"
+ 		   "exit 0\n");
+ 	fclose(f);
+ 	chmod(GK_DIR "/sdnfi.sh.tmp", 0700);
+@@ -346,9 +352,13 @@ static void gk_gen_sink(const char *gkifs)
+  * 1 s, then KILL (which no mask can hold off). The command line matched is the
+  * GK_SINK_BIN one. No '%' in here - the macro is spliced into an fprintf format
+  * in gk_gen_apply. */
+-#define GK_SINK_KILL \
++/* REAPER-GK-NOTEAR: two parts. GK_SINK_PIDS leaves the pids of the running sinkhole in $_sp (empty = none) - apply.sh
++ * asks with it whether the instance can stay; GK_SINK_KILL is the stop as before. */
++#define GK_SINK_PIDS \
+ 	"_sp=; for _f in $(grep -l -F " GK_SINK_CONF " /proc/[0-9]*/cmdline 2>/dev/null); do " \
+-	"[ \"$(tr '\\000' ' ' < $_f 2>/dev/null)\" = \"" GK_SINK_BIN " -C " GK_SINK_CONF " \" ] && _sp=\"$_sp $(echo $_f | cut -d/ -f3)\"; done; " \
++	"[ \"$(tr '\\000' ' ' < $_f 2>/dev/null)\" = \"" GK_SINK_BIN " -C " GK_SINK_CONF " \" ] && _sp=\"$_sp $(echo $_f | cut -d/ -f3)\"; done; "
++#define GK_SINK_KILL \
++	GK_SINK_PIDS \
+ 	"if [ -n \"$_sp\" ]; then kill $_sp 2>/dev/null; _i=0; while [ $_i -lt 5 ]; do _a=; " \
+ 	"for _p in $_sp; do kill -0 $_p 2>/dev/null && _a=1; done; [ -z \"$_a\" ] && break; usleep 200000 2>/dev/null; _i=$((_i+1)); done; " \
+ 	"kill -9 $_sp 2>/dev/null; fi; rm -f " GK_SINK_PID "\n"
+@@ -425,6 +435,9 @@ static void gk_emit_relist(FILE *f)
+   "iptables()  { case \" $* \" in *\" -A \"*|*\" -I \"*) _rt_add /usr/sbin/iptables \"$@\";;  *) /usr/sbin/iptables \"$@\";; esac; }\n" \
+   "ip6tables() { case \" $* \" in *\" -A \"*|*\" -I \"*) _rt_add /usr/sbin/ip6tables \"$@\";; *) /usr/sbin/ip6tables \"$@\";; esac; }\n"
+ 
++#define GK_SH_EBT_WRAPPER \
++  "ebtables()  { case \" $* \" in *\" -A \"*|*\" -I \"*) _rt_add /usr/sbin/ebtables \"$@\";;  *) /usr/sbin/ebtables \"$@\";; esac; }\n"
++
+ /* Batch B (2026-11-05, code review 2026-08-18 section 2.1): the build used to be one iptables process per rule -
+  * five per approved device, ~15 per internet-only device plus its per-network DNS and v6-prefix rules, two more per
+  * AiMesh MAC, ~20 for the quarantine tail - each a full read-modify-write of the table, on every restart_gk, gkd
+@@ -432,42 +445,179 @@ static void gk_emit_relist(FILE *f)
+  * While the chains are built, iptables/ip6tables are shadowed by a shim that COLLECTS -N/-A, per stack AND per
+  * table (filter: REAPER_GKF/GKI; nat: REAPER_GKN), into files - files, not shell variables, so a pipeline subshell
+  * can add too. _gk_commit then hands each payload to <tool>-restore --noflush, which rebuilds only the chains it
+- * declares (a declared chain is created, or flushed if it survived the teardown) and leaves every other chain
++ * declares (a declared chain is created, or emptied and refilled inside the commit) and leaves every other chain
+  * alone. If a payload is refused - one bad line refuses the whole table - it is logged once and replayed rule by
+  * rule through _rt_add, i.e. exactly the old path: each rule that still fails is retried, logged and counted in
+- * GK_FAIL (gkd heal_lost_rules) as before. ebtables (REAPER_GK) is a different tool and stays per rule.
+- * Any other verb passes straight through. The shim and the commit carry '%': fputs only. */
++ * GK_FAIL (gkd heal_lost_rules) as before.
++ * Any other verb passes straight through. The shim and the commit carry '%': fputs only.
++ *
++ * REAPER-GK-NOTEAR (2027-01-01; review 2026-12-13 C1). apply.sh began with a teardown: every jump out, every chain
++ * emptied and removed, the sinkhole stopped - and only then the build. Measured on a router (36 bridge rules, 102
++ * forward rules): no Gatekeeper rule in the filter table for 4.4 s of every firewall restart (the jumps come back
++ * with the one hook.sh run at the end of the firewall tail, REAPER-HOOK-ONCE) and for 2 s of every Approve / Block,
++ * none in the bridge and nat tables for 1.7 s. A held or blocked device passed in that time. There is no teardown
++ * any more; each table goes from what is live to what is wanted:
++ *   filter  a declared chain is emptied and refilled inside the commit; the jumps into it are hook.sh's and stay.
++ *           The shim swallows -F. The build's "-N X; -F X" is run as written only by a copy of the script with
++ *           the shim taken out (the per-rule reference of test_batchB_2026_11_05.py); the replay of a refused
++ *           load issues its own -N / -F from the header file.
++ *   nat     the same, and the PREROUTING jumps ride in the commit: one -D per jump that is there now (read a moment
++ *           before the load), then one -I per bridge. The file kept for gk_nat_reassert() stays in its from-nothing
++ *           form: after the nat table was replaced there is nothing to delete, and a -D that finds nothing refuses
++ *           the whole load.
++ *   bridge  this ebtables has no restore. The shim collects the REAPER_GK rules into a list and _gk_ebt decides:
++ *           the list is the one last loaded, the chain holds that many rules and its jumps head FORWARD, one per
++ *           bridge - nothing is written (every firewall restart: it never touches the bridge table). Else the rules
++ *           are built in REAPER_GK2, beside the chain in force; its jumps go in at the head, then the old jumps and
++ *           the old chain go, then the new chain takes the name (ebtables -E; the jumps follow the chain - tried on
++ *           a router 2027-01-01). For a few calls both chains are in force, the new one first; never neither.
++ * A refused payload is tried once more (this iptables has no lock: another writer is the usual cause) and only then
++ * replayed rule by rule - that path does empty a chain that is in use, and its log line says which table. */
+ #define GK_SH_BATCH_BEGIN \
+   "GKB=" GK_DIR "/batch; rm -f \"$GKB\".*\n" \
+   "_gkq() { _f=$1; shift; _l=''; for _a in \"$@\"; do case \"$_a\" in ''|*[!A-Za-z0-9_./:,+=@%-]*) _l=\"$_l \\\"$_a\\\"\";; *) _l=\"$_l $_a\";; esac; done; echo \"${_l# }\" >> \"$_f\"; }\n" \
+-  "_gkb() { _s=$1; _b=$2; shift 2; _t=filter; if [ \"$1\" = -t ]; then _t=$2; shift 2; fi; case \"$1\" in -N) echo \":$2 - [0:0]\" >> \"$GKB.$_s.$_t.h\";; -A) _gkq \"$GKB.$_s.$_t.r\" \"$@\";; *) if [ \"$_t\" = filter ]; then /usr/sbin/$_b \"$@\"; else /usr/sbin/$_b -t \"$_t\" \"$@\"; fi;; esac; }\n" \
++  "_gkb() { _s=$1; _b=$2; shift 2; _t=filter; if [ \"$1\" = -t ]; then _t=$2; shift 2; fi; case \"$1\" in -N) echo \":$2 - [0:0]\" >> \"$GKB.$_s.$_t.h\";; -F) ;; -A) _gkq \"$GKB.$_s.$_t.r\" \"$@\";; *) if [ \"$_t\" = filter ]; then /usr/sbin/$_b \"$@\"; else /usr/sbin/$_b -t \"$_t\" \"$@\"; fi;; esac; }\n" \
+   "iptables()  { _gkb 4 iptables \"$@\"; }\n" \
+-  "ip6tables() { _gkb 6 ip6tables \"$@\"; }\n"
++  "ip6tables() { _gkb 6 ip6tables \"$@\"; }\n" \
++  "ebtables()  { case \"$1 $2\" in '-N REAPER_GK'|'-F REAPER_GK') ;; '-A REAPER_GK') shift 2; _gkq \"$GKB.e\" \"$@\";; *) /usr/sbin/ebtables \"$@\";; esac; }\n" \
++  ": > \"$GKB.e\"\n"
+ #define GK_SH_BATCH_COMMIT \
+   "_gk_commit() {\n" \
+   "  _s=$1; _b=$2; _t=$3; _o=''; [ \"$_t\" = filter ] || _o=\"-t $_t\"\n" \
+   "  [ -s \"$GKB.$_s.$_t.h\" ] || return 0\n" \
+-  "  { echo \"*$_t\"; cat \"$GKB.$_s.$_t.h\"; cat \"$GKB.$_s.$_t.r\" 2>/dev/null; echo COMMIT; } > \"$GKB.$_s.$_t\"\n" \
+-  /* REAPER-GK-NAT-REASSERT (review 2026-12-10 C-7): the nat load, with the PREROUTING jumps of the hooks section \
+-   * below, kept for gk_nat_reassert() - one file is the whole of Gatekeeper's nat side for one family */ \
++  /* REAPER-GK-NAT-REASSERT (review 2026-12-10 C-7): the nat load in its from-nothing form (chain, rules, one jump \
++   * per bridge, no -D line), kept for gk_nat_reassert() - one file is the whole of Gatekeeper's nat side for one family */ \
+   "  if [ \"$_t\" = nat ]; then { echo '*nat'; cat \"$GKB.$_s.$_t.h\"; cat \"$GKB.$_s.$_t.r\" 2>/dev/null; for _i in $GKIFS; do echo \"-I PREROUTING 1 -i $_i -j REAPER_GKN\"; done; echo COMMIT; } > " GK_DIR "/nat$_s.rst.tmp; fi\n" \
++  /* REAPER-GK-NOTEAR: two tries. The nat payload is written again for each: its -D lines are the jumps that are \
++   * there at that moment. */ \
++  "  _k=0\n" \
++  "  while [ $_k -lt 2 ]; do\n" \
++  "    _k=$((_k+1))\n" \
++  "    { echo \"*$_t\"; cat \"$GKB.$_s.$_t.h\"; cat \"$GKB.$_s.$_t.r\" 2>/dev/null\n" \
++  "      if [ \"$_t\" = nat ]; then /usr/sbin/$_b -t nat -S PREROUTING 2>/dev/null | sed -n 's/^-A \\(PREROUTING .* -j REAPER_GKN\\)$/-D \\1/p'; for _i in $GKIFS; do echo \"-I PREROUTING 1 -i $_i -j REAPER_GKN\"; done; fi\n" \
++  "      echo COMMIT; } > \"$GKB.$_s.$_t\"\n" \
+   /* review 2026-12-13: the kept file takes the load's place only once the kernel accepted that load. A refused \
+    * one (replayed rule by rule below) was kept all the same, and gk_nat_reassert() offered it again, to be refused \
+    * again, after every replacement of the nat table. Refused: no file, the next apply writes a new one. */ \
+-  "  if _e=$(/usr/sbin/$_b-restore --noflush < \"$GKB.$_s.$_t\" 2>&1); then [ \"$_t\" != nat ] || mv -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst; return 0; fi\n" \
++  "    if _e=$(/usr/sbin/$_b-restore --noflush < \"$GKB.$_s.$_t\" 2>&1); then if [ \"$_t\" = nat ]; then mv -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst; eval \"_gkj$_s=1\"; fi; return 0; fi\n" \
++  "    [ $_k -lt 2 ] && usleep 50000 2>/dev/null\n" \
++  "  done\n" \
+   "  [ \"$_t\" != nat ] || rm -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst\n" \
+-  "  logger -p user.warning -t gatekeeper \"batched $_b $_t rebuild refused ($_e) - replaying rule by rule\"\n" \
++  "  logger -p user.warning -t gatekeeper \"batched $_b $_t rebuild refused ($_e) - replaying rule by rule (its chains are empty while they are refilled)\"\n" \
+   "  while read -r _c; do _n=${_c#:}; _n=${_n%% *}; /usr/sbin/$_b $_o -N \"$_n\" 2>/dev/null; /usr/sbin/$_b $_o -F \"$_n\" 2>/dev/null; done < \"$GKB.$_s.$_t.h\"\n" \
+   "  [ -f \"$GKB.$_s.$_t.r\" ] && while read -r _r; do eval \"_rt_add /usr/sbin/$_b $_o $_r\"; done < \"$GKB.$_s.$_t.r\"\n" \
+   "  return 0\n" \
+   "}\n" \
++  /* REAPER-GK-NOTEAR: the bridge chain - skip when unchanged, else build beside and switch (the note above) */ \
++  "_gk_ebt() {\n" \
++  "  _el=\"$GKB.e\"; _en=$(grep -c '' \"$_el\" 2>/dev/null); _f0=$GK_FAIL\n" \
++  "  /usr/sbin/ebtables -L 2>/dev/null | sed 's/ *$//' > \"$GKB.el\"\n" \
++  "  _ef=$(awk '/^Bridge chain: /{ c = $3; sub(/,$/, \"\", c); next } c == \"FORWARD\" && NF' \"$GKB.el\")\n" \
++  "  _ec=$(sed -n 's/^Bridge chain: REAPER_GK, entries: \\([0-9]*\\),.*/\\1/p' \"$GKB.el\")\n" \
++  "  _e2=$(grep -c '^Bridge chain: REAPER_GK2,' \"$GKB.el\")\n" \
++  "  _e3=$(sed -n 's/^Bridge chain: REAPER_GK2, entries: \\([0-9]*\\),.*/\\1/p' \"$GKB.el\")\n" \
++  "  _ew=''; _ek=0; for _i in $GKIFS; do _ew=\"--logical-in $_i -j REAPER_GK${_ew:+$_nl$_ew}\"; _ek=$((_ek+1)); done\n" \
++  "  if [ \"$_e2\" = 0 ] && [ \"$_ec\" = \"$_en\" ] && cmp -s \"$_el\" " GK_EBT_LAST " && [ \"$(printf '%s\\n' \"$_ef\" | head -n $_ek)\" = \"$_ew\" ] && [ \"$(printf '%s\\n' \"$_ef\" | grep -c -- ' -j REAPER_GK$')\" = \"$_ek\" ]; then _gkje=1; return 0; fi\n" \
++  /* 2027-01-01 (pre-release review C-4): from here on the chain changes, so the kept list goes FIRST - the file then \
++   * always means "the chain in force is this list", also after a run that ended between the rename and the copy */ \
++  "  rm -f " GK_EBT_LAST "\n" \
++  /* a second chain left by a run that died (review C-3: decided by what is in force, not by "a jump exists"): \
++   *  - not hooked at all: a part-built chain nothing uses - removed; \
++   *  - hooked, and the old chain is still there with its jump for EVERY bridge: the old chain protects - the \
++   *    left-over and its jumps are removed; \
++   *  - hooked but EMPTY while the list holds rules (second review C2-2: an earlier clean-up whose delete failed \
++   *    leaves it so - the script hooks a chain only after every rule is in it): it protects nothing - removed \
++   *    with its jumps; the old chain keeps every bridge it still has while the new one is built; \
++   *  - hooked, holding rules, and the old chain is gone or has lost a jump: the left-over is what protects - it \
++   *    gets the jumps it lacks, the old remnants go and it takes the name. */ \
++  "  if [ \"$_e2\" != 0 ]; then\n" \
++  "    _eo=1; [ -n \"$_ec\" ] || _eo=0\n" \
++  "    for _i in $GKIFS; do printf '%s\\n' \"$_ef\" | grep -q -x -F -- \"--logical-in $_i -j REAPER_GK\" || _eo=0; done\n" \
++  "    if ! printf '%s\\n' \"$_ef\" | grep -q -- ' -j REAPER_GK2$'; then\n" \
++  "      /usr/sbin/ebtables -F REAPER_GK2 2>/dev/null; /usr/sbin/ebtables -X REAPER_GK2 2>/dev/null\n" \
++  "    elif [ $_eo = 1 ] || { [ \"${_e3:-0}\" = 0 ] && [ \"${_en:-0}\" != 0 ]; }; then\n" \
++  "      _gk_ejd REAPER_GK2; /usr/sbin/ebtables -F REAPER_GK2 2>/dev/null; /usr/sbin/ebtables -X REAPER_GK2 2>/dev/null\n" \
++  "    else\n" \
++  "      for _i in $GKIFS; do printf '%s\\n' \"$_ef\" | grep -q -x -F -- \"--logical-in $_i -j REAPER_GK2\" || _rt_add /usr/sbin/ebtables -I FORWARD 1 --logical-in $_i -j REAPER_GK2; done\n" \
++  "      _gk_ejd REAPER_GK; /usr/sbin/ebtables -F REAPER_GK 2>/dev/null; /usr/sbin/ebtables -X REAPER_GK 2>/dev/null; /usr/sbin/ebtables -E REAPER_GK2 REAPER_GK 2>/dev/null\n" \
++  "    fi\n" \
++  "  fi\n" \
++  "  if ! /usr/sbin/ebtables -N REAPER_GK2 -P RETURN 2>/dev/null; then GK_FAIL=$((GK_FAIL+1)); logger -p user.err -t gatekeeper 'bridge rules: the working chain could not be made - the rules in force stay, the next run tries again'; return 1; fi\n" \
++  "  while read -r _r; do eval \"_rt_add /usr/sbin/ebtables -A REAPER_GK2 $_r\"; done < \"$_el\"\n" \
++  "  _ej=0; for _i in $GKIFS; do _rt_add /usr/sbin/ebtables -I FORWARD 1 --logical-in $_i -j REAPER_GK2 || _ej=1; done\n" \
++  "  if [ $_ej = 1 ]; then _gk_ejd REAPER_GK2; /usr/sbin/ebtables -F REAPER_GK2 2>/dev/null; /usr/sbin/ebtables -X REAPER_GK2 2>/dev/null; logger -p user.err -t gatekeeper 'bridge rules: the new chain could not be hooked - the rules in force stay, the next run tries again'; return 1; fi\n" \
++  "  _gk_ejd REAPER_GK\n" \
++  "  /usr/sbin/ebtables -F REAPER_GK 2>/dev/null; /usr/sbin/ebtables -X REAPER_GK 2>/dev/null\n" \
++  "  if /usr/sbin/ebtables -E REAPER_GK2 REAPER_GK 2>/dev/null; then\n" \
++  "    _gkje=1; if [ \"$GK_FAIL\" = \"$_f0\" ]; then cp -f \"$_el\" " GK_EBT_LAST "; else rm -f " GK_EBT_LAST "; fi\n" \
++  "  else\n" \
++  "    GK_FAIL=$((GK_FAIL+1)); rm -f " GK_EBT_LAST "; logger -p user.err -t gatekeeper 'bridge rules: in force under the working name REAPER_GK2 - the next run gives the chain its name back'\n" \
++  "  fi\n" \
++  "}\n" \
+   GK_SH_WRAPPERS \
++  GK_SH_EBT_WRAPPER \
+   "_gk_commit 4 iptables filter\n" \
+   "_gk_commit 4 iptables nat\n" \
+   "_gk_commit 6 ip6tables filter\n" \
+   "_gk_commit 6 ip6tables nat\n" \
++  "_gk_ebt\n" \
+   "rm -f \"$GKB\".*\n"
+ 
++/* REAPER-GK-LOCK (2027-01-01, pre-release review C-2): one run of the script at a time. Every caller holds the firewall
++ * lock (rc, gkd, the firewall tail) - but rc kills gkd after one second when it restarts the layer, the lock dies with
++ * gkd, and a repair run gkd had started lives on beside rc's next run: two runs then share the batch files and the
++ * working bridge chain. The script takes a lock of its own on descriptor 8, the way the Security Review check does
++ * (rc/rwatch.c _rv_lock): tried once a second, a minute at most, then one warning and the run goes on - a stuck older
++ * run must not stop enforcement for good. Taken after the LAN checks, so a run that defers never waits. The sinkhole
++ * is started with descriptor 8 closed, or it would hold the lock for as long as it lives. No '%': fputs. */
++#define GK_SH_LOCK_A \
++  "if ( : >> " GK_DIR "/apply.lock ) 2>/dev/null; then\n" \
++  "  exec 8>>" GK_DIR "/apply.lock; _lw=0\n" \
++  "  while :; do\n" \
++  "    flock -n 8 2>/dev/null; _lr=$?\n" \
++  "    [ \"$_lr\" = 0 ] && break\n" \
++  "    [ \"$_lr\" = 1 ] || break\n"
++#define GK_SH_LOCK_Z \
++  "    sleep 1; _lw=$((_lw + 1))\n" \
++  "  done\n" \
++  "fi\n"
++#define GK_SH_LOCK GK_SH_LOCK_A \
++  "    if [ \"$_lw\" -ge \"${GK_LOCK_WAIT:-60}\" ]; then logger -p user.warning -t gatekeeper 'another run of the rule script did not end in time - this run goes on beside it'; break; fi\n" \
++  GK_SH_LOCK_Z
++/* the teardown's (third review C3-3): the same wait, its own sentence - there it is the rules that go, beside a
++ * run that may still put some back */
++#define GK_SH_LOCK_TD GK_SH_LOCK_A \
++  "    if [ \"$_lw\" -ge \"${GK_LOCK_WAIT:-60}\" ]; then logger -p user.warning -t gatekeeper 'a run of the rule script did not end in time - the rules are taken down beside it (if devices stay held, switch Gatekeeper off once more)'; break; fi\n" \
++  GK_SH_LOCK_Z
++
++/* REAPER-GK-NOTEAR: the jumps of the nat and bridge tables, looked at after the commit and put right rule by rule
++ * where they are not as wanted. After a whole batched run there is nothing to do and the hooks section does not call
++ * them (_gkj4 / _gkj6 / _gkje are set); they serve the rule-by-rule replay of a refused nat load and a bridge switch
++ * that stopped half-way. nat: the new jumps go in at the head first, then the old ones go by number, the last first -
++ * no moment without a jump. The bridge table has no delete by number in every build of the tool, so there the jumps
++ * go and come back at once (one log line). _gk_ejd removes every FORWARD jump to the chain named. fputs only ('%'). */
++#define GK_SH_JUMPS \
++  "_gk_ejd() { _n=0; while [ $_n -lt 64 ]; do _n=$((_n+1)); _j=$(/usr/sbin/ebtables -L FORWARD 2>/dev/null | sed 's/ *$//' | grep -- \" -j $1\\$\" | head -n 1); [ -n \"$_j\" ] || break; [ -z \"$(printf '%s' \"$_j\" | tr -d -- '-A-Za-z0-9_. ')\" ] || break; /usr/sbin/ebtables -D FORWARD $_j 2>/dev/null || break; done; }\n" \
++  "_gk_jn() {\n" \
++  "  /usr/sbin/$1 -t nat -S REAPER_GKN >/dev/null 2>&1 || return 0\n" \
++  "  _jl=$(/usr/sbin/$1 -t nat -S PREROUTING 2>/dev/null | grep -- ' -j REAPER_GKN$')\n" \
++  "  _jw=''; _jk=0; for _i in $GKIFS; do _jw=\"-A PREROUTING -i $_i -j REAPER_GKN${_jw:+$_nl$_jw}\"; _jk=$((_jk+1)); done\n" \
++  "  [ \"$_jl\" = \"$_jw\" ] && return 0\n" \
++  "  _je=0; for _i in $GKIFS; do $1 -t nat -I PREROUTING 1 -i $_i -j REAPER_GKN || _je=1; done\n" \
++  "  [ $_je = 0 ] || return 1\n" \
++  "  for _p in $(/usr/sbin/$1 -t nat -S PREROUTING 2>/dev/null | grep '^-A ' | grep -n -- ' -j REAPER_GKN$' | cut -d: -f1 | sort -rn); do [ \"$_p\" -gt \"$_jk\" ] && /usr/sbin/$1 -t nat -D PREROUTING $_p 2>/dev/null; done\n" \
++  "  return 0\n" \
++  "}\n" \
++  "_gk_je() {\n" \
++  "  /usr/sbin/ebtables -L REAPER_GK >/dev/null 2>&1 || return 0\n" \
++  "  _jl=$(/usr/sbin/ebtables -L FORWARD 2>/dev/null | sed -e '/^Bridge /d' -e '/^$/d' -e 's/ *$//')\n" \
++  "  _jw=''; _jk=0; for _i in $GKIFS; do _jw=\"--logical-in $_i -j REAPER_GK${_jw:+$_nl$_jw}\"; _jk=$((_jk+1)); done\n" \
++  "  [ \"$(printf '%s\\n' \"$_jl\" | head -n $_jk)\" = \"$_jw\" ] && [ \"$(printf '%s\\n' \"$_jl\" | grep -c -- ' -j REAPER_GK$')\" = \"$_jk\" ] && return 0\n" \
++  "  logger -p user.warning -t gatekeeper 'bridge rules: the jumps were not as wanted after the build - put back one by one'\n" \
++  "  _gk_ejd REAPER_GK\n" \
++  "  for _i in $GKIFS; do ebtables -I FORWARD 1 --logical-in $_i -j REAPER_GK; done\n" \
++  "}\n"
++
+ static void gk_gen_apply(void)
+ {
+ 	FILE *f;
+@@ -564,7 +714,7 @@ static void gk_gen_apply(void)
+ 	 * bridge is still not ready the script defers cleanly (exit 1) rather than
+ 	 * writing half-built rules with an empty interface. */
+ 	fprintf(f, "#!/bin/sh\n"
+-		   "# generated by start_gk - do not edit; idempotent (teardown+rebuild)\n"
++		   "# generated by start_gk - do not edit; idempotent, no teardown (REAPER-GK-NOTEAR)\n"
+ 		   REAPER_NV_HELPER
+ 	  /* 2026-09-17 (owner BE96U, v3.1.8_BETA_r4 boot): this iptables 1.4.x has
+ 	   * no xtables lock, so an add can fail with EAGAIN whenever anything else
+@@ -579,7 +729,7 @@ static void gk_gen_apply(void)
+ 	  "GK_FAIL=0\n"
+ 	  "_rt_add() { \"$@\" 2>/dev/null && return 0; usleep 50000 2>/dev/null; \"$@\" 2>/dev/null && return 0; GK_FAIL=$((GK_FAIL+1)); logger -p user.err -t gatekeeper \"rule add failed twice: $*\"; return 1; }\n"
+ 	  GK_SH_WRAPPERS
+-	  "ebtables()  { case \" $* \" in *\" -A \"*|*\" -I \"*) _rt_add /usr/sbin/ebtables \"$@\";;  *) /usr/sbin/ebtables \"$@\";; esac; }\n"
++	  GK_SH_EBT_WRAPPER
+ 		   "LANIF=\"$(_nv lan_ifname)\"\n"
+ 		   "LANIP=\"$(_nv lan_ipaddr)\"\n"
+ 		   /* Admin escape-hatch port. With HTTPS admin present (http_enable != 0) a
+@@ -602,11 +752,11 @@ static void gk_gen_apply(void)
+ 		      Reject anything outside the expected charset before use. */
+ 		   "case \"$LANIF\" in *[!A-Za-z0-9._-]*) logger -p user.err -t gatekeeper 'bad lan_ifname' 2>/dev/null; exit 1;; esac\n"
+ 		   "case \"$LANIP\" in *[!0-9.]*) logger -p user.err -t gatekeeper 'bad lan_ipaddr' 2>/dev/null; exit 1;; esac\n"
+-		   /* GKIFS: where enforcement is installed. GKALL additionally sweeps
+-		    * every bridge present, so a network deleted since the last arm still
+-		    * gets its stale hook torn down. */
++		   /* GKIFS: where enforcement is installed. REAPER-GK-NOTEAR: GKALL (every bridge present, for the
++		    * teardown's sweep of a deleted network's jumps) went with the teardown - hook.sh rebuilds the front
++		    * chains from the list, the nat commit deletes every jump that is there, and the bridge switch
++		    * removes every jump to the old chain. */
+ 		   "GKIFS=\"$LANIF%s\"\n"
+-		   "GKALL=\"$GKIFS $(ls /sys/class/net 2>/dev/null | grep '^br')\"\n"
+ 		   /* v2.6.2 network records (see gk_add_net): consumed by gk_emit_mac's
+ 		    * per-network DNS carve-out and L3 leg. gk_net_fields splits one. */
+ 		   "GKNETS=\"%s\"\n"
+@@ -643,40 +793,25 @@ static void gk_gen_apply(void)
+ 		   "  [ $((gd1&gm1)) -eq $((gl1&gm1)) ] && [ $((gd2&gm2)) -eq $((gl2&gm2)) ] && "
+ 		   "[ $((gd3&gm3)) -eq $((gl3&gm3)) ] && [ $((gd4&gm4)) -eq $((gl4&gm4)) ]\n"
+ 		   "}\n"
+-		   "# ---- teardown ----\n"
+-		   "for I in $GKALL; do\n"
+-		   "  for T in iptables ip6tables; do\n"
+-		   /* v2.6.2: jumps live in the shared front chains (reaper_hook.h); the
+-		    * direct base-chain deletes stay for the upgrade path */
+-		   "    while $T -D " REAPER_HOOK_FWD " -i $I -j REAPER_GKF 2>/dev/null; do :; done\n"
+-		   "    while $T -D " REAPER_HOOK_IN " -i $I -j REAPER_GKI 2>/dev/null; do :; done\n"
+-		   "    while $T -D FORWARD -i $I -j REAPER_GKF 2>/dev/null; do :; done\n"
+-		   "    while $T -D INPUT -i $I -j REAPER_GKI 2>/dev/null; do :; done\n"
+-		   "  done\n"
+-		   "  while iptables -t nat -D PREROUTING -i $I -j REAPER_GKN 2>/dev/null; do :; done\n"
+-		   "  while ip6tables -t nat -D PREROUTING -i $I -j REAPER_GKN 2>/dev/null; do :; done\n"
+-		   "  while ebtables -D FORWARD --logical-in $I -j REAPER_GK 2>/dev/null; do :; done\n"
+-		   "done\n"
+-		   /* every jump is gone before the chains are flushed and deleted */
+-		   "for T in iptables ip6tables; do\n"
+-		   "  $T -F REAPER_GKF 2>/dev/null; $T -X REAPER_GKF 2>/dev/null\n"
+-		   "  $T -F REAPER_GKI 2>/dev/null; $T -X REAPER_GKI 2>/dev/null\n"
+-		   "  $T -F REAPER_GKIO 2>/dev/null; $T -X REAPER_GKIO 2>/dev/null\n"	/* after the chain that jumps to it */
+-		   "done\n"
+-		   "iptables -t nat -F REAPER_GKN 2>/dev/null; iptables -t nat -X REAPER_GKN 2>/dev/null\n"
+-		   "ip6tables -t nat -F REAPER_GKN 2>/dev/null; ip6tables -t nat -X REAPER_GKN 2>/dev/null\n"
+-		   "ebtables -F REAPER_GK 2>/dev/null; ebtables -X REAPER_GK 2>/dev/null\n"
+-		   /* v2.6.5: our one rule in ASUS's SDN_FI (captive on isolated SDNs) */
+-		   "while iptables -D SDN_FI -m conntrack --ctstate DNAT -d $LANIP -p tcp --dport 80 -j ACCEPT 2>/dev/null; do :; done\n"
+-		   /* 2026-10-20 (F-6): a sinkhole from the previous apply goes too - it is
+-		    * started again below only in quarantine mode */
+-		   GK_SINK_KILL, gkifs, gknets);
++		   /* REAPER-GK-NOTEAR (2027-01-01): the teardown that stood here is gone (see the note above
++		    * GK_SH_BATCH_BEGIN). What it also did has its own place now: the waiting-room rule in SDN_FI and the
++		    * sinkhole are handled where they are decided, below; the direct INPUT / FORWARD jumps of before
++		    * v2.6.2 cannot be in a running table (a firmware change reboots) and stay in gk_teardown_rules(). */
++		   "# REAPER-GK-NOTEAR: nothing is taken down first - every table goes from what is live to what is wanted\n"
++		   "_nl='\n'\n", gkifs, gknets);
++	fputs(GK_SH_JUMPS, f);
++	fputs(GK_SH_LOCK, f);	/* REAPER-GK-LOCK: after the checks that can defer, before anything is read or written */
++	/* 2027-01-01 (third review C3-1): a run that waited for the lock while rc withdrew its script has nothing to do.
++	 * Gatekeeper switched off: gk_stop() removes the file FIRST, then tears down - a repair run of gkd that reached
++	 * the lock a moment after the teardown took it used to build every rule again afterwards. A restart writes a new
++	 * file and runs it itself. */
++	fputs("[ -f " GK_APPLY " ] || exit 0\n", f);
+ 	/* batch B: from here to the commit below, -N/-A are collected, not run (GK_SH_BATCH_BEGIN) */
+ 	fputs(GK_SH_BATCH_BEGIN, f);
+ 	fputs("# ---- build ----\n"
+ 		   "for T in iptables ip6tables; do\n"
+-		   "  $T -N REAPER_GKF\n"
+-		   "  $T -N REAPER_GKI\n"
++		   "  $T -N REAPER_GKF; $T -F REAPER_GKF\n"
++		   "  $T -N REAPER_GKI; $T -F REAPER_GKI\n"
+ 		   /* The admin escape hatch goes in FIRST - ahead of the per-device
+ 		    * rules AND the quarantine tail. It used to be appended only in the
+ 		    * tail, i.e. after any per-MAC DROP, and was not emitted at all when
+@@ -686,9 +821,9 @@ static void gk_gen_apply(void)
+ 		    * a device access-control decision is meant to deny. */
+ 		   "  $T -A REAPER_GKI -p tcp --dport $GKADMIN -j RETURN\n"
+ 		   "done\n"
+-		   "iptables -t nat -N REAPER_GKN\n"
+-		   "ip6tables -t nat -N REAPER_GKN\n"
+-		   "ebtables -N REAPER_GK -P RETURN\n", f);
++		   "iptables -t nat -N REAPER_GKN; iptables -t nat -F REAPER_GKN\n"
++		   "ip6tables -t nat -N REAPER_GKN; ip6tables -t nat -F REAPER_GKN\n"
++		   "ebtables -N REAPER_GK -P RETURN; ebtables -F REAPER_GK\n", f);
+ 	/* REAPER-GKIO (review 2026-12-20 C-5): what an internet-only or guest-pass device may use of the router itself.
+ 	 * It had a plain RETURN here, so the "sealed" device kept the login by plain HTTP, SSH, a USB disk's shares, the
+ 	 * media server and UPnP. First the answers to what the router asked the device (only those: --ctdir REPLY, as in
+@@ -700,7 +835,7 @@ static void gk_gen_apply(void)
+ 	fputs("_ion=\"$(_nv ntpd_enable)\"; _iot=\"$(_nv reaper_dot_srv)\"; _ioh=\"$(_nv reaper_doh_srv)\"; _iom=\"$(_nv reaper_mdns_reflect)\"\n"
+ 	      "echo \"$_ion|$_iot|$_ioh|$_iom\" > " GK_IO_SW "\n"
+ 	      "for T in iptables ip6tables; do\n"
+-	      "  $T -N REAPER_GKIO\n"
++	      "  $T -N REAPER_GKIO; $T -F REAPER_GKIO\n"
+ 	      "  $T -A REAPER_GKIO -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j RETURN\n"
+ 	      "done\n"
+ 	      "iptables -A REAPER_GKIO -p icmp -j RETURN\n"
+@@ -804,19 +939,27 @@ static void gk_gen_apply(void)
+ 			 * still cannot reach the router UI, which is what the switch means.
+ 			 * Own script so gkd can re-insert it when ASUS rebuilds SDN_FI. */
+ 			"[ -x " GK_DIR "/sdnfi.sh ] && sh " GK_DIR "/sdnfi.sh\n");
+-		/* 2026-10-20 (F-6): the sinkhole itself. The previous instance went in the
+-		 * teardown; this one runs only from a conf that is root's own regular
++		/* 2026-10-20 (F-6): the sinkhole itself. It runs only from a conf that is root's own regular
+ 		 * file nobody else can write (the shell twin of reaper_script_ok), and
+ 		 * dnsmasq drops to nobody by itself. A start failure is one log line, and
+ 		 * gkd's heal_sink tries again. It runs through the GK_SINK_BIN symlink
+ 		 * (refreshed on every apply, so it can never point anywhere else), which
+-		 * keeps it out of every name-based dnsmasq restart - see the define. */
++		 * keeps it out of every name-based dnsmasq restart - see the define.
++		 * REAPER-GK-NOTEAR: the teardown stopped it on every apply and this started it again - a held device's
++		 * DNS went unanswered in between. An instance that runs from this very conf (GK_SINK_RUN is the copy
++		 * it was started with) now stays; it is stopped and started only when the conf changed or it is gone. */
+ 		fprintf(f,
++			"ln -sf " GK_SINK_EXE " " GK_SINK_BIN "\n"
++			GK_SINK_PIDS "\n"
++			"if [ -n \"$_sp\" ] && cmp -s " GK_SINK_CONF " " GK_SINK_RUN "; then :; else\n"
++			GK_SINK_KILL
++			"cp -f " GK_SINK_CONF " " GK_SINK_RUN "\n"
+ 			"_sl=$(ls -ln " GK_SINK_CONF " 2>/dev/null)\n"
+ 			"case \"$_sl\" in\n"
+-			"  -rw-------*) [ \"$(echo \"$_sl\" | awk '{print $3}')\" = 0 ] && { ln -sf " GK_SINK_EXE " " GK_SINK_BIN " && " GK_SINK_BIN " -C " GK_SINK_CONF " || logger -p user.err -t gatekeeper 'DNS sinkhole for held devices failed to start'; };;\n"
++			"  -rw-------*) [ \"$(echo \"$_sl\" | awk '{print $3}')\" = 0 ] && { ln -sf " GK_SINK_EXE " " GK_SINK_BIN " && " GK_SINK_BIN " -C " GK_SINK_CONF " 8>&- || logger -p user.err -t gatekeeper 'DNS sinkhole for held devices failed to start'; };;\n"
+ 			"  *) logger -p user.err -t gatekeeper 'DNS sinkhole conf is not a private root file - not started';;\n"
+-			"esac\n");
++			"esac\n"
++			"fi\n");
+ 	}
+ 
+ 	/* hooks at position 1: revocation must beat any ESTABLISHED shortcut.
+@@ -828,13 +971,22 @@ static void gk_gen_apply(void)
+ 	/* batch B: commit the collected build (one restore per stack and table), then the per-rule wrappers are back
+ 	 * for the hooks below, which are -I and must act at once */
+ 	fputs(GK_SH_BATCH_COMMIT, f);
++	if (!quarantine)
++		/* REAPER-GK-NOTEAR: "allow by default" has no held device, so no sinkhole and no waiting-room rule on an
++		 * isolated network. The teardown removed both on every apply; here they go after the commit, when no
++		 * rule sends a device to either any more. */
++		fprintf(f, "# allow by default: no held device - no sinkhole, no waiting-room rule in SDN_FI\n"
++			   GK_SINK_KILL
++			   "rm -f " GK_SINK_RUN "\n"
++			   /* sdnfi.sh takes the rule out and, since 2027-01-01 (C-6), puts none in while devices are allowed by default */
++			   "[ -x " GK_DIR "/sdnfi.sh ] && sh " GK_DIR "/sdnfi.sh\n");
+ 	fprintf(f, "# ---- hooks ----\n"
+ 		   "printf '%%s' \"$GKIFS\" > " GK_IFS_FILE "\n"
+-		   "for I in $GKIFS; do\n"
+-		   "  iptables -t nat -I PREROUTING 1 -i $I -j REAPER_GKN\n"
+-		   "  ip6tables -t nat -I PREROUTING 1 -i $I -j REAPER_GKN\n"
+-		   "  ebtables -I FORWARD 1 --logical-in $I -j REAPER_GK\n"
+-		   "done\n"
++		   /* REAPER-GK-NOTEAR: the nat jumps rode in the nat commit and the bridge jumps came with the chain
++		    * switch; each is looked at again here only when its batched step did not end whole (GK_SH_JUMPS) */
++		   "[ \"$_gkj4\" = 1 ] || _gk_jn iptables\n"
++		   "[ \"$_gkj6\" = 1 ] || _gk_jn ip6tables\n"
++		   "[ \"$_gkje\" = 1 ] || _gk_je\n"
+ 		   /* REAPER-NAT-HEAD (review 2026-12-20 C-B1): the jumps above went in at position 1 - the Reaper nat jumps
+ 		    * go back in their order (guest, Gatekeeper, engine). No percent sign in it: this is a format. */
+ 		   REAPER_NAT_HEAD_RUN
+@@ -861,7 +1013,7 @@ static void gk_gen_apply(void)
+ 	gk_gen_sdnfi();
+ 	/* atomic publish: start_firewall() runs this script AFTER releasing the
+ 	 * firewall lock, so a concurrent restart_firewall must never exec a
+-	 * half-written apply.sh whose opening act is the chain teardown. */
++	 * half-written apply.sh. */
+ 	if (rename(GK_APPLY ".tmp", GK_APPLY) != 0)
+ 		unlink(GK_APPLY ".tmp");
+ }
+@@ -899,7 +1051,9 @@ static void gk_teardown_rules(void)
+ {
+ 	unlink(GK_DIR "/nat4.rst");	/* REAPER-GK-NAT-REASSERT: nothing to put back once the layer is down */
+ 	unlink(GK_DIR "/nat6.rst");
+-	/* Fixed, state-free teardown (mirrors the apply.sh preamble).
++	unlink(GK_EBT_LAST);	/* REAPER-GK-NOTEAR: nothing of the last load is left */
++	unlink(GK_SINK_RUN);
++	/* Fixed, state-free teardown (the rule script has had none of its own since REAPER-GK-NOTEAR).
+ 	 *
+ 	 * P2-H1: the hooks are installed on every MTLAN network now, not just br0,
+ 	 * so the teardown has to reach all of them. Iterating the bridges actually
+@@ -913,6 +1067,10 @@ static void gk_teardown_rules(void)
+ 	 * (2026-08-06), leaving a stray empty chain and skipping the accelerator
+ 	 * flush. A string literal cannot truncate. */
+ 	system(
++		/* 2027-01-01 (second review C2-1): rc kills gkd and comes here at once, while a repair run gkd had started
++		 * can live on. Without the lock that run went on beside and after this teardown and put the rules back
++		 * with Gatekeeper switched off. The teardown waits for it (a minute at most), as the next run would. */
++		GK_SH_LOCK_TD
+ 		REAPER_NV_HELPER	/* _nv for the one nvram read below (security review 2026-08-22) */
+ 		GK_SINK_KILL		/* 2026-10-20 (F-6): the held devices' DNS sinkhole */
+ 		"for I in $(ls /sys/class/net 2>/dev/null | grep '^br'); do "
+@@ -923,7 +1081,8 @@ static void gk_teardown_rules(void)
+ 		"while $T -D INPUT -i $I -j REAPER_GKI 2>/dev/null; do :; done; done; "
+ 		"while iptables -t nat -D PREROUTING -i $I -j REAPER_GKN 2>/dev/null; do :; done; "
+ 		"while ip6tables -t nat -D PREROUTING -i $I -j REAPER_GKN 2>/dev/null; do :; done; "
+-		"while ebtables -D FORWARD --logical-in $I -j REAPER_GK 2>/dev/null; do :; done; done; "
++		"while ebtables -D FORWARD --logical-in $I -j REAPER_GK 2>/dev/null; do :; done; "
++		"while ebtables -D FORWARD --logical-in $I -j REAPER_GK2 2>/dev/null; do :; done; done; "	/* REAPER-GK-NOTEAR: a switch that stopped half-way */
+ 		/* every jump is gone before the chains are flushed and deleted */
+ 		"for T in iptables ip6tables; do "
+ 		"$T -F REAPER_GKF 2>/dev/null; $T -X REAPER_GKF 2>/dev/null; "
+@@ -932,9 +1091,15 @@ static void gk_teardown_rules(void)
+ 		"iptables -t nat -F REAPER_GKN 2>/dev/null; iptables -t nat -X REAPER_GKN 2>/dev/null; "
+ 		"ip6tables -t nat -F REAPER_GKN 2>/dev/null; ip6tables -t nat -X REAPER_GKN 2>/dev/null; "
+ 		"ebtables -F REAPER_GK 2>/dev/null; ebtables -X REAPER_GK 2>/dev/null; "
++		"ebtables -F REAPER_GK2 2>/dev/null; ebtables -X REAPER_GK2 2>/dev/null; "
+ 		/* v2.6.5: our one rule in ASUS's SDN_FI */
+ 		"L=\"$(_nv lan_ipaddr)\"; case \"$L\" in ''|*[!0-9.]*) ;; *) while iptables -D SDN_FI -m conntrack --ctstate DNAT -d $L -p tcp --dport 80 -j ACCEPT 2>/dev/null; do :; done;; esac; "
+ 		"fc flush 2>/dev/null");
++	/* a run the teardown waited for may have written these again */
++	unlink(GK_DIR "/nat4.rst");
++	unlink(GK_DIR "/nat6.rst");
++	unlink(GK_EBT_LAST);
++	unlink(GK_SINK_RUN);
+ }
+ 
+ static void gk_stop(int teardown);
+@@ -944,17 +1109,18 @@ void stop_gk(void)
+ 	gk_stop(1);
+ }
+ 
+-/* stop_gk()'s body. teardown = 0 (batch B, 2026-11-05) is start_gk() about to run apply.sh at once: that script
+- * removes the same hooks and chains itself (its "# ---- teardown ----" block, which also reaps the sinkhole) right
+- * before it rebuilds them, so the C teardown here was the second of two per arm - and it left every device
+- * un-gated for the length of the regeneration in between. Every other caller still tears down here. */
++/* stop_gk()'s body. teardown = 0 is start_gk() about to run apply.sh at once. Batch B (2026-11-05) kept the chains
++ * there because the script tore them down itself right before its rebuild; since REAPER-GK-NOTEAR (2027-01-01)
++ * the script takes nothing down either. A restart of the layer (restart_gk) has no moment without its rules
++ * since the service handler calls stop_gk() for a plain stop only (rc/services.c, review 2027-01-01 C-1). Every
++ * other caller still tears down here. */
+ static void gk_stop(int teardown)
+ {
+ 	if (pids("gkd"))
+ 		killall_tk("gkd");
++	unlink(GK_APPLY);	/* before the teardown: a run still waiting for the lock finds its script gone and ends (C3-1) */
+ 	if (teardown)
+ 		gk_teardown_rules();
+-	unlink(GK_APPLY);
+ 	unlink(GK_SINK_CONF);	/* 2026-10-20 (F-6): the process went with the teardown */
+ 	unlink(GK_SINK_BIN);
+ 	/* clear the "armed" marker so the UI never shows enforcing after a disable
+@@ -982,9 +1148,10 @@ static int gk_apply_locked(void)
+ 
+ void start_gk(void)
+ {
+-	/* batch B (2026-11-05): ONE teardown per arm. When apply.sh runs below - routing on, Gatekeeper on, no
+-	 * settings restore pending: the same tests that lead there - its own teardown removes the chains right before
+-	 * the rebuild, so the stop keeps them. A deferred apply tears down below instead: the state stop-then-apply left. */
++	/* REAPER-GK-NOTEAR (2027-01-01; batch B 2026-11-05 had it at one teardown per arm): NO teardown per arm. When
++	 * apply.sh runs below - routing on, Gatekeeper on, no settings restore pending: the same tests that lead there -
++	 * it brings every table from what is live to what is wanted, so the stop keeps the chains. A deferred apply
++	 * tears down below instead: the state stop-then-apply left. */
+ 	int gk_arming = is_routing_enabled() && nvram_match("gk_enable", "1") && !f_exists("/jffs/reaper/restore_pending.json");
+ 
+ 	gk_stop(!gk_arming);
+@@ -1015,7 +1182,7 @@ void start_gk(void)
+ 	 * that is expected, not an error - gkd's self-heal and the firewall hook
+ 	 * re-run the same script and arm enforcement the moment the bridge appears. */
+ 	if (gk_apply_locked() != 0) {
+-		/* batch B: apply.sh defers BEFORE its teardown, so the chains gk_stop(0) kept are still up - remove them */
++		/* apply.sh defers before it touches anything, so the chains gk_stop(0) kept are still up - remove them */
+ 		if (gk_arming)
+ 			gk_teardown_rules();
+ 		reaper_log(LOG_INFO, "gatekeeper", "LAN not ready at boot - enforcement deferred, will arm automatically once the bridge is up");
+@@ -1029,7 +1196,7 @@ void start_gk(void)
+ 
+ /* v2.6.5: the network set changed (SDN added/removed/edited). Regenerate the
+  * apply script from the current get_mtlan() picture and re-run it, WITHOUT the
+- * stop/start cycle (gkd keeps running; apply.sh is a teardown+rebuild anyway).
++ * stop/start cycle (gkd keeps running; apply.sh takes nothing down, REAPER-GK-NOTEAR).
+  * Called from the sdn / sdn_del service handlers; gkd's self-heal also asks for
+  * it (via restart_gk) when it sees a bridge with an address that is not in the
+  * hooked set. No-op unless Gatekeeper is enabled and was started. */
+-- 
+2.25.1
+

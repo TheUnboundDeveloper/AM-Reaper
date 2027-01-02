@@ -36,15 +36,16 @@ check("the raw token chips are gone", "split(/\\s+/).filter(Boolean).sort();" no
 check("page: plain ASCII", all(ord(c) < 0x7f for c in page))
 # REAPER-SYSINFO-CAPS (owner 2026-12-12, "Package List = Capabilities"): Hardware QoS by its token; Reaper's own later
 # features named by the page (built into every image), not by new rc_support tokens (the nvram wall: an over-long
-# add_rc_support() fails silently and drops every later token); Aura only with ui_support "ledg".
+# add_rc_support() fails silently and drops every later token); Aura only in a build with Aura lighting (httpd's
+# reaper_aura hook since 2026-12-31, REAPER-AURA-ANCHOR; it was ui_support "ledg").
 check("Hardware QoS: the token Reaper sets (hwqos_classful) has a name", "hwqos_classful:`<#RQOS_75#>`" in body)
 bm = re.search(r"var BUILTIN=\[(.*?)\];", page)
 builtin = re.findall(r"`<#([A-Za-z0-9_]+)#>`", bm.group(1)) if bm else []
 check("built-in features: rules engine, Policy Routing, Wallguard, Dreadwatch, Alerts, Encrypted DNS",
       builtin == ["RFW_167", "RVR_00", "RSHD_00", "RDWT_00", "RALR_0", "RENC_00"], builtin)
-check("Aura RGB only where the firmware reports the lighting (ui_support ledg)",
-      "var ui={}; try{ ui=[<% get_ui_support(); %>][0]||{}; }catch(e){}" in page
-      and "if(ui.ledg) BUILTIN.push(`<#BoostKey_Aura_RGB#>`);" in page)
+check("Aura RGB only in a build with Aura lighting (the reaper_aura hook, not ui_support ledg)",
+      "var rau={}; try{ rau=[<% reaper_aura(); %>][0]||{}; }catch(e){}" in page
+      and "if(rau.on) BUILTIN.push(`<#BoostKey_Aura_RGB#>`);" in page and "ui.ledg" not in page)
 check("built-in features only on a Reaper image, one chip per name",
       "if(tok.indexOf('reaper')>=0) BUILTIN.forEach(function(b){ var n=String(b).trim(); if(n && !seen[n]){ seen[n]=1; caps.push(n); } });" in page)
 check("no page global for the ui_support reading (rp kit shadow trap): it lives inside the caps function",

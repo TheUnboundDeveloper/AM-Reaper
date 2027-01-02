@@ -224,7 +224,8 @@ hc, gst, gk, fw, svc, rch = rd("rc", "reaper_hook.c"), rd("rc", "reaper_guest.c"
 check("C-B1: reaper_nat_head() runs the helper, declared in rc.h", 'eval("sh", "-c", REAPER_NAT_HEAD_RUN);' in hc and "extern void reaper_nat_head(void);" in rch)
 i = gst.find("static void rg_write_nat("); fn = gst[i:gst.find("\n}\n", i)]
 check("C-B1: the guest apply.sh runs it after its own nat jump (both paths)", fn.rstrip().endswith("fputs(REAPER_NAT_HEAD_RUN, f);") and "R iptables -t nat -I PREROUTING 1 -j REAPER_GUN" in fn)
-i = gk.find('"  iptables -t nat -I PREROUTING 1 -i $I -j REAPER_GKN\\n"')
+# 2027-01-01 (REAPER-GK-NOTEAR): the jumps ride in the nat commit; the hooks section looks at them again, then runs it
+i = gk.find('"[ \\"$_gkje\\" = 1 ] || _gk_je\\n"')
 check("C-B1: Gatekeeper's script runs it right after its per-bridge jumps", i > 0 and gk.find("REAPER_NAT_HEAD_RUN", i) - i < 500
       and gk.find("REAPER_NAT_HEAD_RUN", i) < gk.find("REAPER_HOOK_RUN", i))
 i = fw.find("REAPER-FW-BATCH-COMMIT: load what"); j = fw.find("REAPER_NAT_HEAD_RUN, f);", i)

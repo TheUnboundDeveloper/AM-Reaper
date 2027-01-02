@@ -9,13 +9,16 @@ BQ16, BQ16 Pro has it. ASUS's GPL GT-BE98 block sets AURALED=y AURALED_NIGHT=y, 
 
 What this pins:
 - target.mak: AURALED on the three Aura models (GT-BE98 now too), on no other model;
-- the page: the tab between Maintenance and Accessibility, shown on ui_support "ledg" only (the firmware sets it while
-  /www/light_effect/light_effect.html ships), Enable LEDs moved only there, the stock effects in the stock order, the
+- the page: the tab between Maintenance and Accessibility, shown on httpd's reaper_aura hook only (REAPER-AURA-ANCHOR,
+  owner 2026-12-31: the build's own switch. It was ui_support "ledg", which the firmware sets only while
+  /www/light_effect/light_effect.html is on the router, so the stock page set had to ship; it no longer does),
+  Enable LEDs moved only there, the stock effects in the stock order, the
   apply path (set_ledg.cgi for the effect / its colour / Night Mode, as stock sends it; no night colours, which
   set_ledg.cgi ignores), the per-model presets, the schedules' rule format, overlap rule and limit;
 - run under node: hue -> stored colour, the rule parser / writer round trip, the week-overlap test (past midnight,
   Saturday into Sunday), an unknown rule kept as it was;
-- httpd: the two stock addresses go to the tab on a router (shipped = 1 rows, Aura builds only), the .html branch;
+- httpd: the hook ({"on":1} with RTCONFIG_AURALED, {} without); the two stock addresses go to the tab (shipped = 0
+  rows since 2026-12-31, Aura builds only), the .html branch, an absent page on a router and on a node;
 - the 17 new strings in all 25 language packs.
 Exit 0 pass, 1 fail, 77 skipped (no router source tree).
 """
@@ -61,8 +64,8 @@ check("the tab sits between Maintenance and Accessibility, labelled with stock's
       '  <button type="button" class="win" data-t="a11y">' in T
       and "var TABS = ['access', 'ssh', 'time', 'hw', 'maint', 'aura', 'a11y'];" in T
       and T.find('id="tab_maint"') < T.find('id="tab_aura"') < T.find('id="tab_a11y"'))
-check("shown on ui_support ledg only; without it every Aura panel is off (the tab hides itself)",
-      "var AURA = sup('ledg');" in T
+check("shown on the build's own switch only (reaper_aura, not ui_support ledg); without it every Aura panel is off (the tab hides itself)",
+      "var RAURA = {}; try { RAURA = [<% reaper_aura(); %>][0] || {}; } catch (e) {}\nvar AURA = !!RAURA.on;\n" in T and "sup('ledg')" not in T
       and "if (!AURA){ q('p_aura').classList.add('off'); q('p_aurafx').classList.add('off'); return; }" in T
       and "if (!AURA || !sup('AURA_SCHED')){ q('p_aurasched').classList.add('off'); return; }" in T)
 i0 = T.find("section('p_aura', 'aura', function(){"); ini = T[i0:T.find("}, function(c){", i0)]
@@ -156,12 +159,33 @@ console.log(JSON.stringify(out));
         shutil.rmtree(d, ignore_errors=True)
 
 # ---------------------------------------------------------------- httpd
-check("httpd: the stock page's two addresses go to the tab on a router (shipped = 1 rows, Aura builds only)",
-      re.search(r'#if defined\(RTCONFIG_AURALED\)\n(?:\t/\*.*?\*/\n)?\t\{ "router_light_effect\.asp", "Reaper_System\.asp\?tab=aura", 1 \},\n'
-                r'\t\{ "light_effect\.html", "Reaper_System\.asp\?tab=aura", 1 \},\n#endif', INJ, re.S) is not None)
+check("httpd: the stock page's two addresses go to the tab (shipped = 0 rows: the page set no longer ships; Aura builds only)",
+      re.search(r'#if defined\(RTCONFIG_AURALED\)\n(?:\t/\*.*?\*/\n)?\t\{ "router_light_effect\.asp", "Reaper_System\.asp\?tab=aura", 0 \},\n'
+                r'\t\{ "light_effect\.html", "Reaper_System\.asp\?tab=aura", 0 \},\n#endif', INJ, re.S) is not None)
+# REAPER-AURA-ANCHOR (2026-12-31): the tab's own switch - a hook that is always registered and says {"on":1} only in a build
+# with Aura lighting
+WEB = rd("httpd", "web.c")
+hk = re.search(r"\nstatic int\nej_reaper_aura\(int eid, webs_t wp, int argc, char_t \*\*argv\)\n\{.*?\n\}\n", WEB, re.S)
+reg = WEB.find('\t{ "reaper_aura", ej_reaper_aura},')
+check("httpd: the reaper_aura hook is there and registered outside any build option (every model answers it)",
+      hk is not None and reg > 0 and WEB.rfind("#if", 0, reg) < WEB.rfind("#endif", 0, reg) and '{ "reaper_list_urls", ej_reaper_list_urls},' in WEB[reg - 200:reg])
+check("httpd: the mime row of the stock page's stylesheet went with the page set", '{ "light_effect.css"' not in WEB)
+_cc = shutil.which("gcc") or shutil.which("cc")
+if hk and _cc:
+    _w = tempfile.mkdtemp(prefix="aurahook_")
+    try:
+        open(os.path.join(_w, "h.c"), "w").write('#include <stdio.h>\ntypedef void *webs_t;\ntypedef char char_t;\n#define websWrite(wp, ...) printf(__VA_ARGS__)\n'
+                                               + hk.group(0) + "int main(void) { return ej_reaper_aura(0, 0, 0, 0) > 0 ? 0 : 1; }\n")
+        res = {}
+        for tag, defs in (("aura", ["-DRTCONFIG_AURALED"]), ("plain", [])):
+            b = subprocess.run([_cc, "-Wall", "-Werror", "-Wno-unused-parameter"] + defs + ["-o", os.path.join(_w, tag), os.path.join(_w, "h.c")], capture_output=True, text=True)
+            res[tag] = subprocess.run([os.path.join(_w, tag)], capture_output=True, text=True).stdout if b.returncode == 0 else b.stderr[-200:]
+        check("httpd run: the hook says {\"on\":1} with RTCONFIG_AURALED and {} without", res == {"aura": '{"on":1}', "plain": "{}"}, res)
+    finally:
+        shutil.rmtree(_w, ignore_errors=True)
 out = INJ[INJ.find("void reaper_output("):]
-check("httpd: the .html branch comes after the .asp block, on a router only, before the inject decision",
-      0 < out.find('if (ext && !strcasecmp(ext, ".asp")) {') < out.find('else if (ext && !strcasecmp(ext, ".html") && !reaper_is_node()) {')
+check("httpd: the .html branch comes after the .asp block, before the inject decision",
+      0 < out.find('if (ext && !strcasecmp(ext, ".asp")) {') < out.find('else if (ext && !strcasecmp(ext, ".html")) {')
       < out.find("mode = reaper_should_inject(handler, file);"))
 # run it: reaper_inject.c on the host with stub headers (as test_inject_pieces.py), with and without RTCONFIG_AURALED
 CC = shutil.which("gcc") or shutil.which("cc")
@@ -212,12 +236,25 @@ int main(int argc, char **argv) { struct mime_handler h = { "*.html", "text/html
         check("httpd run: any other .html is served as before", "STOCK" in serve("aura", "other.html"))
         check("httpd run: a model without Aura lighting is unchanged (no row, the file is served)",
               "STOCK" in serve("plain", "light_effect/light_effect.html") and STUB not in serve("plain", "device-map/router_light_effect.asp"))
+        # REAPER-AURA-ANCHOR (2026-12-31): as the image is now - neither file is there
+        os.remove("light_effect/light_effect.html"); os.remove("device-map/router_light_effect.asp")
+        check("httpd run: the page set gone - both addresses still go to the Aura tab on a router",
+              STUB in serve("aura", "light_effect/light_effect.html") and STUB in serve("aura", "device-map/router_light_effect.asp"))
+        check("httpd run: the page set gone - a node answers the same stub (as for any page that no longer ships)",
+              STUB in serve("aura", "light_effect/light_effect.html", node=True) and STUB in serve("aura", "device-map/router_light_effect.asp", node=True))
+        check("httpd run: the page set gone - a model without Aura lighting has no row and gives no stub",
+              STUB not in serve("plain", "light_effect/light_effect.html") and STUB not in serve("plain", "light_effect/light_effect.html", node=True))
     finally:
         os.chdir(here); shutil.rmtree(work, ignore_errors=True)
 
 mk = rd("www", "Makefile")
-check("www/Makefile still installs the light-effect set for the three models (ui_support ledg depends on it)",
-      re.search(r"GT-BE98 GT-BE98_PRO .*\n?.*GT-BE19000", mk) is not None and "cp $(TOP)/www/sysdep/FUNCTION/LIGHT_EFFECT/LEDG $(INSTALLDIR)/www/light_effect -rf" in mk)
+_rm = "\trm -rf $(INSTALLDIR)/www/light_effect\n\trm -rf $(INSTALLDIR)/www/images/New_ui/light_effect\n"
+check("www/Makefile: the stock light-effect page set no longer ships (removed after the stock install step, with its pictures)",
+      mk.count(_rm) == 1 and mk.find("cp $(TOP)/www/sysdep/FUNCTION/LIGHT_EFFECT/LEDG $(INSTALLDIR)/www/light_effect -rf") < mk.find(_rm)
+      and mk.find("\trm -f $(INSTALLDIR)/www/device-map/router_light_effect.asp\n") < mk.find(_rm))
+_use = [f for f in os.listdir(os.path.join(SRC, "www")) if re.match(r"(Reaper_\w+\.asp|Main_ReaperDash\.asp|reaper_shell\.asp|QIS_wizard\.htm)$", f)
+        and re.search(r"light_effect/|New_ui/light_effect", rd("www", f))]
+check("no kept page loads a file of the removed set", not _use, _use)
 
 # ---------------------------------------------------------------- strings
 packs = sorted(f for f in os.listdir(os.path.join(SRC, "www")) if re.fullmatch(r"[A-Z]{2}\.dict", f))

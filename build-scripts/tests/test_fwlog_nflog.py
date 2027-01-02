@@ -88,7 +88,7 @@ check("rwarden.c includes reaper_fwlog.h", "#include <reaper_fwlog.h>" in rw)
 for ipt in ("iptables", "ip6tables"):
     check("rwarden.c: %s RW_DROP / RW_ODROP chosen at run time, group 41, still gated by rwarden_log" % ipt,
           ('if (nvram_match("rwarden_log", "1"))\n\t\trfl_sh_rule(f, "%s -A RW_DROP", RFL_G_WARDEN, "REAPER-WARDEN ", NULL);' % ipt) in rw
-          and ('if (nvram_match("rwarden_log", "1"))\n\t\t\trfl_sh_rule(f, "%s -A RW_ODROP", RFL_G_WARDEN, "REAPER-WARDEN-OUT ", NULL);' % ipt) in rw)
+          and ('if (nvram_match("rwarden_log", "1")) {\n\t\t\trw_nolog_rule(f, "%s");\n\t\t\trfl_sh_rule(f, "%s -A RW_ODROP", RFL_G_WARDEN, "REAPER-WARDEN-OUT ", NULL);\n\t\t}' % (ipt, ipt)) in rw)   # REAPER-WARDEN-NOLOG 2026-12-31
     check("rwarden.c: %s log rules precede their DROP" % ipt,
           rw.find('rfl_sh_rule(f, "%s -A RW_DROP"' % ipt) < rw.find('"%s -A RW_DROP -j DROP' % ipt)
           and rw.find('rfl_sh_rule(f, "%s -A RW_ODROP"' % ipt) < rw.find('"%s -A RW_ODROP -j DROP' % ipt))
@@ -163,7 +163,9 @@ check("Firewall page: ISO times in the viewer, the collector status line (runnin
       and "action=fwlog_stats&http_id=" in fwp and "`<#RFW_413#>`.replace('%1'" in fwp and "e.textContent=`<#RFW_414#>`" in fwp)
 check("System Log page: a Firewall view through the firewall reader, with the page token, saying where its lines come from",
       'data-v="fw"><#RLOG_102#></button>' in lgp and "'/reaper_fw.cgi?action=drops&http_id=' + encodeURIComponent(HID)" in lgp
-      and "lastText = {sys: null, login: null, fw: null}" in lgp and "(view === 'fw' ? ' - ' + `<#RLOG_103#>` : '')" in lgp)
+      and "lastText = {sys: null, login: null, fw: null}" in lgp
+      # 2026-12-31 REAPER-FWLOG-FIND: with a Find text the lines come from a search on the router (RLOG_166)
+      and "(view === 'fw' ? ' - ' + (srv ? `<#RLOG_166#>` : `<#RLOG_103#>`) : '')" in lgp)
 wd_ = os.path.join(SRC, "www")
 pk_bad, pk_lines = [], set()
 for d in sorted(f for f in os.listdir(wd_) if f.endswith(".dict") and f != "temp.dict"):

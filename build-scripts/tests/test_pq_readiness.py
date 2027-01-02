@@ -11,7 +11,7 @@ DNS services already used it. Four things did not, or did not say so:
                        that was never set up now starts with the switch on (an existing setup is never changed), and
                        both VPN pages say what the key is for.
   4. REAPER-PQ-IPSEC   strongSwan 6 can add ML-KEM to IKEv2 (RFC 9370) but rc wrote classic proposals only. New
-                       setting ipsec_pqc (off by default, a switch on the page): two proposals with ML-KEM in front
+                       setting ipsec_pqc (2 = the two servers only since 2027-01-01, a switch on the page): two proposals with ML-KEM in front
                        of the ones a profile has, IKEv2 only.
 
 WHAT IT DOES. Reads the sources for the four changes, compiles the IPsec helper cut out of rc_ipsec.c and runs it,
@@ -50,19 +50,21 @@ check("mssl: a refused list leaves the library's defaults in force (never fatal,
 
 # ------------------------------------------------------------------ 4. IPsec (before the diag: it is the C part)
 ri, df = rd("rc/rc_ipsec.c"), rd("shared/defaults.c")
-check("defaults: ipsec_pqc exists and is off", re.search(r'\{ "ipsec_pqc",\s*"0", CKN_STR1,', df) is not None)
+check("defaults: ipsec_pqc exists; 2 = the two servers of the VPN Server page only (2027-01-01, was 0)", re.search(r'\{ "ipsec_pqc",\s*"2", CKN_STR1,', df) is not None)
 ha, hb = ri.find("#define RC_IPSEC_PQ_IKE"), ri.find("void ipsec_conf_phase1_set(FILE *fp")
 check("rc_ipsec: the helper sits before the two writers", 0 < ha < hb)
 check("rc_ipsec: both ike= writers go through it, and only they",
-      ri.count("rc_ipsec_pq_ike(") == 3 and 'fprintf(fp, "  ike=%s%s!\\n", rc_ipsec_pq_ike(prof[prof_type][prof_idx].ike),' in ri
-      and 'fprintf(fp,"  ike=%s%s-%s-%s\\n", rc_ipsec_pq_ike(prof[prof_count][i].ike),' in ri)
+      ri.count("rc_ipsec_pq_ike(") == 3 and 'fprintf(fp, "  ike=%s%s!\\n", rc_ipsec_pq_ike(prof[prof_type][prof_idx].ike, 0),' in ri
+      and 'fprintf(fp, "  ike=%s%s%s%s%s!\\n", rc_ipsec_pq_ike(ike, server),' in ri)
 gcc = shutil.which("gcc") or shutil.which("cc")
 if gcc and 0 < ha < hb:
     with tempfile.TemporaryDirectory() as td:
         src = ('#include <stdio.h>\n#include <string.h>\nenum { IKE_TYPE_V1 = 1, IKE_TYPE_V2 = 2 };\nstatic int NV;\n'
                'static int nvram_get_int(const char *k) { return strcmp(k, "ipsec_pqc") ? 7 : NV; }\n' + ri[ha:hb] +
-               'int main(void) { NV = 1; printf("%s|%s|", rc_ipsec_pq_ike(IKE_TYPE_V2), rc_ipsec_pq_ike(IKE_TYPE_V1));'
-               ' NV = 0; printf("%s|", rc_ipsec_pq_ike(IKE_TYPE_V2)); NV = 2; printf("%s\\n", rc_ipsec_pq_ike(IKE_TYPE_V2)); return 0; }\n')
+               'int main(void) { NV = 1; printf("%s|%s|", rc_ipsec_pq_ike(IKE_TYPE_V2, 0), rc_ipsec_pq_ike(IKE_TYPE_V1, 1));'
+               ' NV = 0; printf("%s|", rc_ipsec_pq_ike(IKE_TYPE_V2, 1)); NV = 3; printf("%s|", rc_ipsec_pq_ike(IKE_TYPE_V2, 1));'
+               ' NV = 2; printf("%s|%s|%s|", rc_ipsec_pq_ike(IKE_TYPE_V2, 0), rc_ipsec_pq_ike(IKE_TYPE_V1, 1), rc_ipsec_pq_ike(IKE_TYPE_V2, 1));'
+               ' NV = 1; printf("%s\\n", rc_ipsec_pq_ike(IKE_TYPE_V2, 1)); return 0; }\n')
         open(os.path.join(td, "t.c"), "w").write(src)
         r = subprocess.run([gcc, "-Wall", "-Werror", "-Darm=1", "-o", os.path.join(td, "t"), os.path.join(td, "t.c")], capture_output=True, text=True)
         check("rc_ipsec: the helper compiles without a warning", r.returncode == 0, r.stderr[:500])
@@ -75,7 +77,9 @@ if gcc and 0 < ha < hb:
                   len(props) == 2 and "gcm16" in props[0] and "prfsha" in props[0] and "gcm" not in props[1] and "-sha256-" in props[1], props)
             check("rc_ipsec: both carry ML-KEM as the ADDITIONAL exchange beside a classic one, never instead of it",
                   all(re.search(r"-(x25519|ecp\d+)-.*ke1_mlkem768", p) and "ke1_mlkem1024" in p and not re.search(r"(^|-)mlkem", p.replace("ke1_mlkem", "")) for p in props), props)
-            check("rc_ipsec: IKEv1, the switch off, or any other value: nothing is added", out[1:] == ["", "", ""], out)
+            check("rc_ipsec: IKEv1, the switch off, or any other value: nothing is added", out[1:4] == ["", "", ""], out)
+            check("rc_ipsec: the value 2 (the default) adds them for a server only - not for an outgoing profile, not for IKEv1; 1 adds them for both",
+                  len(out) == 8 and out[4:6] == ["", ""] and out[6] == out[0] and out[7] == out[0], out)
             check("rc_ipsec: the words are the ones strongSwan's proposal parser knows (ke1_ prefix, mlkem768 / mlkem1024)",
                   all(w in rd("strongswan/src/libstrongswan/crypto/proposal/proposal_keywords_static.txt") for w in ("mlkem768,", "mlkem1024,", "x25519,", "aes256gcm16,", "prfsha384,"))
                   and 'sprintf(ake_prefix, "KE%d_"' in rd("strongswan/src/libstrongswan/crypto/proposal/proposal.c"))
@@ -93,8 +97,8 @@ check("server page: the seed at first enable still writes the value shown (the e
 check("both pages say what the pre-shared key is for", '<#RVSV_68#> <#RVSV_163#>' in sv and '<div class="fh"><#RVSV_163#></div>' in cl)
 check("server page: the IPsec switch is read, shown, and saved as its own setting",
       'id="t_ippq"' in sv and "<#RVSV_164#>" in sv and "<#RVSV_165#>" in sv
-      and """pq: U('<% nvram_char_to_ascii("","ipsec_pqc"); %>') === '1' ? '1' : '0' };""" in sv and "NV.ipsec_pqc = IP.pq;" in sv
-      and "q('t_ippq').checked = IP.pq === '1';" in sv and "c.ipsec_pqc = tog('t_ippq', NV.ipsec_pqc, '1', '0');" in sv)
+      and """pq: (function(v){ return (v === '1' || v === '2') ? v : '0'; })(U('<% nvram_char_to_ascii("","ipsec_pqc"); %>')),""" in sv and "NV.ipsec_pqc = IP.pq;" in sv
+      and "q('t_ippq').checked = IP.pq !== '0';" in sv and "c.ipsec_pqc = tog('t_ippq', NV.ipsec_pqc, '1', '0');" in sv)
 check("server page: the switch does not rebuild the two fixed profiles", "'t_ippq'" not in sv[sv.find("IPCTL = ["):sv.find("];", sv.find("IPCTL = ["))])
 
 packs = ["BR", "CN", "CZ", "DA", "DE", "EN", "ES", "FI", "FR", "HU", "IT", "JP", "KR", "MS", "NL", "NO", "PL", "RO",

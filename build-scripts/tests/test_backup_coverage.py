@@ -66,7 +66,11 @@ FULL_ONLY = {   # in the full .rbk (all nvram + /jffs) only, on purpose
     # 2026-12-06 (REAPER-PQ-IPSEC): ML-KEM as an additional IKEv2 key exchange - one switch beside the stock IPsec
     # server profiles, which only the router settings carry
     "ipsec_pqc": "IPsec: extends the stock IPsec server settings (router settings only)",
+    # 2027-01-01 (REAPER-IPSEC-DH): whether the IPsec server still accepts the 1024-bit key exchange group - one switch
+    # beside the stock IPsec server profiles, as the one above
+    "ipsec_dh_legacy": "IPsec: as above",
     "reaper_fw_active": "state", "reaper_fw_armed": "state", "reaper_fw_err": "state",
+    "vpn_upload_skip": "state",   # 2027-01-01: the names of the lines the last OpenVPN import left out (beside vpn_upload_state)
     "reaper_pbr_active": "state", "reaper_pbr_armed": "state", "reaper_pbr_err": "state",
     "reaper_fwsig_override": "one-shot confirm, cleared by its consumer", "reaper_upg_fail": "state",
     "rwarden_lastupd": "state",

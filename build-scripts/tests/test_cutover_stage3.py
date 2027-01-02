@@ -56,7 +56,7 @@ check("a Reaper-native kit page (meta, rp.css, rp.js, reaper_util.js; no other s
       '<meta name="reaper-native" content="1">' in pg and 'href="/reaper/rp.css"' in pg
       and sorted(re.findall(r'<script src="([^"]+)"', pg)) == ["/reaper/rp.js", "/reaper_util.js"], re.findall(r'<script src="([^"]+)"', pg))
 check("plain ASCII, LF line ends", all(ord(c) < 128 for c in pg) and "\r" not in pg)
-check("one script, one strict closure", pg.count("<script>") - pg.count("<script>/*REAPER-CBMODE*/") == 1 and "'use strict';" in js[:40] and js.rstrip().endswith("</html>"))
+check("one script, one strict closure", pg.count("<script>") - pg.count("<script>/*REAPER-CBMODE*/") - pg.count("<script>/*REAPER-HCMODE*/") == 1 and "'use strict';" in js[:40] and js.rstrip().endswith("</html>"))
 toks = sorted(set(re.findall(r"<#([A-Za-z0-9_-]+)#>", pg)))
 miss = [t for t in toks if t not in EN]
 # httpd writes nothing for a key the dictionary lacks: one text exists on the 102.10 line only, and the page copes with it empty

@@ -1,0 +1,225 @@
+From fde8f3f56d1e0b8d7c7bb3a0b9a1adb20e72de8a Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:17 -0500
+Subject: [PATCH] wallguard, encrypted dns: the HaGeZi lists from their
+ author's mirror, then GitLab
+
+- The lists answer 404 at their old address. The author's mirror is asked first and the author's
+  GitLab copy second, in the same run.
+- A download gives up on a server that does not answer after 20 seconds.
+- The servers of the built-in lists in use are on the never-blocked list, except one the operator
+  blocks under My rules.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/rc/wallguard.c         | 43 +++++++++++++++++++++--
+ release/src/router/rednsd/encdns.sh       | 23 +++++++-----
+ release/src/router/shared/reaper_lists.h  | 14 ++++----
+ release/src/router/wallguard/wallguard.sh | 22 ++++++++++--
+ 4 files changed, 82 insertions(+), 20 deletions(-)
+
+diff --git a/release/src/router/rc/wallguard.c b/release/src/router/rc/wallguard.c
+index d9682a4cca0..05b33c03f2c 100644
+--- a/release/src/router/rc/wallguard.c
++++ b/release/src/router/rc/wallguard.c
+@@ -540,9 +540,31 @@ static void sh_write_clients(void)
+ 	}
+ }
+ 
++/* REAPER-LIST-SERVERS: 1 when My rules (the operator's Block names, one a line) name this host or a domain above it.
++ * Second review 2027-01-01 (B2-1): an entry of the never-blocked file wins over every block and is not shown on the
++ * page - so a list server the operator blocks on purpose is left out of it, and their own rule keeps its force
++ * for their devices. The router's own download asks the resolvers of /tmp/resolv.conf: only with DNS-over-TLS on
++ * do its lookups pass this engine, and only then is the list no longer fetched from that server (third review B3-3). */
++static int sh_user_blocks(const char *blk, const char *host)
++{
++	size_t hl = strlen(host), n;
++	const char *p = blk, *e;
++
++	while (p && *p) {
++		e = strchr(p, '\n');
++		n = e ? (size_t)(e - p) : strlen(p);
++		while (n && (p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '.'))	/* a last dot too: httpd stores it, the table builder drops it (third review B3-2) */
++			n--;
++		if (n && n <= hl && !strncasecmp(host + hl - n, p, n) && (n == hl || host[hl - n - 1] == '.'))
++			return 1;
++		p = e ? e + 1 : NULL;
++	}
++	return 0;
++}
++
+ static void sh_write_safe(void)
+ {
+-	char *b = NULL, host[256], *cfg, *line, *save;
++	char *b = NULL, host[256], *cfg, *line, *save, *blk;
+ 	size_t len = 0, cap = 0;
+ 	int i, ex;
+ 	const char *v;
+@@ -550,7 +572,8 @@ static void sh_write_safe(void)
+ 	sh_seed_allow();	/* 2026-10-22: the fixed names live in the operator's allow list now */
+ 	sh_write_clients();	/* 2026-11-06: Advanced rules' name map, written wherever the safe set is */
+ 	sh_add(&b, &len, &cap, "%s", "");
+-	/* the hosts of the operator's own custom lists (the presets' hosts are seeded entries) */
++	/* the hosts of the operator's own custom lists, and of the built-in lists in use (REAPER-LIST-SERVERS below) */
++	blk = strdup(rjf_get(SH_JFFS "/block", &ex));	/* My rules: the operator's own Block names */
+ 	cfg = strdup(rjf_get(SH_JFFS "/lists", &ex));
+ 	for (line = cfg ? strtok_r(cfg, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+ 		int slot;
+@@ -559,9 +582,25 @@ static void sh_write_safe(void)
+ 			sh_url_host(url, host, sizeof(host));
+ 			if (sh_name_ok(host))
+ 				sh_add(&b, &len, &cap, "%s\n", host);
++			continue;
+ 		}
++		/* REAPER-LIST-SERVERS (2027-01-01, pre-release review B-4 / F-2): the servers of the built-in lists the
++		 * operator uses, on every build - as for the own sources above. They were entries of the one-time seed
++		 * only, and the seed of a router set up before v4.5.1 holds GitHub, where the HaGeZi lists no longer are:
++		 * a list that names its own new server could not be fetched again. The Never block box is not written.
++		 * A server the operator blocks in My rules is left out (sh_user_blocks). */
++		for (i = 0; i < NPRESETS; i++)
++			if (!strcmp(line, presets[i].id)) {
++				sh_url_host(presets[i].url, host, sizeof(host));
++				if (sh_name_ok(host) && !sh_user_blocks(blk, host))
++					sh_add(&b, &len, &cap, "%s\n", host);
++				if (!strcmp(host, "hagezi-mirror.dnsbunker.org") && !sh_user_blocks(blk, "gitlab.com"))	/* its second server (wallguard.sh hz_alt) */
++					sh_add(&b, &len, &cap, "%s\n", "gitlab.com");
++				break;
++			}
+ 	}
+ 	free(cfg);
++	free(blk);
+ 	/* the operator's own names: DDNS, NTP servers, the LAN domain, DoT servers */
+ 	{
+ 		const char *keys[] = { "ddns_hostname_x", "ntp_server0", "ntp_server1", "lan_domain", NULL };
+diff --git a/release/src/router/rednsd/encdns.sh b/release/src/router/rednsd/encdns.sh
+index da3f1e60cfd..41cb632d378 100644
+--- a/release/src/router/rednsd/encdns.sh
++++ b/release/src/router/rednsd/encdns.sh
+@@ -13,12 +13,15 @@
+ D=${EDNS_DIR:-/tmp/rednsd}
+ J=${EDNS_JFFS:-/jffs/encdns}
+ SEED=${EDNS_SEED:-/usr/share/encdns/doh-seed}
+-URL=${EDNS_URL:-https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/doh.txt}
++# REAPER-HAGEZI-MIRROR (2026-12-31): HaGeZi's GitHub account was suspended; the author's build mirror, then the
++# author's GitLab copy when the first one gives no usable address
++URL=${EDNS_URL:-https://hagezi-mirror.dnsbunker.org/ips/doh.txt}
++URL2=${EDNS_URL2:-https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/ips/doh.txt}
+ S4=redns_doh
+ S6=redns_doh6
+ MAX=50000
+ 
+-CURL='curl -fsSL --max-filesize 4194304 --retry 2 --max-time 60'
++CURL='curl -fsSL --max-filesize 4194304 --retry 2 --connect-timeout 20 --max-time 60'
+ if curl --proto-redir =https --version >/dev/null 2>&1; then
+   CURL="$CURL --proto =https --proto-redir =https"
+ fi
+@@ -99,14 +102,16 @@ update() {
+   exec 9>"$D/doh.lock"
+   flock -n 9 || { logi "an update is already running"; return 0; }
+   now=$(date +%s)
+-  # shellcheck disable=SC2086
+-  if $CURL -o "$D/doh.new" "$URL" 2>/dev/null && [ -s "$D/doh.new" ] && [ ! -L "$D/doh.new" ]; then
+-    clean "$D/doh.new" > "$D/doh.fetched"
+-    n=$(wc -l < "$D/doh.fetched" | tr -d ' ')
+-  else
++  for u in "$URL" "$URL2"; do
+     n=0
+-  fi
+-  rm -f "$D/doh.new"
++    # shellcheck disable=SC2086
++    if $CURL -o "$D/doh.new" "$u" 2>/dev/null && [ -s "$D/doh.new" ] && [ ! -L "$D/doh.new" ]; then
++      clean "$D/doh.new" > "$D/doh.fetched"
++      n=$(wc -l < "$D/doh.fetched" | tr -d ' ')
++    fi
++    rm -f "$D/doh.new"
++    [ "${n:-0}" -gt 0 ] && break
++  done
+   if [ "${n:-0}" -gt 0 ]; then
+     clean "$SEED" "$D/doh.fetched" > "$D/doh.load"
+     fill $S4 4 "$D/doh.load"
+diff --git a/release/src/router/shared/reaper_lists.h b/release/src/router/shared/reaper_lists.h
+index eaf57a1ca0c..011ca54ea57 100644
+--- a/release/src/router/shared/reaper_lists.h
++++ b/release/src/router/shared/reaper_lists.h
+@@ -26,16 +26,18 @@
+ 	X("certpl", RDW_URL_CERTPL) \
+ 	X("threatview", RDW_URL_THREATVIEW)
+ 
+-/* Wallguard presets (rc/wallguard.c presets[]; a preset's bit never changes - profiles store masks) */
+-#define RWG_URL_HAGEZI_LIGHT	"https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
+-#define RWG_URL_HAGEZI_NORMAL	"https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/multi.txt"
+-#define RWG_URL_HAGEZI_PRO	"https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
+-#define RWG_URL_HAGEZI_PROPLUS	"https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.plus.txt"
++/* Wallguard presets (rc/wallguard.c presets[]; a preset's bit never changes - profiles store masks).
++ * REAPER-HAGEZI-MIRROR (2026-12-31): GitHub suspended HaGeZi's account and every address there is a 404. These are
++ * the author's own build mirror; when it fails, wallguard.sh hz_alt() asks the author's GitLab copy. */
++#define RWG_URL_HAGEZI_LIGHT	"https://hagezi-mirror.dnsbunker.org/adblock/light.txt"
++#define RWG_URL_HAGEZI_NORMAL	"https://hagezi-mirror.dnsbunker.org/adblock/multi.txt"
++#define RWG_URL_HAGEZI_PRO	"https://hagezi-mirror.dnsbunker.org/adblock/pro.txt"
++#define RWG_URL_HAGEZI_PROPLUS	"https://hagezi-mirror.dnsbunker.org/adblock/pro.plus.txt"
+ #define RWG_URL_OISD_SMALL	"https://small.oisd.nl/"
+ #define RWG_URL_OISD_BIG	"https://big.oisd.nl/"
+ #define RWG_URL_STEVENBLACK	"https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+ #define RWG_URL_ADGUARD_DNS	"https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"
+-#define RWG_URL_HAGEZI_TIF	"https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.medium.txt"
++#define RWG_URL_HAGEZI_TIF	"https://hagezi-mirror.dnsbunker.org/adblock/tif.medium.txt"
+ 
+ #define RWG_LIST(X) \
+ 	X("hagezi_light", RWG_URL_HAGEZI_LIGHT) \
+diff --git a/release/src/router/wallguard/wallguard.sh b/release/src/router/wallguard/wallguard.sh
+index 70d7625dca9..f804f5a9892 100644
+--- a/release/src/router/wallguard/wallguard.sh
++++ b/release/src/router/wallguard/wallguard.sh
+@@ -59,8 +59,8 @@ case "$RECKEEP$RECMAX" in *[!0-9]*) RECKEEP=3600; RECMAX=20000 ;; esac
+ # LCAP together, and nothing is downloaded while less than 160 MB of memory is available.
+ LCAP=${WALLGUARD_RAM_CAP:-100663296}
+ MEMMIN=${WALLGUARD_MEM_MIN_KB:-163840}
+-CURL='curl -fsSL --max-filesize 33554432 --retry 2 --max-time 90'
+-CURLC='curl -fsSL --max-filesize 33554432 --retry 1 --max-time 25'
++CURL='curl -fsSL --max-filesize 33554432 --retry 2 --connect-timeout 20 --max-time 90'
++CURLC='curl -fsSL --max-filesize 33554432 --retry 1 --connect-timeout 20 --max-time 25'
+ # REAPER-CURL-PROBE (review 2026-12-20, H-B2): asked once per boot, not at every start of this script (the
+ # status poll of the page starts it every few seconds); the answer cannot change while the image runs.
+ if [ -f /tmp/reaper/.curl_protoredir ] || curl --proto-redir =https --version >/dev/null 2>&1; then
+@@ -548,6 +548,14 @@ fetch() {
+   return 0
+ }
+ 
++# REAPER-HAGEZI-MIRROR (2026-12-31): HaGeZi's GitHub account was suspended, so the built-in HaGeZi lists come from the
++# author's build mirror (shared/reaper_lists.h). hz_alt <url> prints the same file on the author's GitLab, nothing for
++# any other server; hz_list <file> = the answer holds at least one ||name line (a proxy's error page does not).
++hz_alt() {
++  case "$1" in https://hagezi-mirror.dnsbunker.org/?*) echo "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/${1#https://hagezi-mirror.dnsbunker.org/}" ;; esac
++}
++hz_list() { grep -q '^||[a-z0-9]' "$1" 2>/dev/null; }
++
+ # 2026-11-02 (guide rewrite): Save rebuilds the table from the lists already downloaded - but a list ticked
+ # for the first time (or again, after its copy was pruned) has nothing to build from, so it waited for the
+ # 05:15 run while the page said Save downloads it. Any subscribed download without a usable copy -> update
+@@ -599,6 +607,13 @@ update() {
+     fr=1
+     if [ -z "$why" ]; then
+       fetch "$L/$id.new" "$url" "$c" "$opt" "$id"; fr=$?
++      # REAPER-HAGEZI-MIRROR: a built-in list only - an own source is fetched from the address it was given, no other
++      au=; [ "$kind" = p ] && au=$(hz_alt "$url")
++      if [ -n "$au" ] && { [ "$fr" != 0 ] || ! hz_list "$L/$id.new"; }; then
++        rm -f "$L/$id.new"
++        fetch "$L/$id.new" "$au" "$c" "$opt" "$id"; fr=$?
++        [ "$fr" = 0 ] && hz_list "$L/$id.new" && logi "list $id: its first server did not deliver it - downloaded from the second"
++      fi
+       case "$fr" in
+         99) why="not fetched - it sends an API key and none is saved for it (Wallguard page, the list's Edit)" ;;
+         98) why="the answer held no names in the field it is set to read" ;;
+@@ -613,7 +628,8 @@ update() {
+     else
+       if [ -z "$why" ]; then
+         why="download failed"
+-        wr=$(warden_why "$url") && [ -n "$wr" ] && {
++        # 2027-01-01 (pre-release review B-4): the second server too - the hint names the one Warden drops
++        { wr=$(warden_why "$url") && [ -n "$wr" ]; } || { [ -n "$au" ] && wr=$(warden_why "$au") && [ -n "$wr" ]; } && {
+           wc=${wr%% *}; wi=${wr#* }
+           wd="warden:$wc $wi"
+           case "$wc" in ban) w="your Warden ban list" ;; threat) w="a Warden threat feed" ;; *) w="Warden's country block ($wc)" ;; esac
+-- 
+2.25.1
+

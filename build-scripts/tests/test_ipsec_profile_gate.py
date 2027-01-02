@@ -167,7 +167,8 @@ check("gate: a refused slot is cleared, and the one log line names profile and r
       and 'reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: malformed saved value", who, idx);' in gap
       and 'reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: include directive in %s", who, idx, bad);' in gap
       and 'reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: unsafe character in %s", who, idx, bad);' in gap
-      and gate_code.count("reaper_log(LOG_ERR, ") == 3)
+      and 'reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: no cipher or key exchange group it lists is accepted any more", who, idx);' in gap
+      and gate_code.count("reaper_log(LOG_ERR, ") == 4)   # 2027-01-01 REAPER-IPSEC-DH: the fourth reason (test_ipsec_dh_20270101.py)
 check("gate: never writes a setting", "nvram_set" not in gate_code and "nvram_unset" not in gate_code)
 
 pre = extract(code, "int pre_ipsec_prof_set()\n{")
@@ -711,9 +712,22 @@ static void part_b(void)
 	   && !strcmp(prof[PROF_CLI][0].remote_id, "ID-MODEL") && !strcmp(prof[PROF_CLI][0].remote_subnet, "192.168.50.0/24") && prof[PROF_CLI][0].ipsec_conn_en == IPSEC_CONN_EN_UP,
 	   "B: imported client form parsed (name=%s gw=%s rid=%s)", prof[PROF_CLI][0].profilename, prof[PROF_CLI][0].remote_gateway, prof[PROF_CLI][0].remote_id);
 	boot();		/* the export puts an address, a DDNS name, or an IPv6 address with its prefix length there */
-	save("ipsec_profile_client_1", join(S2S_CLI, 38, 3, "2001:db8::1/64"));
+	save_ext("ipsec_profile_client_1", join(S2S_CLI, 38, 3, "2001:db8::1/64"), "6>6>255>6>6>255");	/* 2027-01-01: its own second half - with the host-to-net one (all 0) a site-to-site profile lists nothing and is refused */
 	rc = pre_ipsec_prof_set();
 	ck(rc == 1 && g_logs == 0 && !strcmp(prof[PROF_CLI][0].remote_gateway, "2001:db8::1/64"), "B: imported client form with an IPv6 gateway (logs [%s])", show(g_log));
+	/* 2027-01-01 REAPER-IPSEC-DH: a site-to-site profile whose second half lists only what is no longer written (DES, MD5, the
+	   768-bit group), or nothing at all, is refused like any other bad profile; test_ipsec_dh_20270101.py has the rule itself */
+	{
+		static const char *const weak_ext[] = { "1>1>1>1>1>1", "0>0>0>0>0>0", "6>6>255>1>1>0", "6>6>255>6>6>1792" };	/* the last: the groups 22-24 as the PFS group */
+		for (k = 0; k < sizeof(weak_ext) / sizeof(weak_ext[0]); k++) {
+			boot();
+			save_ext("ipsec_profile_3", join(S2S_SVR, 38, -1, ""), weak_ext[k]);
+			rc = pre_ipsec_prof_set();
+			ck(rc == 1 && g_logs == 1 && slot_zero(&prof[PROF_SVR][2])
+			   && strstr(g_log, "server profile 3 skipped: no cipher or key exchange group it lists is accepted any more") != NULL,
+			   "B: site-to-site profile listing only refused algorithms, _ext \"%s\": rc=%d log=[%s]", weak_ext[k], rc, show(g_log));
+		}
+	}
 
 	/* accepted through the real parser */
 	for (k = 0; k < sizeof(ok_ids) / sizeof(ok_ids[0]); k++) {

@@ -737,7 +737,7 @@ if not hit:
 r = hit[0]
 # source_tree_from_series is what applying the published patches from the pinned
 # base yields; source_tree is the build commit's tree on the branch. They differ
-# only by vendored openssh-sftp *.md files the doc-hunk exclusion strips.
+# only by vendored packages' *.md files the doc-hunk exclusion strips.
 want = (r.get("source_tree_from_series") or r["source_tree"])["release/src/router"]
 if want == got:
     print(f"   [MATCH] {r['version']}: release/src/router = {got}")

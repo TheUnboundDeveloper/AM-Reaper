@@ -219,8 +219,12 @@ try:
         open(BASE, "a").write("L\ttcp *:6666 evil\ton\n"); j, l, r = tick(shell, 1900)
         ok(j["seal"] == "changed" and "L\ttcp *:6666 evil" not in open(os.path.join(T, "review.inv")).read(), g + "a row written into the baseline behind the page is not carried into the next Accept")
         put(os.path.join(NV, "rwatch_review"), "0")
-        j, l, r = tick(shell, 2200); left = [f for f in os.listdir(T) if f.startswith("review.")]
-        ok(j is None and not left, g + "the review switched off leaves no note behind (got %s)" % left)
+        # 2027-01-01: review.lock is the lock file of a check (flock), not a note. It stays, empty: a check that still
+        # runs when the switch goes off holds it, and a removed file would let a second check start beside it
+        j, l, r = tick(shell, 2200); left = [f for f in os.listdir(T) if f.startswith("review.") and f != "review.lock"]
+        lk = os.path.join(T, "review.lock")
+        ok(j is None and not left and (not os.path.exists(lk) or os.path.getsize(lk) == 0),
+           g + "the review switched off leaves no note behind, only its empty lock file (got %s)" % left)
 
     # ---- nothing is sent or stored elsewhere: the rows live in the review's own files only
     live = block[block.index("# REAPER-REVIEW-LIVE"):block.index("# every candidate, unclassified")]

@@ -97,7 +97,7 @@ for T in ("iptables", "ip6tables"):
 head = src[src.index('"# ---- build ----\\n"', src.index("static void gk_gen_apply(void)")):q0]
 check("the admin escape hatch ($GKADMIN) is RETURNed first in both families, once: at the head of the chain, not again in the quarantine tail",
       '"for T in iptables ip6tables; do\\n"' in head and head.count('"  $T -A REAPER_GKI -p tcp --dport $GKADMIN -j RETURN\\n"') == 1
-      and head.index('"  $T -N REAPER_GKI\\n"') < head.index("--dport $GKADMIN -j RETURN") < head.index("gk_emit_mac(f, mac, st, svc == 1, quarantine);")
+      and head.index('"  $T -N REAPER_GKI; $T -F REAPER_GKI\\n"') < head.index("--dport $GKADMIN -j RETURN") < head.index("gk_emit_mac(f, mac, st, svc == 1, quarantine);")
       and quar.count("--dport $GKADMIN -j RETURN") == 0
       and src[src.index("static void gk_gen_apply(void)"):].count("--dport $GKADMIN -j RETURN") == 1)
 
@@ -110,7 +110,7 @@ check("apply.sh starts the sink only from a root-owned 0600 regular file (the sh
       and "logger -p user.err -t gatekeeper 'DNS sinkhole conf is not a private root file - not started'" in start)
 check("the start comes after the sdnfi.sh step, at the end of the quarantine branch",
       quar.index('"[ -x " GK_DIR "/sdnfi.sh ] && sh " GK_DIR "/sdnfi.sh\\n"') < quar.index('"_sl=$(ls -ln " GK_SINK_CONF'))
-kill_def = src[src.index("#define GK_SINK_KILL"):src.index("#ifdef RTCONFIG_CFGSYNC", src.index("#define GK_SINK_KILL"))]
+kill_def = src[src.index("#define GK_SINK_PIDS"):src.index("#ifdef RTCONFIG_CFGSYNC", src.index("#define GK_SINK_KILL"))]	# 2027-01-01: the search is GK_SINK_PIDS, the stop GK_SINK_KILL
 # metal 2026-10-20: rc ran apply.sh with its service signals blocked, the instance inherited a blocked
 # TERM, the pidfile-and-TERM stop missed it and every later start died on the busy port
 check("GK_SINK_KILL finds the sink by its exact command line (not the pidfile), TERMs, waits, then KILLs, and removes the pidfile",
@@ -123,9 +123,13 @@ check("GK_SINK_KILL carries no '%' (it is spliced into an fprintf format)", "%" 
 check("both rc launchers of apply.sh use eval() (a clean signal mask for the sinkhole), not system()",
       'eval("sh", GK_APPLY)' in src and 'system("sh " GK_APPLY)' not in src
       and 'eval("sh", "/tmp/gk/apply.sh")' in read("rc/firewall.c") and 'system("sh /tmp/gk/apply.sh")' not in read("rc/firewall.c"))
-teardown = src[src.index('"# ---- teardown ----') if '"# ---- teardown ----' in src else src.index("static void gk_gen_apply(void)"):q0]
-check("apply.sh's teardown reaps the previous sink before the build", "GK_SINK_KILL" in teardown
-      and teardown.index("GK_SINK_KILL") < teardown.index('"# ---- build ----\\n"'))
+# 2027-01-01 (REAPER-GK-NOTEAR): apply.sh has no teardown. A sinkhole that runs from the same conf stays; it is stopped in the
+# quarantine branch only when the conf changed or it is gone, and after the commit for "allow by default"
+tail = src[q1:src.index("void gk_nat_reassert(void)")]
+check("apply.sh stops the sink only when it must: not before the build; replaced in the quarantine branch unless it runs from the same conf; stopped after the commit for 'allow by default'",
+      "GK_SINK_KILL" not in src[src.index("static void gk_gen_apply(void)"):q0]
+      and quar.index('cmp -s " GK_SINK_CONF " " GK_SINK_RUN "; then :; else\\n"') < quar.index("GK_SINK_KILL") < quar.index('"cp -f " GK_SINK_CONF " " GK_SINK_RUN "\\n"') < quar.index('"_sl=$(ls -ln " GK_SINK_CONF')
+      and tail.index("fputs(GK_SH_BATCH_COMMIT, f);") < tail.index("if (!quarantine)") < tail.index("GK_SINK_KILL") < tail.index('"# ---- hooks ----\\n"'))
 td0 = src.index("gk_teardown_rules(void)")
 check("gk_teardown_rules() reaps the sink and stop_gk() removes the conf",
       src.index("GK_SINK_KILL", td0) < src.index('"for I in $(ls /sys/class/net', td0) and "unlink(GK_SINK_CONF);" in src[td0:]

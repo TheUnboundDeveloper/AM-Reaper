@@ -74,10 +74,11 @@ check("the stock Speed / Operation Mode pages no longer ship (rows shipped = 0)"
       R.get("adaptiveqos_internetspeed.asp") == ("Reaper_Speed.asp", "0")
       and R.get("advanced_operationmode_content.asp") == ("Reaper_OpMode.asp", "0"))
 kept = sorted(k for k, v in R.items() if v[1] == "1")
-# 2026-12-08 (REAPER-AURA-TAB): the stock light-effect page's two files ship too (ui_support "ledg" needs
-# light_effect.html on disk) and go to System > Aura RGB on a router; Aura models only (RTCONFIG_AURALED)
-check("the only shipped = 1 rows are the two node pages (PrinterServer, Time Machine) and the two light-effect files",
-      kept == ["advanced_timemachine.asp", "light_effect.html", "printerserver.asp", "router_light_effect.asp"]
+# 2026-12-31 (REAPER-AURA-ANCHOR): the stock light-effect page's two files no longer ship (the Aura tab has its own
+# switch; ui_support "ledg" needed light_effect.html on disk). Their rows are shipped = 0, Aura models only
+check("the only shipped = 1 rows are the two node pages (PrinterServer, Time Machine); the two light-effect rows are shipped = 0",
+      kept == ["advanced_timemachine.asp", "printerserver.asp"]
+      and R.get("light_effect.html") == ("Reaper_System.asp?tab=aura", "0") and R.get("router_light_effect.asp") == ("Reaper_System.asp?tab=aura", "0")
       and src.find('"router_light_effect.asp"') > src.find("#if defined(RTCONFIG_AURALED)") >= 0, kept)
 check("sdn.asp sits with the other Network rows (RTCONFIG_MULTILAN_CFG)",
       src.find('"sdn.asp"') > src.find("#ifdef RTCONFIG_MULTILAN_CFG") >= 0)

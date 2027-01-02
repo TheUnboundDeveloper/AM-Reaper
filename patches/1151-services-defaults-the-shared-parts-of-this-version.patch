@@ -1,0 +1,258 @@
+From 2453ae61967ad018a33377999eb9ca24e24201f7 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:31 -0500
+Subject: [PATCH] services, defaults: the shared parts of this version
+
+- DDNS behind another router with the outside address lookup off says so once and waits; it
+  restarted every 30 seconds.
+- Switching the IPsec server off closes UDP 500 and 4500 on the WAN, and the DNS listener there.
+- A restart of Gatekeeper no longer runs its teardown first.
+- The calls of the nat carry, and the defaults of the new settings: reaper_hcmode, ipsec_dh_legacy,
+  rnotify_wo_nolog, vpn_upload_skip.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/rc/rc.h           |  2 +
+ release/src/router/rc/services.c     | 73 +++++++++++++++++++++++++---
+ release/src/router/rc/watchdog.c     |  5 ++
+ release/src/router/shared/defaults.c | 11 ++++-
+ 4 files changed, 83 insertions(+), 8 deletions(-)
+
+diff --git a/release/src/router/rc/rc.h b/release/src/router/rc/rc.h
+index f4383223f86..47c7f5ac24f 100644
+--- a/release/src/router/rc/rc.h
++++ b/release/src/router/rc/rc.h
+@@ -3005,6 +3005,7 @@ extern void start_upnp(void);
+ extern void reload_upnp(void);
+ extern void stop_ddns(void);
+ extern int start_ddns(char *caller, int isAidisk);
++extern int ddns_inner_hold(int unit);	/* REAPER-DDNS-INNER */
+ extern void refresh_ntpc(void);
+ extern void start_hotplug2(void);
+ extern void stop_hotplug2(void);
+@@ -3212,6 +3213,7 @@ extern const char *reaper_wl_rest;
+ extern void reaper_guest_gen(void);	/* 2026-11-12: guest isolation (rc/reaper_guest.c) */
+ extern void reaper_guest_nat_reassert(void);	/* 2026-11-14: guest DNS redirect back after a nat restore (rc/reaper_guest.c) */
+ extern int reaper_fw_carry_restore(const char *bin, const char *path);	/* REAPER-FW-CARRY: the filter table loaded with the live Reaper chains inside it (rc/firewall.c) */
++extern int reaper_nat_carry_restore(const char *bin, const char *path);	/* REAPER-NAT-CARRY: a whole nat table loaded with the live Reaper nat chains and their jumps inside it */
+ extern void reaper_fw_nat_reassert(void);	/* REAPER-FW-NAT-REASSERT: the rules engine's nat chains back after a nat restore (rc/reaper_fw.c) */
+ extern void gk_nat_reassert(void);	/* REAPER-GK-NAT-REASSERT: Gatekeeper's nat chain back after a nat restore (rc/gatekeeper.c) */
+ extern void reaper_nat_head(void);	/* REAPER-NAT-HEAD (review 2026-12-20 C-B1): the Reaper nat jumps in their order (rc/reaper_hook.c) */
+diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index 8bb13af4495..31d8f59c9b4 100644
+--- a/release/src/router/rc/services.c
++++ b/release/src/router/rc/services.c
+@@ -5675,8 +5675,8 @@ static void ddns_tunbkr_rule(int add)
+ // TODO: handle wan0 only now
+ #ifdef RTCONFIG_GETREALIP
+ /* REAPER-REALIP-SWITCH (review 2026-12-20, F-1): may DDNS use the looked-up outside address of this WAN?
+- * 0 = the lookup is switched off: the WAN interface's own address is used, as on a build without the lookup
+- * (and what an earlier lookup stored is dropped). 1 = it is on; when no answer is stored yet (the switch was
++ * 0 = the lookup is switched off (and what an earlier lookup stored is dropped): with a private WAN address and no
++ * IPv6 address to update, start_ddns() then sends nothing and holds (REAPER-DDNS-INNER). 1 = it is on; when no answer is stored yet (the switch was
+  * turned on after the WAN came up) the lookup is run now, once, and waited for. */
+ static int reaper_realip_want(const char *prefix)
+ {
+@@ -5695,6 +5695,32 @@ static int reaper_realip_want(const char *prefix)
+ }
+ #endif
+ 
++/* REAPER-DDNS-INNER (2026-12-31, field GT-BE98 v4.5.0 behind another router): with the lookup off and a private WAN
++ * address start_ddns() has nothing to publish and returns with code 299. That is no state a retry can change, but
++ * the watchdog stopped and started DDNS for it every 30 s without end, two log lines each time. ddns_inner_hold()
++ * tells the watchdog to stand down. It looks at the live conditions, not at a stored "on hold" mark, so each of
++ * them ends the hold by itself: the lookup switched on, a WAN address that is not private, an IPv6 address that
++ * may be there now (wan6_up() clears ddns_ipv6_absent). A WAN-up and a saved setting start DDNS anyway.
++ * DDNS_INNER_MARK holds the address the log line was written for: one line per address, and again after a restart. */
++#define DDNS_INNER_MARK "/tmp/reaper/ddns_inner"
++int ddns_inner_hold(int unit)
++{
++#if defined(RTCONFIG_INADYN) && defined(RTCONFIG_GETREALIP)
++	char tmp[64], prefix[sizeof("wanXXXXXXXXXX_")];
++
++	if (!nvram_match("ddns_return_code_chk", "299") || nvram_get_int("reaper_realip"))
++		return 0;
++#ifdef RTCONFIG_IPV6
++	if (nvram_get_int("ddns_ipv6_update") && ipv6_enabled() && !nvram_match("ddns_ipv6_absent", "1"))
++		return 0;
++#endif
++	snprintf(prefix, sizeof(prefix), "wan%d_", unit);
++	return is_private_subnet(nvram_safe_get(strcat_r(prefix, "ipaddr", tmp))) != 0;
++#else
++	return 0;
++#endif
++}
++
+ int
+ start_ddns(char *caller, int isAidisk)
+ {
+@@ -5731,6 +5757,7 @@ start_ddns(char *caller, int isAidisk)
+ 			if (nvram_match("ddns_return_code", "ddns_query")) {
+ 				nvram_set("ddns_return_code", nvram_safe_get("ddns_return_code_chk"));
+ 			}
++			unlink(DDNS_INNER_MARK);	/* REAPER-DDNS-INNER: say it again when DDNS is switched on again */
+ 			return 0;
+ 		}
+ 
+@@ -5870,7 +5897,7 @@ start_ddns(char *caller, int isAidisk)
+ 	if (wan_public) { // private WAN IP
+ #ifdef RTCONFIG_GETREALIP
+ 		if (!reaper_realip_want(prefix)) {
+-			/* REAPER-REALIP-SWITCH: the lookup is off - go on with the WAN interface's address */
++			/* REAPER-REALIP-SWITCH: the lookup is off - no outside address; only an IPv6 update goes on from here */
+ 		} else
+ 		if (nvram_get_int(strcat_r(prefix, "realip_state", tmp)) == 2) {
+ 			wan_ip = nvram_safe_get(strcat_r(prefix, "realip_ip", tmp));
+@@ -5918,7 +5945,19 @@ start_ddns(char *caller, int isAidisk)
+ #endif
+ #endif
+ 		wan_public) { // private WAN IP
++#if defined(RTCONFIG_INADYN) && defined(RTCONFIG_GETREALIP)
++		char said[INET_ADDRSTRLEN + 1] = {0};
++
++		/* REAPER-DDNS-INNER: one line per address; it was one every 30 s and did not name the switch */
++		f_read_string(DDNS_INNER_MARK, said, sizeof(said));
++		if (strcmp(said, wan_ip) != 0) {
++			reaper_log(LOG_WARNING, log_title, "no update is sent: the WAN address %s is a private one and "
++			                      "Outside address lookup is off - switch it on under WAN > DDNS", wan_ip);
++			f_write_string(DDNS_INNER_MARK, wan_ip, 0, 0600);
++		}
++#else
+ 		logmessage(log_title, "use Private WAN IP (%s).(%d)", wan_ip, ddns_check_retry);
++#endif
+ 		if (!isAidisk) {
+ 			nvram_unset("ddns_updated");
+ 			nvram_set("ddns_return_code", "299");
+@@ -5927,6 +5966,7 @@ start_ddns(char *caller, int isAidisk)
+ 		}
+ 		return -1;
+ 	}
++	unlink(DDNS_INNER_MARK);	/* REAPER-DDNS-INNER: an update goes out - a later hold is said again */
+ 
+ #ifndef RTCONFIG_INADYN
+ 	snprintf(cache_path, sizeof(cache_path), "/tmp/ddns.cache");
+@@ -23457,7 +23497,12 @@ retry_wps_enr:
+ 	}
+ 	else if (strcmp(script, "gk") == 0)	/* reaper v1.6.8 Gatekeeper device access control */
+ 	{
+-		if(action & RC_SERVICE_STOP) stop_gk();
++		/* REAPER-GK-NOTEAR (2027-01-01, pre-release review C-1): a restart (stop AND start) must not run the full
++		 * teardown first - start_gk() stops the daemon itself and takes the rules down exactly when it will not
++		 * arm (routing off, Gatekeeper off, a settings restore pending, the LAN not ready). With the teardown here
++		 * every restart_gk (a guest pass running out, a mesh node going off or on, a device removed, a Save of the
++		 * Gatekeeper settings) left about two seconds without any Gatekeeper rule. */
++		if((action & RC_SERVICE_STOP) && !(action & RC_SERVICE_START)) stop_gk();
+ 		if(action & RC_SERVICE_START) start_gk();
+ 	}
+ 	else if (strcmp(script, "gkd") == 0)	/* REAPER-DAEMON-KEEP (review 2026-12-10, D-9): Gatekeeper's daemon alone, for the rwatch tick. The rules stay as they are: start_gk would take them down and build them again. */
+@@ -23503,7 +23548,7 @@ retry_wps_enr:
+ 		 * a measurable data-plane stall each time, and a window with NO
+ 		 * Gatekeeper rule installed each time, which in quarantine mode is a
+ 		 * free pass for every unknown device. gk_refresh() regenerates and
+-		 * re-applies (apply.sh is an idempotent teardown+rebuild) without
++		 * re-applies (apply.sh is idempotent; since REAPER-GK-NOTEAR it takes nothing down first) without
+ 		 * touching the daemon. Reserve the full restart for enable/disable. */
+ 		if (action & RC_SERVICE_START) gk_refresh();
+ 	}
+@@ -23842,6 +23887,15 @@ _dprintf("test 2. turn off the USB power during %d seconds.\n", reset_seconds[re
+ #endif /* RTCONFIG_SAMBASRV */
+         } else if(0 == strcmp(script, "ipsec_stop")){
+ 		rc_ipsec_set(IPSEC_STOP,PROF_SVR);
++		/* REAPER-IPSEC-STOP 2027-01-01: ipsec_start opens UDP 500 / 4500, ESP and AH and lets dnsmasq listen on the
++		 * WAN interface; stock never took either back here, so both stayed until the next firewall / DNS restart. Both
++		 * read ipsec_server_enable, which is 0 by now (a client profile or Instant Guard still in use keeps them). */
++		start_firewall(wan_primary_ifunit(), 0);
++#ifdef RTCONFIG_MULTILAN_CFG
++		start_dnsmasq(ALL_SDN);
++#else
++		start_dnsmasq();
++#endif
+ #if defined(RTCONFIG_SAMBASRV) || defined(RTCONFIG_TUXERA_SMBD)
+ 		start_write_smb_conf();
+ #endif /* RTCONFIG_SAMBASRV */
+@@ -25877,6 +25931,13 @@ _dprintf("nat_rule: the nat rule file was not ready. wait %d seconds...\n", retr
+ 	 * refuse the replace at COMMIT with EAGAIN and the whole nat table is lost.
+ 	 * Re-run the identical file a few times before calling it an error - see
+ 	 * reaper_restore_run() in firewall.c; ASUS's own restart_iptrestore retries 5x. */
++	/* REAPER-NAT-CARRY (2027-01-01): first with the live Reaper nat chains carried inside the file, so the table never
++	 * goes live without Gatekeeper's redirect, the guests' DNS redirect and the rules engine's chains (rc/firewall.c).
++	 * Nothing of ours live yet, or the load refused that way: the plain load below, exactly as before. */
++	if (reaper_nat_carry_restore("iptables-restore", NAT_RULES) == 0) {
++		ret = 0;
++		retry = 1;
++	} else
+ 	for (retry = 1; (ret = eval("iptables-restore", NAT_RULES)) != 0 && retry < 5; retry++)
+ 		usleep(100000u << (retry - 1));
+ 	if (ret == 0 && retry > 1)
+@@ -25958,7 +26019,7 @@ int stop_nat_rules(void)
+ 		redirect_setting();
+ 	}
+ #endif
+-	ret = eval("iptables-restore", REDIRECT_RULES);
++	ret = reaper_nat_carry_restore("iptables-restore", REDIRECT_RULES) ? eval("iptables-restore", REDIRECT_RULES) : 0;	/* REAPER-NAT-CARRY */
+ 
+ 	_dprintf("%s: apply the redirect_rules state %d ret %d\n", __FUNCTION__, nat_state, ret);
+ 	rule_apply_checking("services", __LINE__, REDIRECT_RULES, ret);
+diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
+index c26a1d23230..eb2d5d0a814 100644
+--- a/release/src/router/rc/watchdog.c
++++ b/release/src/router/rc/watchdog.c
+@@ -7989,6 +7989,11 @@ void ddns_check(void)
+ #endif
+ 		if (pids("phddns"))		//phddns is running!
+ 			return;
++		/* REAPER-DDNS-INNER: nothing was sent because this router is behind another one and the outside address
++		 * lookup is off; a retry cannot change that (rc/services.c). Ahead of the host name check below, which
++		 * would find the name pointing elsewhere and restart DDNS for the same non-event. */
++		if (ddns_inner_hold(wan_unit))
++			return;
+ 	}
+ 
+ 	if (nvram_match("ddns_regular_check", "1")) {	/* reaper 2026-11-13: no ASUS DDNS any more */
+diff --git a/release/src/router/shared/defaults.c b/release/src/router/shared/defaults.c
+index 97e6684cc17..9f7af039371 100644
+--- a/release/src/router/shared/defaults.c
++++ b/release/src/router/shared/defaults.c
+@@ -3220,6 +3220,7 @@ struct nvram_tuple router_defaults[] = {
+ 	{ "reaper_sdn_defer", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "reaper_app_allow", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* REAPER-APP-OPTIN 2026-11-28: Administration > System - let the ASUS Router app past the cross-site checks, main network only; off */
+ 	{ "reaper_cbmode", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* REAPER-CBMODE 2026-11-26 (owner): Administration > System > Accessibility, colour-blind mode; off */
++	{ "reaper_hcmode", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* REAPER-HCMODE 2026-12-31 (owner): Administration > System > Accessibility, contrast: 0 standard, 1 high contrast, 2 stronger borders (REAPER-EDGES) */
+ 	{ "reaper_usb_nosuid", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* REAPER-USB-NOSUID (review 2026-11-30 E-2): Administration > System > USB, no setuid on USB volumes; off */
+ 	/* review 2026-11-11 (A-C1): the driver's wait for a radio to answer one call, in ms (rc/services.c
+ 	 * reaper_dhd_ioto_apply). 0 = OFF = the driver's own 5000; the Tweaks page has the switch (2000-5000, 3000 recommended) */
+@@ -3294,6 +3295,7 @@ struct nvram_tuple router_defaults[] = {
+ 	{ "rnotify_ev", "", CKN_STR512, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* reaper 2026-12-09: Alerts - the events switched on, comma list; "-" = none; empty = the security set (EV_DEF in rnotify.sh) */
+ 	{ "rnotify_detail", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* reaper 2026-12-09: Alerts - 1 = messages name the device, address or setting; 0 = event, time and count only */
+ 	{ "rnotify_wo_excl", "", CKN_STR512, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* 2026-12-22: Alerts - devices left out of the Warden outbound alert, at most 16 MAC addresses, comma list */
++	{ "rnotify_wo_nolog", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* 2026-12-31: Alerts - 1 = the blocked connections of those devices are not written to the firewall log either */
+ 	{ "rnotify_ch", "", CKN_STR128, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* reaper 2026-12-09: Alerts - <channel>:<on>:<minimum severity 1-4>, comma list; channels ntfy tg mail hook */
+ 	/* reaper v1.9.2: PPPoE stale-session bounce (rides the rwatch tick, rc/rwatch.c). On a PPPoE WAN that is link-up (wanX_state_t==2) but has no reachable internet after boot, force ONE pppd SIGHUP re-dial to clear a stale carrier/OLT session (field GT-BE98 2026-08-20). At most once per boot (tmpfs latch); PPPoE-only; own 3-target probe so a single dead host can't false-trigger. */
+ 	{ "reaper_wanbounce_enable", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* master switch (default ON - one SIGHUP redial max per boot, PPPoE only) */
+@@ -4377,6 +4379,7 @@ struct nvram_tuple router_defaults[] = {
+ 	{ "vpn_upload_state", "", CKN_STR_DEFAULT, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "vpn_upload_unit", "", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "vpn_upload_type", "", CKN_STR8, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	{ "vpn_upload_skip", "", CKN_STR255, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	/* names of the lines the last profile import left out */
+ 	// openvpn
+ 	{ "vpn_loglevel", "3", CKN_STR_DEFAULT, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "vpn_server_unit", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+@@ -4977,9 +4980,13 @@ struct nvram_tuple router_defaults[] = {
+ 	{ "ipsec_server_enable",	"0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "ipsec_client_enable",	"0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	/* REAPER-PQ-IPSEC: 1 = the IKEv2 proposals also offer ML-KEM as an additional key exchange (rc/rc_ipsec.c
+-	 * rc_ipsec_pq_ike; VPN > Server > IPsec). Off by default: an option with its switch on the page. The tag is
++	 * rc_ipsec_pq_ike; VPN > Server > IPsec). 2 (the default since 2027-01-01) = only the two servers of that page, 0 = off. The tag is
+ 	 * the only project word here on purpose - the backup-coverage test reads the lines above a key for one. */
+-	{ "ipsec_pqc",			"0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	{ "ipsec_pqc",			"2", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	/* REAPER-IPSEC-DH: 1 = the IPsec server also accepts the 1024-bit key exchange group (rc/rc_ipsec.c
++	 * rc_ipsec_dh_legacy; VPN > Server > IPsec), 0 = not. Empty = never chosen: accepted exactly while IPsec is
++	 * in use, so a router that ran the server before this setting existed keeps its clients. */
++	{ "ipsec_dh_legacy",		"", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "ipsec_profile_1_ext",		"", CKN_STR1024, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "ipsec_profile_2_ext",		"", CKN_STR1024, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+ 	{ "ipsec_profile_3_ext",		"", CKN_STR1024, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
+-- 
+2.25.1
+

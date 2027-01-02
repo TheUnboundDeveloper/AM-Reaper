@@ -145,8 +145,10 @@ check("IPsec: the two stock templates, regenerated only after an edit (B-IPSEC-1
       and "'4>Host-to-Netv2>null>null>wan>>0>null>null>null>null>null>null>1>' + val('s_vsub') + '>null>2>null>null>0>' + remoteId() + '>null>null>0>>>eap-mschapv2>1>500>4500>10>1>null>null>null>null><<<<>1>pubkey>svrCert.pem>always>svrKey.pem>%identity'" in T
       and "c.ipsec_profile_1 = edited ? buildP1() : NV.ipsec_profile_1;" in T and "c.ipsec_client_list_1 = edited ? serIusers(1) : NV.ipsec_client_list_1;" in T)
 check("IPsec: ipsec_start / ipsec_stop as stock (services.c:23005 / 23020); clients-reconnect confirm; off-and-staying-off only saves",
-      "S.push(c.ipsec_server_enable === '1' ? 'ipsec_start' : 'ipsec_stop')" in T and "`<#vpn_ipsec_clients_reconnect_hint#>`" in T
-      and "if (c.ipsec_server_enable === '1' || NV.ipsec_server_enable === '1' || IGOFF)" in T)
+      "S.push((c.ipsec_server_enable === '1' || IGKEEP) ? 'ipsec_start' : 'ipsec_stop')" in T and "`<#vpn_ipsec_clients_reconnect_hint#>`" in T
+      and "if (c.ipsec_server_enable === '1' || NV.ipsec_server_enable === '1' || IGOFF || IGKEEP)" in T
+      # second review 2027-01-01 (D2-1): server off and staying off with an Instant Guard profile kept - a changed setting is applied by ipsec_start
+      and "var IGKEEP = NV.ipsec_ig_enable === '1' && !IGOFF && c.ipsec_server_enable !== '1' && NV.ipsec_server_enable !== '1';" in T)
 check("IPsec: PSK 8-32 in a password field, no < > & \" (web.c PSK rule); virtual subnet checked against LAN, OpenVPN, WireGuard and PPTP (B-IPSEC-4)",
       "if (psk.length < 8 || psk.length > 32) return bad('s_psk'" in T and "/[<>&\"]/.test(psk)" in T
       and "overlap(vs + '.0', '255.255.255.0', F.lan_ipaddr, F.lan_netmask)" in T and "`<#RVSV_" in T and T.count("`<#RVSV_%02d#>` + ' " % own[0]) >= 0

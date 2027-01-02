@@ -36,7 +36,7 @@ check("page: the Edit switch uses the translated word Edit", al.count("`<#RLAN_3
 check("page: a locked box or button is dimmed", re.search(r"\.alch \.fld:disabled,\.alch \.btn:disabled\{opacity:", fw) is not None)
 # the gate must not add a setting: the save request carries exactly the fields it carried before
 sv = re.search(r"alpost\('action=save[^;]*", al)
-check("page: the save request has no new field (xo: the excluded devices, 2026-12-22)", bool(sv) and re.findall(r"&([a-z]+)=", sv.group(0)) == ["enable", "detail", "ev", "ch", "xo", "d"], sv.group(0) if sv else "")
+check("page: the save request has no new field (xo: the excluded devices, 2026-12-22; xl: kept out of the firewall log too, 2026-12-31)", bool(sv) and re.findall(r"&([a-z]+)=", sv.group(0)) == ["enable", "detail", "ev", "ch", "xo", "xl", "d"], sv.group(0) if sv else "")
 
 stub = r'''
 var els={},FOCUS=null;
@@ -139,7 +139,7 @@ if o:
           s["sent"] == 1 and "admin" not in (s["d"] or "") and "hunter2" not in (s["d"] or "") and "server=push.example" in (s["d"] or "")
           and s["server"] == "push.example" and s["token"] == "", s)
     check("the Edit switch is not sent: the destinations keep their saved state and the request has no new field",
-          s["ch"] == "ntfy:1:2,tg:0:1,mail:0:1,hook:0:1" and s["keys"] == "action=&enable=&detail=&ev=&ch=&xo=&d=", s)
+          s["ch"] == "ntfy:1:2,tg:0:1,mail:0:1,hook:0:1" and s["keys"] == "action=&enable=&detail=&ev=&ch=&xo=&xl=&d=", s)
     check("after a Save every section is locked again", all(o["afterSave"][c] == [want[c], want[c], False, "false"] for c in want), o["afterSave"])
     check("turning Edit on and off needs no Save: Test still runs", o["flipDirty"] is False and o["testSent"] == 1, (o["flipDirty"], o["testSent"]))
     check("Space works the Edit switch", o["kbd"] is True)

@@ -1,0 +1,188 @@
+From 5938d4c5cc09ba678950056c2235fb180c66dcdb Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:20 -0500
+Subject: [PATCH] firewall: the Reaper nat chains stay in force while the nat
+ table is replaced (REAPER-NAT-CARRY)
+
+Every load that replaces the whole nat table carries the live chains of Gatekeeper, the guest DNS
+redirect and the rules engine inside the file. A load that is refused three times falls back to the
+plain one. The work files of this and of the filter table's carry hold the process id.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/rc/firewall.c | 128 +++++++++++++++++++++++++++++--
+ 1 file changed, 122 insertions(+), 6 deletions(-)
+
+diff --git a/release/src/router/rc/firewall.c b/release/src/router/rc/firewall.c
+index c14bb89f4c0..582bfcd1801 100644
+--- a/release/src/router/rc/firewall.c
++++ b/release/src/router/rc/firewall.c
+@@ -2377,7 +2377,8 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char
+ 			dnsfilter6_settings_dnat(fp_ipv6);
+ 			fprintf(fp_ipv6, "COMMIT\n");
+ 			fclose(fp_ipv6);
+-			eval("ip6tables-restore", "/tmp/nat_rules_ipv6.dnsfilter");
++			if (reaper_nat_carry_restore("ip6tables-restore", "/tmp/nat_rules_ipv6.dnsfilter"))	/* REAPER-NAT-CARRY: this load replaces the IPv6 nat table */
++				eval("ip6tables-restore", "/tmp/nat_rules_ipv6.dnsfilter");
+ 		}
+ 	}
+ #endif
+@@ -2907,7 +2908,8 @@ void nat_setting2(char *lan_if, char *lan_ip, char *logaccept, char *logdrop)	//
+ 			dnsfilter6_settings_dnat(fp_ipv6);
+ 			fprintf(fp_ipv6, "COMMIT\n");
+ 			fclose(fp_ipv6);
+-			eval("ip6tables-restore", "/tmp/nat_rules_ipv6.dnsfilter");
++			if (reaper_nat_carry_restore("ip6tables-restore", "/tmp/nat_rules_ipv6.dnsfilter"))	/* REAPER-NAT-CARRY: this load replaces the IPv6 nat table */
++				eval("ip6tables-restore", "/tmp/nat_rules_ipv6.dnsfilter");
+ 		}
+ 	}
+ #endif
+@@ -5243,7 +5245,7 @@ static const char reaper_fw_carry_sh[] =
+ int reaper_fw_carry_restore(const char *bin, const char *path)
+ {
+ 	const char *b = strrchr(path, '/');
+-	char pat[256], out[64], live[72];
++	char pat[256], out[64], live[72], tmp[64];
+ 	char *argv[3];
+ 	int v6, ret;
+ 	FILE *fp;
+@@ -5267,12 +5269,20 @@ int reaper_fw_carry_restore(const char *bin, const char *path)
+ 	if (nvram_match("reaper_pbr_enable", "1") && f_exists("/tmp/reaper_pbr/apply.sh"))
+ 		strlcat(pat, "|REAPER_PBRD", sizeof(pat));
+ 	reaper_secure_dir(REAPER_TMPDIR, 0700);
+-	if ((fp = fopen(REAPER_TMPDIR "/fwcarry.sh", "w")) == NULL)
++	/* 2027-01-01 (third review A3-1): the interim table is loaded outside the firewall lock (start_default_filter()),
++	 * so two processes can be here at once - the process id in the work files and a rename for the script, as in
++	 * reaper_nat_carry_restore() below */
++	snprintf(tmp, sizeof(tmp), REAPER_TMPDIR "/fwcarry.sh.%d", (int)getpid());
++	if ((fp = fopen(tmp, "w")) == NULL)
+ 		return 1;
+ 	fputs(reaper_fw_carry_sh, fp);
+ 	fclose(fp);
+-	chmod(REAPER_TMPDIR "/fwcarry.sh", 0700);
+-	snprintf(out, sizeof(out), REAPER_TMPDIR "/fwcarry.%s", v6 ? "6" : "4");
++	chmod(tmp, 0700);
++	if (rename(tmp, REAPER_TMPDIR "/fwcarry.sh") != 0) {
++		unlink(tmp);
++		return 1;
++	}
++	snprintf(out, sizeof(out), REAPER_TMPDIR "/fwcarry.%s.%d", v6 ? "6" : "4", (int)getpid());
+ 	snprintf(live, sizeof(live), "%s.live", out);
+ 	ret = eval("sh", REAPER_TMPDIR "/fwcarry.sh", v6 ? "ip6tables-save" : "iptables-save", (char *)path, out, pat);
+ 	if (ret == 0) {
+@@ -5289,6 +5299,112 @@ int reaper_fw_carry_restore(const char *bin, const char *path)
+ }
+ /* REAPER-FW-CARRY-END */
+ 
++/* REAPER-NAT-CARRY-BEGIN (2027-01-01; pre-release review of v4.5.1, owner: "Don't defer this one")
++ * Three places load a whole nat table with a flushing restore: start_nat_rules() (/tmp/nat_rules), stop_nat_rules()
++ * (the WAN-down redirect page) and the IPv6 DNS Director load in this file. Every Reaper nat chain went with the old
++ * table - Gatekeeper's sinkhole / waiting-room redirect (REAPER_GKN), the guests' DNS redirect, the rules engine's
++ * chains - and came back with a put-back step afterwards (gk_nat_reassert() and the two beside it): measured on a
++ * router, 30 to 50 ms without REAPER_GKN at every firewall restart; the engine's step runs detached and waits for the
++ * firewall lock, so its chains were out for longer. In that time a held device's DNS reached the real resolver.
++ * As REAPER-FW-CARRY does for the filter table: the live chains of the layers that are on are carried INSIDE the file
++ * that is loaded - declared right after "*nat", their rules and their jumps right before COMMIT. The jumps out of
++ * PREROUTING go in at the head in the order they have now (where the put-back steps leave them); jumps out of the
++ * other built-in chains are appended. One commit, so the table never goes live without them.
++ * A layer that is off is not carried. A file the kernel refuses with the chains inside (three tries: this iptables has
++ * no lock) is left to the caller, which loads it plain as before; the put-back steps stay where they are and find
++ * their chains in place after a carried load.
++ * Returns 0 when the table was loaded with the chains carried, non-zero when the caller must load `path` itself. */
++static const char reaper_nat_carry_sh[] =
++	"#!/bin/sh\n"
++	"# REAPER-NAT-CARRY: $1 = iptables-save | ip6tables-save, $2 = the nat rules file about to be loaded, $3 = the file to\n"
++	"# write, $4 = the chain names to carry (a pattern). Exit 0 = $3 is $2 with the live chains and their jumps inside it.\n"
++	"\"$1\" -t nat > \"$3.live\" 2>/dev/null || { rm -f \"$3.live\"; exit 1; }\n"
++	"awk -v pat=\"$4\" -v SF=\"$2\" '\n"
++	"FNR == NR { if (substr($0, 1, 1) == \":\") { split(substr($0, 2), a, \" \"); stock[a[1]] = 1 } next }\n"
++	"substr($0, 1, 1) == \":\" {\n"
++	"  split(substr($0, 2), a, \" \"); live[a[1]] = 1\n"
++	"  if (a[1] ~ (\"^(\" pat \")$\") && !(a[1] in stock)) { carry[a[1]] = 1; decl = decl \":\" a[1] \" - [0:0]\\n\"; nl++ }\n"
++	"  next }\n"
++	"$1 == \"-A\" && ($2 in carry) {\n"
++	"  t = \"\"; for (i = 3; i < NF; i++) if ($i == \"-j\" || $i == \"-g\") t = $(i + 1)\n"
++	"  if (t != \"\" && (t in live) && !(t in carry) && !(t in stock)) next\n"
++	"  rules = rules $0 \"\\n\"; next }\n"
++	"$1 == \"-A\" && ($2 == \"PREROUTING\" || $2 == \"INPUT\" || $2 == \"OUTPUT\" || $2 == \"POSTROUTING\") {\n"
++	"  t = \"\"; for (i = 3; i < NF; i++) if ($i == \"-j\" || $i == \"-g\") t = $(i + 1)\n"
++	"  if (t in carry) { if ($2 == \"PREROUTING\") { np++; pre[np] = $0 } else oth = oth $0 \"\\n\" } }\n"
++	"END {\n"
++	"  if (!nl) exit 3\n"
++	"  st = 0\n"
++	"  while ((getline line < SF) > 0) {\n"
++	"    if (st == 1 && line == \"COMMIT\") {\n"
++	"      printf \"%s\", rules\n"
++	"      for (i = np; i >= 1; i--) { x = pre[i]; sub(/^-A PREROUTING /, \"\", x); print \"-I PREROUTING 1 \" x }\n"
++	"      printf \"%s\", oth\n"
++	"      st = 2 }\n"
++	"    print line\n"
++	"    if (st == 0 && line == \"*nat\") { printf \"%s\", decl; st = 1 }\n"
++	"  }\n"
++	"  if (st != 2) exit 4\n"
++	"}' \"$2\" \"$3.live\" > \"$3\"\n"
++	"r=$?\n"
++	"rm -f \"$3.live\"\n"
++	"[ \"$r\" = 0 ] || rm -f \"$3\"\n"
++	"exit $r\n";
++
++int reaper_nat_carry_restore(const char *bin, const char *path)
++{
++	char pat[160] = "", out[64], live[72], tmp[64];
++	char *argv[3];
++	int v6 = !strncmp(bin, "ip6", 3), ret = 1, t;
++	FILE *fp;
++
++	/* a layer only while it is on and has the script a later step runs (the rule of the filter carry) */
++	if (nvram_match("gk_enable", "1") && f_exists("/tmp/gk/apply.sh"))
++		strlcat(pat, "|REAPER_GKN", sizeof(pat));
++	if (nvram_match("reaper_fw_enable", "1") &&
++	    (f_exists("/tmp/reaper_fw/apply.sh") || f_exists("/tmp/reaper_fw/candidate.sh")))
++		strlcat(pat, "|REAPER_FWN|REAPER_FWHC|REAPER_FWM", sizeof(pat));
++	if (f_exists("/tmp/rguest/apply.sh"))	/* guest isolation: its script removes the chain when no guest network is left */
++		strlcat(pat, "|REAPER_GUN", sizeof(pat));
++	if (!pat[0])
++		return 1;
++	reaper_secure_dir(REAPER_TMPDIR, 0700);
++	/* 2027-01-01 (second review A2-1): rc and wanduck can both be here at the same moment, neither under a lock the
++	 * other takes. The work files carry the process id, and the script (the same text for every caller) is put in
++	 * place by a rename: nobody reads a part of it, nobody loads another caller's file. */
++	snprintf(tmp, sizeof(tmp), REAPER_TMPDIR "/natcarry.sh.%d", (int)getpid());
++	if ((fp = fopen(tmp, "w")) == NULL)
++		return 1;
++	fputs(reaper_nat_carry_sh, fp);
++	fclose(fp);
++	chmod(tmp, 0700);
++	if (rename(tmp, REAPER_TMPDIR "/natcarry.sh") != 0) {
++		unlink(tmp);
++		return 1;
++	}
++	snprintf(out, sizeof(out), REAPER_TMPDIR "/natcarry.%s.%d", v6 ? "6" : "4", (int)getpid());
++	snprintf(live, sizeof(live), "%s.live", out);
++	for (t = 0; t < 3; t++) {
++		/* written again for each try: the chains carried are the ones that are live at that moment */
++		if (eval("sh", REAPER_TMPDIR "/natcarry.sh", v6 ? "ip6tables-save" : "iptables-save", (char *)path, out, pat + 1) != 0) {
++			ret = 1;	/* nothing of ours is live (a first load), or the file is not a nat table: the plain load */
++			break;
++		}
++		argv[0] = (char *)bin;
++		argv[1] = out;
++		argv[2] = NULL;
++		if ((ret = _eval(argv, ">/dev/null", 0, NULL)) == 0)
++			break;
++		usleep(100000u << t);
++	}
++	if (t == 3)
++		reaper_log(LOG_WARNING, "firewall", "%s was refused three times with the Reaper chains carried inside it - loaded without them, they are put back right after", path);
++	unlink(out);
++	unlink(live);
++	return ret ? 1 : 0;
++}
++/* REAPER-NAT-CARRY-END */
++
+ /* One restore of argv[1]. On a failure at the COMMIT line, re-run the identical
+  * file up to REAPER_RESTORE_RACE_TRIES times with a doubling pause; any other
+  * failure is final. msg holds the restore's last stderr; *tries how many runs. */
+-- 
+2.25.1
+

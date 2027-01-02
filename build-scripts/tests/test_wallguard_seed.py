@@ -36,7 +36,7 @@ def cut(start, end_marker="\n}\n"):
 FIXED = ["asus.com", "asusrouter.com", "asuscomm.com", "abuse.ch", "spamhaus.org", "www.ipdeny.com", "iplists.firehol.org",
          "forcesafesearch.google.com", "strict.bing.com", "safe.duckduckgo.com", "restrict.youtube.com", "restrictmoderate.youtube.com",
          "github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "pool.ntp.org", "time.google.com", "time.cloudflare.com"]
-PRESET_HOSTS = ["small.oisd.nl", "big.oisd.nl", "adguardteam.github.io"]   # the presets' hosts not already in FIXED
+PRESET_HOSTS = ["hagezi-mirror.dnsbunker.org", "small.oisd.nl", "big.oisd.nl", "adguardteam.github.io"]   # the presets' hosts not already in FIXED
 ALL = FIXED + PRESET_HOSTS
 
 # ---- static
@@ -115,6 +115,41 @@ with tempfile.TemporaryDirectory() as td:
     check("a longer name sharing the text is not a match (whole-line comparison)", "\nasus.com\n" in x["allow"], x["allow"])
     x = run(allow="mine.example\n", fail_set=True)
     check("a failed write leaves the marker unset (the next start retries)", x["allow"] == "mine.example\n" and not x["mark"] and not x["log"], x)
+
+# 2027-01-01 (pre-release review B-4 / F-2, REAPER-LIST-SERVERS): the servers of the built-in lists in use are in the safe
+# list on EVERY build (a router seeded before v4.5.1 has GitHub there, where the HaGeZi lists no longer are)
+_wg = open(os.path.join(SRC, "rc", "wallguard.c"), encoding="utf-8", errors="surrogateescape").read()
+_sf = _wg[_wg.index("static void sh_write_safe(void)"):]
+_sf = _sf[:_sf.index("/* the operator's own names")]
+check("safe list: the host of every built-in list in use, and gitlab.com beside the HaGeZi mirror, on every build",
+      "REAPER-LIST-SERVERS" in _sf and "if (!strcmp(line, presets[i].id)) {\n\t\t\t\tsh_url_host(presets[i].url, host, sizeof(host));" in _sf
+      and 'if (!strcmp(host, "hagezi-mirror.dnsbunker.org") && !sh_user_blocks(blk, "gitlab.com"))' in _sf and 'sh_add(&b, &len, &cap, "%s\\n", "gitlab.com");' in _sf
+      and _sf.index("sh_seed_allow();") < _sf.index("REAPER-LIST-SERVERS (2027"))
+check("safe list: only for a list the operator uses (a line of the lists file), never for the whole catalogue",
+      _sf.index("strtok_r(cfg") < _sf.index("REAPER-LIST-SERVERS (2027") < _sf.index("if (!strcmp(line, presets[i].id)) {") < _sf.index("free(cfg);"))
+
+# second review 2027-01-01 (B2-1): an entry of the never-blocked file wins over every block and is not shown on the page.
+# A list server the operator blocks in My rules (the name itself, or a domain above it) is therefore left out of the file.
+_ub = _wg[_wg.index("static int sh_user_blocks(const char *blk, const char *host)"):_wg.index("static void sh_write_safe(void)")] if "static int sh_user_blocks(" in _wg else ""
+check("safe list: a list server the operator blocks is not written (both places ask My rules first)",
+      _ub != "" and 'blk = strdup(rjf_get(SH_JFFS "/block", &ex));' in _sf and "if (sh_name_ok(host) && !sh_user_blocks(blk, host))" in _sf and "free(blk);" in _wg)
+if CC and _ub:
+    _d = tempfile.mkdtemp(prefix="wgub-")
+    open(_d + "/u.c", "w").write("#include <stdio.h>\n#include <string.h>\n#include <strings.h>\n" + _ub[:_ub.rindex("}") + 1] +
+        "\nint main(int c, char **v) { printf(\"%d\", sh_user_blocks(c > 2 ? v[2] : NULL, v[1])); return 0; }\n")
+    _r = subprocess.run([CC, "-Wall", "-Werror", "-o", _d + "/u", _d + "/u.c"], capture_output=True, text=True)
+    check("the helper compiles without a warning", _r.returncode == 0, _r.stderr[-400:])
+    if _r.returncode == 0:
+        def _ask(host, blk=None):
+            return subprocess.run([_d + "/u", host] + ([blk] if blk is not None else []), capture_output=True, text=True).stdout
+        _c = [("gitlab.com", "ads.example\ngitlab.com\n", "1"), ("gitlab.com", "GitLab.com\r\n", "1"), ("raw.githubusercontent.com", "githubusercontent.com", "1"),
+              ("gitlab.com", "com\n", "1"), ("gitlab.com", "lab.com\n", "0"), ("gitlab.com", "registry.gitlab.com\n", "0"), ("gitlab.com", "notgitlab.com\n", "0"),
+              ("gitlab.com", "\n\n", "0"), ("gitlab.com", "", "0"), ("gitlab.com", None, "0"), ("hagezi-mirror.dnsbunker.org", "dnsbunker.org \n", "1"),
+              # third review (B3-2): a name typed with a dot at its end - httpd stores it so, the table builder reads it without
+              ("gitlab.com", "gitlab.com.\n", "1"), ("hagezi-mirror.dnsbunker.org", "dnsbunker.org.\r\n", "1"), ("gitlab.com", "lab.com.\n", "0"), ("gitlab.com", ".\n", "0")]
+        _g = [(h, k, _ask(h, k)) for h, k, w in _c if _ask(h, k) != w]
+        check("My rules name the server or a domain above it = blocked by the operator; a longer name, another name's tail, an empty file = not", not _g, _g)
+    shutil.rmtree(_d, ignore_errors=True)
 
 if fails:
     print("\n%d FAILED:" % len(fails))

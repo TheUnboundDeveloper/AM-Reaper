@@ -85,7 +85,7 @@ check("WPS: 6 GHz left out of the WPS radios", ("u < 3" in wps or "u < 4" in wps
 check("WPS: band changes only while WPS is off", "if (ON){ rp.pick(this, NV.wps_band_x);" in wps)
 # owner, _r3: a dimmed panel let the crimson frame through (opacity on the panel), and Start sat apart from the method
 check("WPS: a dimmed panel keeps its solid background (contents dimmed, not the panel)",
-      ".off>*{opacity:.45}" in wps and "opacity:.45;pointer-events:none" not in wps)
+      ".off>*{opacity:var(--hc-dim,.45)}" in wps and "opacity:.45;pointer-events:none" not in wps)
 check("WPS: method, PIN and Start share one row",
       re.search(r'<div class="fc radios">(?:(?!</div>).)*id="b_start"', wps, re.S) is not None)
 

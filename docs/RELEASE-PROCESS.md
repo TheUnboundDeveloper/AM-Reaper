@@ -1,6 +1,6 @@
 # Release Process — from source rung to published firmware
 
-> **Doc status:** current as of **v4.2.0** · 2026-12-27 <!--@stamp-->
+> **Doc status:** current as of **v4.5.1** · 2027-01-01 <!--@stamp-->
 
 End-to-end path for a Reaper release, and what each workflow checks along the
 way. **Read "Cutting a rung" first** — every release problem we have actually
@@ -136,8 +136,10 @@ Two source-tree hashes are recorded per release, and they are not the same:
   `spwenc.o` predates the 40585 caller check. None does on this branch: every model keeps
   the base's 40585 pair, and CI asserts the model's own tree carries both files.)
 
-They differ only by three vendored `openssh-sftp` `*.md` files that the series'
-doc-hunk exclusion strips. `cut_rung.sh` asserts that nothing else differs — if
+They differ only by `*.md` files of vendored packages that the series' doc-hunk exclusion
+strips: five up to v4.5.0, 709 from v4.5.1 (701 of them curl's, whose update brought new
+ones). A package whose build reads its `.md` files must be told not to: curl is configured
+with `--disable-docs` (`tests/test_series_without_md.py`). `cut_rung.sh` asserts that nothing else differs — if
 a source file shows up in that diff, the series does not reproduce the build and
 the rung is not shippable.
 

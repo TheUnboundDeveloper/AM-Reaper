@@ -152,7 +152,7 @@ POL = "-P INPUT ACCEPT\n-P FORWARD DROP\n-P OUTPUT ACCEPT"
 HK = "-N REAPER_HOOK\n-N REAPER_HOOK_F\n-N REAPER_HOOK_O"
 WD = "-N RW_DROP\n-N RW_ODROP\n-N RW_SDROP"
 WR = ("-A RW_DROP -m limit --limit 5/min -j LOG --log-prefix \"RW \"\n-A RW_DROP -j DROP\n"
-      "-A RW_ODROP -j LOG\n-A RW_ODROP -m set --match-set rw_noalert src -j DROP\n-A RW_ODROP -j DROP\n-A RW_SDROP -j DROP")
+      "-A RW_ODROP -m set --match-set rw_nolog src -j DROP\n-A RW_ODROP -j LOG\n-A RW_ODROP -m set --match-set rw_noalert src -j DROP\n-A RW_ODROP -j DROP\n-A RW_SDROP -j DROP")
 JMP = "-A INPUT -j REAPER_HOOK\n-A INPUT -i lo -j ACCEPT\n-A FORWARD -j REAPER_HOOK_F\n-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT\n-A OUTPUT -j REAPER_HOOK_O"
 def tbl(*parts): return "\n".join(parts)
 GOOD = tbl(POL, HK, WD, JMP, WR)

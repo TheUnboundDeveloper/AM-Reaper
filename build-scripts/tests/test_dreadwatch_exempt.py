@@ -197,7 +197,12 @@ int main(int c, char **v) { int i; for (i = 1; i < c; i++) { LIST = v[i]; rw_dns
     b = subprocess.run([CC, "-O2", "-o", SC, os.path.join(SRC, "wallguard", "wallguardc.c")], capture_output=True, text=True)
     check("wallguardc builds for the host", b.returncode == 0, b.stderr[-400:])
     db = os.path.join(work, "dnsmasq")
-    shutil.copytree(os.path.join(SRC, "dnsmasq"), db, symlinks=True, ignore=shutil.ignore_patterns("*.o", "dnsmasq"))
+    def copy_present(s, d):
+        """a build running in the same tree may remove a generated file between the listing and the copy"""
+        try: shutil.copy2(s, d)
+        except FileNotFoundError: pass
+    shutil.copytree(os.path.join(SRC, "dnsmasq"), db, symlinks=True, copy_function=copy_present,
+                    ignore=shutil.ignore_patterns("*.o", "dnsmasq", ".copts_*"))
     arp = os.path.join(db, "src", "arp.c"); a = open(arp).read()
     sig = "int find_mac(union mysockaddr *addr, unsigned char *mac, int lazy, time_t now)\n{"
     check("the copy's neighbour lookup can be replaced (one find_mac in arp.c)", a.count(sig) == 1)

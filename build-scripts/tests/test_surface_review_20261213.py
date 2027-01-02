@@ -239,7 +239,7 @@ wd = rd("rc", "rwarden.c")
 check("Warden: a country list refused as too wide is not also logged, and counted, as a failed download",
       '"_gwide=0\\n"\n\t  "geo_fail() {\\n"\n\t  "  if [ \\"$_gwide\\" = 1 ]; then _gwide=0; return 0; fi\\n"' in wd and 'NOT loaded\\"; _gwide=1; return 1; fi\\n"' in wd)
 gk = rd("rc", "gatekeeper.c")
-i_tmp = gk.find('/nat$_s.rst.tmp; fi\\n"'); i_ok = gk.find('2>&1); then [ \\"$_t\\" != nat ] || mv -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst; return 0; fi\\n"')
+i_tmp = gk.find('/nat$_s.rst.tmp; fi\\n"'); i_ok = gk.find('2>&1); then if [ \\"$_t\\" = nat ]; then mv -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst; eval \\"_gkj$_s=1\\"; fi; return 0; fi\\n"')	# 2027-01-01: the same step, inside the two tries
 i_rm = gk.find('"  [ \\"$_t\\" != nat ] || rm -f " GK_DIR "/nat$_s.rst.tmp " GK_DIR "/nat$_s.rst\\n"')
 check("Gatekeeper: the saved nat load takes the old one's place only after the kernel accepted it; a refused one leaves none",
       0 < i_tmp < i_ok < i_rm and gk.count('mv -f " GK_DIR "/nat$_s.rst.tmp') == 1, (i_tmp, i_ok, i_rm))

@@ -11,6 +11,7 @@ rc/firewall.c	error	firewall	kernel has no '%s' %s - dropped: %s	rule or entry l
 rc/firewall.c	error	firewall	kernel refuses a rule using '%s' (probed alone in a scratch chain) - dropped: %s	rule or entry left out
 rc/firewall.c	warning	firewall	%s applied on try %d of %d - another process changed the table while the restore was reading it (iptables has no lock on this firmware; a nat-start/firewall-start hook or a daemon such as tailscaled writes rules at the same moment); nothing was left out	left out
 rc/firewall.c	warning	firewall	%s: the table was refused with the Reaper chains carried inside it - loaded without them, they return when this rebuild ends	degraded
+rc/firewall.c	warning	firewall	%s was refused three times with the Reaper chains carried inside it - loaded without them, they are put back right after	degraded
 rc/firewall.c	error	firewall	%s %s failed (rc %d): %s	not working
 rc/firewall.c	error	firewall	%s was refused at its COMMIT line on all %d tries (about 1.5 s) - a real refusal, not a passing collision with another iptables writer	refused
 rc/firewall.c	info	firewall	%d chain(s) of %s (%s) were declared after the first rule that jumps to them, which iptables-restore refuses at that rule; the declarations now come first	routine
@@ -30,7 +31,13 @@ rc/gatekeeper.c	info	gatekeeper	LAN not ready at boot - enforcement deferred, wi
 rc/gatekeeper.c	info	gatekeeper	network set changed - re-apply deferred (LAN not ready)	routine
 rc/gatekeeper.c	info	gatekeeper	network set changed - enforcement re-applied on every bridge	routine
 rc/gatekeeper.c	info	gatekeeper	AiMesh registry: %d infrastructure MAC(s) exempt	routine
-rc/gatekeeper.c	warning	gatekeeper	batched $_b $_t rebuild refused ($_e) - replaying rule by rule	put right
+rc/gatekeeper.c	warning	gatekeeper	batched $_b $_t rebuild refused ($_e) - replaying rule by rule (its chains are empty while they are refilled)	put right
+rc/gatekeeper.c	error	gatekeeper	bridge rules: the working chain could not be made - the rules in force stay, the next run tries again	not working
+rc/gatekeeper.c	error	gatekeeper	bridge rules: the new chain could not be hooked - the rules in force stay, the next run tries again	not working
+rc/gatekeeper.c	error	gatekeeper	bridge rules: in force under the working name REAPER_GK2 - the next run gives the chain its name back	not working
+rc/gatekeeper.c	warning	gatekeeper	bridge rules: the jumps were not as wanted after the build - put back one by one	put right
+rc/gatekeeper.c	warning	gatekeeper	another run of the rule script did not end in time - this run goes on beside it	put right
+rc/gatekeeper.c	warning	gatekeeper	a run of the rule script did not end in time - the rules are taken down beside it (if devices stay held, switch Gatekeeper off once more)	degraded
 rc/gatekeeper.c	error	gatekeeper	rule add failed twice: $*	not working
 rc/gatekeeper.c	info	gatekeeper	lan_ifname not ready - enforcement deferred	routine
 rc/gatekeeper.c	error	gatekeeper	bad lan_ifname	not working
@@ -74,9 +81,13 @@ rc/qos.c	error	hwqos	FATAL: qid $q could not be recreated even at stock priority
 rc/qos.c	warning	hwqos	class queues restored at the stock priority layout (priority order correction NOT applied on this port)	degraded
 rc/qos.c	error	hwqos	setqshaper FAILED (rc=$?) qid %d	not working
 rc/qos.c	error	hwqos	setportshaper FAILED (rc=$?) on $WANIF	not working
+rc/rc_ipsec.c	warning	ipsec	%s profile %d selects more cipher combinations than one line holds - the last of its order are left out	rule or entry left out
 rc/rc_ipsec.c	error	ipsec	%s profile %d skipped: malformed saved value	rule or entry left out
 rc/rc_ipsec.c	error	ipsec	%s profile %d skipped: include directive in %s	rule or entry left out
 rc/rc_ipsec.c	error	ipsec	%s profile %d skipped: unsafe character in %s	rule or entry left out
+rc/rc_ipsec.c	error	ipsec	%s profile %d skipped: no cipher or key exchange group it lists is accepted any more	rule or entry left out
+rc/rc_ipsec.c	warning	ipsec	%s profile %d: weak ciphers or key exchange groups it lists are left out	rule or entry left out
+rc/rc_ipsec.c	warning	ipsec	the 1024-bit key exchange group is allowed for older clients (VPN Server, IPsec)	degraded
 rc/rc_ipsec.c	error	ipsec	pkcs12 import rejected: bad filename	rule or entry left out
 rc/rc_ipsec.c	error	ipsec	pkcs12 import: cannot create password file	not working
 rc/rc_ipsec.c	warning	ipsec	No usable WAN address yet, CA files are not created.	degraded
@@ -426,6 +437,8 @@ rc/rwarden.c	error	rwarden	threat domains: the /jffs copy would not build into a
 rc/rwarden.c	info	rwarden	countries no longer selected: $RWGN address set(s) removed	routine
 rc/rwarden.c	notice	rwarden	the DNS resolver address "%.15s" is not a device address on the main network - not exempted from the country rules	left out
 rc/rwatch.c	notice	rwatch	watchdog armed (probe every %d min; incident dumps in /jffs/rwatch, or <durable store>/rwatch when reaper_store is set and 'watch' is enabled)	change
+rc/rwatch.c	warning	rwatch	security review: another check did not end in $_rvlt s - this one was not run	degraded
+rc/rwatch.c	warning	rwatch	security review: waiting for the router's clock to be set - no check runs until then	degraded
 rc/rwatch.c	warning	rwatch	review: the settings could not be read this tick - inventory skipped	left out
 rc/rwatch.c	warning	rwatch	security review: the long-term store ($BASE) is on a $_fl volume, which keeps no file permissions - any process on the router can change its files, so they are not listed one by one; a partition formatted as ext4 keeps permissions	degraded
 rc/rwatch.c	warning	rwatch	security review: $_wn file(s) or folder(s) under /jffs or the long-term store are writable by any user (first: $_wp) - the next reboot removes that permission; until then a compromised non-root service could change them	degraded
@@ -505,6 +518,7 @@ rc/services.c	warning	networkmap	lan_gateway is not an IPv4 address - removed	de
 rc/services.c	info	{log_title}	the clock is not set yet - the update starts as soon as it is	routine
 rc/services.c	error	{log_title}	ASUS DDNS is not supported on this firmware - choose another DDNS provider	not working
 rc/services.c	warning	{log_title}	%s has no WAN IPv6 address - IPv6 updates are on hold until it gets one.(%d)	degraded
+rc/services.c	warning	{log_title}	no update is sent: the WAN address %s is a private one and Outside address lookup is off - switch it on under WAN > DDNS	degraded
 rc/services.c	notice	{log_title}	%s now has a WAN IPv6 address - resuming IPv6 updates.	change
 rc/services.c	notice	{log_title}	ipv6_service changed: %s -> %s	change
 rc/services.c	warning	chpass	refused: a line break, or a colon in the login name	degraded
@@ -585,6 +599,7 @@ wallguard/wallguard.sh	info	wallguard	list(s)$_new not downloaded yet - download
 wallguard/wallguard.sh	info	wallguard	an update is already running	routine
 wallguard/wallguard.sh	info	wallguard	the internet is not up yet - the lists are fetched when it is	routine
 wallguard/wallguard.sh	warning	wallguard	feed line for $id is not valid - skipped	left out
+wallguard/wallguard.sh	info	wallguard	list $id: its first server did not deliver it - downloaded from the second	routine
 wallguard/wallguard.sh	warning	wallguard	list $id: $why$( [ "$st" = failed ] && echo ', previous copy kept')	degraded
 wallguard/wallguard.sh	error	wallguard	no block list could be downloaded - only My rules are blocked until the lists come down (tried again in $m min, or when the internet comes up)	not working
 wallguard/wallguard.sh	warning	wallguard	list(s)$ow still owed - tried again in $m min	put right
@@ -618,3 +633,4 @@ rom/webs_scripts/reaper_webs_upgrade.sh	info	REAPER_UPGRADE	downloading $base	ro
 rom/webs_scripts/reaper_webs_upgrade.sh	info	REAPER_UPGRADE	sha256 verified	routine
 rom/webs_scripts/reaper_webs_upgrade.sh	notice	REAPER_UPGRADE	image verified - waiting for the AiMesh flash step	change
 rom/webs_scripts/reaper_webs_upgrade.sh	notice	REAPER_UPGRADE	image verified - flashing, router will reboot	change
+libovpn/openvpn_options.c	warning	OVPN	Import for client %d: %d line(s) of the file were left out (they would run a program, load code or write a file on the router, or do not read back as written): %s	left out

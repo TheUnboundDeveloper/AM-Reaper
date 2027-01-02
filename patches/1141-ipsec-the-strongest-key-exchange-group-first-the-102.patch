@@ -1,0 +1,344 @@
+From 9d46a1b9c85ae2ba405f0485d02f8ec475359dcf Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:16 -0500
+Subject: [PATCH] ipsec: the strongest key exchange group first, the 1024-bit
+ group last and behind a switch
+
+- The server and client profiles offer an exact list, strongest first. The 1024-bit group is offered
+  only while ipsec_dh_legacy allows it; never chosen means allowed only where IPsec, an IPsec client
+  or Instant Guard was already in use.
+- ML-KEM as an additional key exchange is offered by the server by default.
+- A profile that selects more combinations than one line holds says so in the log.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/rc/rc_ipsec.c | 235 +++++++++++++++++++++++--------
+ 1 file changed, 178 insertions(+), 57 deletions(-)
+
+diff --git a/release/src/router/rc/rc_ipsec.c b/release/src/router/rc/rc_ipsec.c
+index a0d9d6952d5..c1cfe44776e 100644
+--- a/release/src/router/rc/rc_ipsec.c
++++ b/release/src/router/rc/rc_ipsec.c
+@@ -357,6 +357,7 @@ static void ipsec_subnet_sanitize(char *subnet)
+ #define IPSEC_GATE_CHAR     1   /* a character the field must not hold */
+ #define IPSEC_GATE_INCLUDE  2   /* the lexers' include keyword */
+ #define IPSEC_GATE_SHAPE    3   /* fewer separators than the parser consumes */
++#define IPSEC_GATE_WEAK     4   /* REAPER-IPSEC-DH: no cipher or key exchange group it lists is accepted any more */
+ 
+ #define IPSEC_F_ID      0x01    /* an identity: the ID allowlist */
+ #define IPSEC_F_HOST    0x02    /* a host, address or subnet: the same allowlist plus '/' */
+@@ -554,6 +555,106 @@ static int ipsec_profile_fields_ok(const ipsec_prof_t *p, const char **bad, int
+ /* why == IPSEC_GATE_OK: nothing to do. Otherwise clear the slot - ipsec_conn_en becomes IPSEC_CONN_EN_DOWN and
+  * the name is empty, which every writer and the start/stop loop already skip - and say which profile and why.
+  * idx is the profile number as the settings count it (1-based). */
++/* reaper 2027-01-01 REAPER-IPSEC-DH (owner, a reader's finding): begin - which ciphers and key exchange groups rc
++ * still writes into ipsec.conf.
++ *  - The IPsec server wrote "aes256-sha1-modp1024" as its first IKE proposal, and strongSwan's own defaults came
++ *    after it. strongSwan prefers the order of its own list, so a client that offered the 1024-bit group beside
++ *    better ones got the 1024-bit group. The server now writes an exact list, strongest first
++ *    (rc_ipsec_hostnet_ike() below); the 1024-bit proposal is its last entry, and only while ipsec_dh_legacy
++ *    allows it.
++ *  - ipsec_dh_legacy: "1" allowed, "0" not. Empty = never chosen on the page: allowed exactly while IPsec is in
++ *    use (a router that ran IPsec before this firmware keeps every client it had), not allowed otherwise. The page
++ *    stores "0" or "1" with its next IPsec change. rc never writes the setting.
++ *  - A profile that selects its algorithms by bit position (site-to-site and client profiles; no page of this
++ *    firmware creates one, a settings restore or the profile import can): DES, MD5, group 1 (768 bit) and the
++ *    groups 22-24 are never written; 3DES and the groups 2 and 5 only while ipsec_dh_legacy allows them. What is
++ *    left is written strongest first. A profile with nothing left in one of its two phases is refused by the gate
++ *    below. The saved value is never rewritten, and no row of the three tables at the top of this file may go:
++ *    the bits are positions. */
++#define IPSEC_ENC_KEEP(old)   (0x1c | ((old) ? 0x02 : 0))   /* AES-128 / 192 / 256; 3DES with the switch */
++#define IPSEC_HASH_KEEP       0x1e                          /* SHA-1 and the three SHA-2 */
++#define IPSEC_DH_KEEP(old)    (0xf8 | ((old) ? 0x06 : 0))   /* groups 14-18; 2 and 5 with the switch */
++static const unsigned char ipsec_enc_order[] = { ENCRYPTION_TYPE_AES256, ENCRYPTION_TYPE_AES192, ENCRYPTION_TYPE_AES128, ENCRYPTION_TYPE_3DES };
++static const unsigned char ipsec_hash_order[] = { HASH_TYPE_SHA256, HASH_TYPE_SHA384, HASH_TYPE_SHA512, HASH_TYPE_SHA1 };
++static const unsigned char ipsec_dh_order[] = { DH_GROUP_15, DH_GROUP_16, DH_GROUP_14, DH_GROUP_17, DH_GROUP_18, DH_GROUP_5, DH_GROUP_2 };
++
++/* 1 = the 1024-bit key exchange group (and, in a bit-selected profile, group 5 and 3DES) may be written */
++static int rc_ipsec_dh_legacy(void)
++{
++	const char *v = nvram_safe_get("ipsec_dh_legacy");
++
++	if(*v == '\0')
++		/* 2027-01-01 (pre-release review B-3): Instant Guard counts as "in use", as it does in rc_ipsec_in_use() and
++		 * everywhere else - a router that ran only its profiles lost the group at the update */
++		return nvram_get_int("ipsec_server_enable") == 1 || nvram_get_int("ipsec_client_enable") == 1
++#ifdef RTCONFIG_INSTANT_GUARD
++			|| nvram_get_int("ipsec_ig_enable") == 1
++#endif
++			;
++	return v[0] == '1' && v[1] == '\0';
++}
++
++/* The proposals of a bit-selected profile: "cipher-integrity[-group]" joined by commas, in a fixed order - the group
++ * leads (3072, 4096 and 2048 bit, then 6144, 8192 and the two old groups), then the cipher, then the hash: the common
++ * strong choices first, not a strict ranking by strength. No more than fit in str are written; the ones cut are the
++ * last of that order, and one log line says so (2027-01-01, pre-release review B-6). n3 == 0 = proposals without
++ * a group (ESP without PFS). Returns how many were written; 0 leaves str empty. */
++static int ipsec_bits_cut;	/* set when a list did not fit (2027-01-01, pre-release review B-6) */
++static int ipsec_bits_proposals(char *str, size_t size, int n1, int n2, int n3)
++{
++	int old = rc_ipsec_dh_legacy(), n = 0, grp = (n3 != 0);
++	size_t len = 0, l1, i, j, k;
++	char item[3 * SZ_MIN + 4];	/* three table words and two dashes always fit */
++
++	if(str == NULL || size == 0)
++		return 0;
++	str[0] = '\0';
++	n1 &= IPSEC_ENC_KEEP(old);
++	n2 &= IPSEC_HASH_KEEP;
++	n3 &= IPSEC_DH_KEEP(old);
++	if(grp && n3 == 0)
++		return 0;
++	for(k = 0; k < (grp ? sizeof(ipsec_dh_order) : 1); k++){
++		if(grp && !((n3 >> ipsec_dh_order[k]) & 0x1))
++			continue;
++		for(i = 0; i < sizeof(ipsec_enc_order); i++){
++			if(!((n1 >> ipsec_enc_order[i]) & 0x1))
++				continue;
++			for(j = 0; j < sizeof(ipsec_hash_order); j++){
++				if(!((n2 >> ipsec_hash_order[j]) & 0x1))
++					continue;
++				if(grp)
++					snprintf(item, sizeof(item), "%s-%s-%s", encryp[ipsec_enc_order[i]], hash[ipsec_hash_order[j]], dh_group[ipsec_dh_order[k]]);
++				else
++					snprintf(item, sizeof(item), "%s-%s", encryp[ipsec_enc_order[i]], hash[ipsec_hash_order[j]]);
++				l1 = strlen(item);
++				if(len + l1 + (n ? 1 : 0) + 1 > size){
++					ipsec_bits_cut = 1;	/* the caller says so in the log (this helper stays free of rc calls) */
++					return n;
++				}
++				if(n)
++					str[len++] = ',';
++				memcpy(str + len, item, l1 + 1);
++				len += l1;
++				n++;
++			}
++		}
++	}
++	return n;
++}
++
++/* 0 = a bit-selected profile has nothing accepted left in its IKE or in its ESP proposals */
++static int ipsec_profile_algs_ok(const ipsec_prof_t *p)
++{
++	char probe[64];
++
++	if(p->vpn_type != VPN_TYPE_NET_NET_SVR && p->vpn_type != VPN_TYPE_NET_NET_CLI && p->vpn_type != VPN_TYPE_NET_NET_PEER)
++		return 1;	/* the host-to-net kinds take the fixed lists of rc_ipsec_hostnet_ike() */
++	return ipsec_bits_proposals(probe, sizeof(probe), p->encryption_p1_ext, p->hash_p1_ext, p->dh_group) > 0
++	    && ipsec_bits_proposals(probe, sizeof(probe), p->encryption_p2_ext, p->hash_p2_ext, p->pfs_group) > 0;
++}
++/* REAPER-IPSEC-DH: end */
++
+ /* reaper 2026-11-10 (backlog leftover): which slots were refused at the last pass, and whether one was refused that
+  * was not before. A refused slot is cleared, so its connection gets no "ipsec down" (the name is gone, and a name
+  * from a refused value is not written into a shell script anyway); rc_ipsec_set() restarts strongSwan instead when
+@@ -574,6 +675,8 @@ static void ipsec_profile_gate_apply(ipsec_prof_t *slot, int is_svr, int idx, in
+         bad = "a field";
+     if(why == IPSEC_GATE_SHAPE)
+         reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: malformed saved value", who, idx);
++    else if(why == IPSEC_GATE_WEAK)
++        reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: no cipher or key exchange group it lists is accepted any more", who, idx);
+     else if(why == IPSEC_GATE_INCLUDE)
+         reaper_log(LOG_ERR, "ipsec", "%s profile %d skipped: include directive in %s", who, idx, bad);
+     else
+@@ -910,6 +1013,8 @@ int pre_ipsec_prof_set()
+ 						ipsec_prof_fill(i-1, p_tmp,prof_count);
+ 						ipsec_prof_fill_ext(i-1, p_tmp_ext,prof_count);
+ 						ipsec_profile_fields_ok(&prof[prof_count][i-1], &gate_bad, &gate_why);
++						if(gate_why == IPSEC_GATE_OK && !ipsec_profile_algs_ok(&prof[prof_count][i-1]))	/* REAPER-IPSEC-DH */
++							gate_why = IPSEC_GATE_WEAK;
+ 					}
+ 					ipsec_profile_gate_apply(&prof[prof_count][i-1], PROF_SVR == prof_count, i, gate_why, gate_bad);
+ 					rc = 1;	/* also for a refused profile: ipsec.conf is then rewritten without it */
+@@ -2241,51 +2346,6 @@ void ipsec_conf_remote_set(FILE *fp, int prof_idx, ipsec_prof_type_t prof_type)
+     return;
+ }
+ 
+-char* get_ike_esp_bit_convert(char *str, int size, int maxNum, int n, int type)
+-{
+-	int i;
+-	char tmpStr[12];
+-	memset(str, 0, size);
+-	for(i = 0; i < maxNum; i++){
+-		if((n >> i) & 0x1 ){
+-			if(type == FLAG_IKE_ENCRYPT)
+-				sprintf(tmpStr, "-%s", encryp[i]);
+-			else if(type == FLAG_ESP_HASH)
+-				sprintf(tmpStr, "-%s", hash[i]);
+-			else if(type == FLAG_DH_GROUP)
+-				sprintf(tmpStr, "-%s", dh_group[i]);
+-			strcat(str, tmpStr);
+-		}
+-	}
+-	return str;
+-}
+-char* get_ike_esp_bit_convert1(char *str, int size, int n1, int n2, int n3)
+-{
+-	int i,j,k;
+-	char tmpStr[SZ_MIN];
+-	memset(str, 0, size);
+-	memset(tmpStr, 0, sizeof(tmpStr));
+-	for(i = 0; i < ENCRYPTION_TYPE_MAX_NUM; i++){
+-		for(j = 0; j < HASH_TYPE_MAX_NUM; j++){
+-			if(n3 !=0){
+-				for(k = 0; k < DH_GROUP_MAX_NUM; k++){
+-					if(((n1 >> i) & 0x1) && ((n2 >> j) & 0x1) && ((n3 >> k) & 0x1)){
+-						sprintf(tmpStr, ",%s-%s-%s", encryp[i], hash[j], dh_group[k]);
+-						strcat(str, tmpStr);
+-					}
+-				}
+-			}
+-			else{
+-				if(((n1 >> i) & 0x1) && ((n2 >> j) & 0x1)){
+-					sprintf(tmpStr, ",%s-%s", encryp[i], hash[j]);
+-					strcat(str, tmpStr);
+-				}
+-			}
+-		}
+-	}
+-	return str;
+-}
+-
+ /* reaper 2026-12-06 REAPER-PQ-IPSEC (owner). With ipsec_pqc = 1 an IKEv2 connection also offers two proposals that
+  * carry ML-KEM as an ADDITIONAL key exchange (RFC 9370; ke1_ in strongSwan's proposal words): the classic exchange
+  * (X25519 or a NIST curve) runs as always and an ML-KEM exchange follows it inside the encrypted IKE_INTERMEDIATE
+@@ -2299,9 +2359,13 @@ char* get_ike_esp_bit_convert1(char *str, int size, int n1, int n2, int n3)
+ #define RC_IPSEC_PQ_IKE \
+ 	"aes256gcm16-aes128gcm16-prfsha384-prfsha256-x25519-ecp384-ecp256-ke1_mlkem768-ke1_mlkem1024," \
+ 	"aes256-aes128-sha384-sha256-x25519-ecp384-ecp256-ke1_mlkem768-ke1_mlkem1024,"
+-static const char *rc_ipsec_pq_ike(int ike)
++/* REAPER-IPSEC-DH 2027-01-01: ipsec_pqc 2 (the default since then) = only the two servers of the VPN Server page,
++ * which answer and never open a connection; 1 = every IKEv2 profile, outgoing ones too, as before. */
++static const char *rc_ipsec_pq_ike(int ike, int server)
+ {
+-	return (ike == IKE_TYPE_V2 && nvram_get_int("ipsec_pqc") == 1) ? RC_IPSEC_PQ_IKE : "";
++	int v = nvram_get_int("ipsec_pqc");
++
++	return (ike == IKE_TYPE_V2 && (v == 1 || (v == 2 && server))) ? RC_IPSEC_PQ_IKE : "";
+ }
+ 
+ void ipsec_conf_phase1_set(FILE *fp, int prof_idx, ipsec_prof_type_t prof_type)
+@@ -2309,10 +2373,20 @@ void ipsec_conf_phase1_set(FILE *fp, int prof_idx, ipsec_prof_type_t prof_type)
+ 	char str[1024];
+ 	memset(str, 0, sizeof(str));
+     fprintf(fp, "  ikelifetime=%d\n", prof[prof_type][prof_idx].keylife_p1);
+-	fprintf(fp, "  ike=%s%s!\n", rc_ipsec_pq_ike(prof[prof_type][prof_idx].ike), get_ike_esp_bit_convert1(str, sizeof(str), prof[prof_type][prof_idx].encryption_p1_ext, prof[prof_type][prof_idx].hash_p1_ext, prof[prof_type][prof_idx].dh_group) + 1);
+-	//fprintf(fp, "  ike=%s", get_ike_esp_bit_convert(str, sizeof(str), ENCRYPTION_TYPE_MAX_NUM, prof[prof_type][prof_idx].encryption_p1_ext, FLAG_IKE_ENCRYPT) + 1);
+-	//fprintf(fp, "%s", get_ike_esp_bit_convert(str, sizeof(str), HASH_TYPE_MAX_NUM, prof[prof_type][prof_idx].hash_p1_ext, FLAG_ESP_HASH));
+-	//fprintf(fp, "%s\n", get_ike_esp_bit_convert(str, sizeof(str), DH_GROUP_MAX_NUM, prof[prof_type][prof_idx].dh_group, FLAG_DH_GROUP));
++	{	/* REAPER-IPSEC-DH: weak entries are left out and the rest goes strongest first; one line says so */
++		const ipsec_prof_t *p = &prof[prof_type][prof_idx];
++		int old = rc_ipsec_dh_legacy();
++
++		if((((p->encryption_p1_ext | p->encryption_p2_ext) & ~IPSEC_ENC_KEEP(old)) & 0x1f)
++		   || (((p->hash_p1_ext | p->hash_p2_ext) & ~IPSEC_HASH_KEEP) & 0x1f)
++		   || (((p->dh_group | p->pfs_group) & ~IPSEC_DH_KEEP(old)) & 0x7ff))
++			reaper_log(LOG_WARNING, "ipsec", "%s profile %d: weak ciphers or key exchange groups it lists are left out", PROF_SVR == prof_type ? "server" : "client", prof_idx + 1);
++	}
++	ipsec_bits_cut = 0;
++	ipsec_bits_proposals(str, sizeof(str), prof[prof_type][prof_idx].encryption_p1_ext, prof[prof_type][prof_idx].hash_p1_ext, prof[prof_type][prof_idx].dh_group);
++	if(ipsec_bits_cut)
++		reaper_log(LOG_WARNING, "ipsec", "%s profile %d selects more cipher combinations than one line holds - the last of its order are left out", PROF_SVR == prof_type ? "server" : "client", prof_idx + 1);
++	fprintf(fp, "  ike=%s%s!\n", rc_ipsec_pq_ike(prof[prof_type][prof_idx].ike, 0), str);
+ 
+     /*if((ENCRYPTION_TYPE_MAX_NUM != prof[prof_type][prof_idx].encryption_p1) &&
+        (HASH_TYPE_MAX_NUM != prof[prof_type][prof_idx].hash_p1)){
+@@ -2338,9 +2412,11 @@ void ipsec_conf_phase2_set(FILE *fp, int prof_idx, ipsec_prof_type_t prof_type)
+ {
+ 	char str[1024];
+     fprintf(fp, "  keylife=%d\n", prof[prof_type][prof_idx].keylife_p2);
+-	fprintf(fp, "  esp=%s!\n", get_ike_esp_bit_convert1(str, sizeof(str), prof[prof_type][prof_idx].encryption_p2_ext, prof[prof_type][prof_idx].hash_p2_ext, prof[prof_type][prof_idx].pfs_group) + 1);
+-	//fprintf(fp, "  esp=%s", get_ike_esp_bit_convert(str, sizeof(str), ENCRYPTION_TYPE_MAX_NUM, prof[prof_type][prof_idx].encryption_p2_ext, FLAG_IKE_ENCRYPT) + 1);
+-	//fprintf(fp, "%s\n", get_ike_esp_bit_convert(str, sizeof(str), HASH_TYPE_MAX_NUM, prof[prof_type][prof_idx].hash_p2_ext, FLAG_ESP_HASH));
++	ipsec_bits_cut = 0;
++	ipsec_bits_proposals(str, sizeof(str), prof[prof_type][prof_idx].encryption_p2_ext, prof[prof_type][prof_idx].hash_p2_ext, prof[prof_type][prof_idx].pfs_group);	/* REAPER-IPSEC-DH */
++	if(ipsec_bits_cut)
++		reaper_log(LOG_WARNING, "ipsec", "%s profile %d selects more cipher combinations than one line holds - the last of its order are left out", PROF_SVR == prof_type ? "server" : "client", prof_idx + 1);
++	fprintf(fp, "  esp=%s!\n", str);
+ 
+     /*if((ENCRYPTION_TYPE_MAX_NUM != prof[prof_type][prof_idx].encryption_p2) && 
+        (HASH_TYPE_MAX_NUM != prof[prof_type][prof_idx].hash_p2)){
+@@ -2361,6 +2437,46 @@ void ipsec_conf_phase2_set(FILE *fp, int prof_idx, ipsec_prof_type_t prof_type)
+     }*/
+     return;
+ }
++/* reaper 2027-01-01 REAPER-IPSEC-DH: the IKE proposals of a host-to-net connection - the two servers the VPN Server
++ * page sets up (IKEv1 with XAuth, IKEv2 with EAP) and a road-warrior client profile. The list is exact ("!"), so
++ * strongSwan adds nothing of its own and the order below is the order of preference: the ML-KEM proposals when
++ * that switch applies, AES-GCM (IKEv2 only), then AES-CBC with SHA-2 before SHA-1; in each, X25519 and the NIST
++ * curves before the 3072 / 4096 / 2048-bit groups. "aes256-sha1-modp1024" - what the built-in Windows client offers
++ * unless it is reconfigured, and what this line used to lead with - comes last, and only while ipsec_dh_legacy
++ * allows it. An IKEv1 initiator sends one algorithm of each kind per proposal, so an outgoing IKEv1 profile gets
++ * two single proposals with the 2048-bit group in front of the long one. */
++#define RC_IPSEC_IKE_AEAD   "aes256gcm16-aes128gcm16-prfsha384-prfsha256-prfsha512-x25519-ecp384-ecp256-ecp521-modp3072-modp4096-modp2048"
++#define RC_IPSEC_IKE_CBC    "aes256-aes192-aes128-sha384-sha256-sha512-sha1-x25519-ecp384-ecp256-ecp521-modp3072-modp4096-modp2048"
++#define RC_IPSEC_IKE_V1_OUT "aes256-sha256-modp2048,aes256-sha1-modp2048,"
++#define RC_IPSEC_IKE_OLD    "aes256-sha1-modp1024"
++static void rc_ipsec_hostnet_ike(FILE *fp, int ike, int server)
++{
++	int v2 = (ike == IKE_TYPE_V2);
++
++	fprintf(fp, "  ike=%s%s%s%s%s!\n", rc_ipsec_pq_ike(ike, server), v2 ? RC_IPSEC_IKE_AEAD "," : "",
++	        (!v2 && !server) ? RC_IPSEC_IKE_V1_OUT : "", RC_IPSEC_IKE_CBC, rc_ipsec_dh_legacy() ? "," RC_IPSEC_IKE_OLD : "");
++}
++
++/* REAPER-IPSEC-STOP 2027-01-01: 1 = something uses ipsec.conf: the server, Instant Guard or a client profile that is
++ * on. ipsec.conf is written once more while IPsec is being switched off; the line about the 1024-bit group is not due
++ * then. ipsec_client_enable is no help here: rc_ipsec_set() sets it after this file is written. */
++static int rc_ipsec_in_use(void)
++{
++	int i;
++
++	if(nvram_get_int("ipsec_server_enable") == 1)
++		return 1;
++#ifdef RTCONFIG_INSTANT_GUARD
++	if(nvram_get_int("ipsec_ig_enable") == 1)
++		return 1;
++#endif
++	for(i = 0; i < MAX_PROF_NUM; i++){
++		if(prof[PROF_CLI][i].ipsec_conn_en == IPSEC_CONN_EN_UP)
++			return 1;
++	}
++	return 0;
++}
++
+ void rc_ipsec_topology_set()
+ {
+     int i,prof_count = 0;
+@@ -2382,7 +2498,12 @@ void rc_ipsec_topology_set()
+ 
+     memset(p_tmp, 0, sizeof(char) * SZ_MIN);
+     fp = fopen("/tmp/etc/ipsec.conf", "w");
+-    fprintf(fp,"conn %%default\n  keyexchange=ikev1\n  authby=secret\n  ike=aes256-sha1-modp1024\n");
++    /* REAPER-IPSEC-DH: this line led with aes256-sha1-modp1024. Every conn below writes its own exact list; a conn
++     * that did not would get this one, and strongSwan's defaults after it. */
++    fprintf(fp,"conn %%default\n  keyexchange=ikev1\n  authby=secret\n  ike=" RC_IPSEC_IKE_CBC "\n");
++    if(rc_ipsec_dh_legacy() && rc_ipsec_in_use()){	/* REAPER-IPSEC-STOP */
++        reaper_log(LOG_WARNING, "ipsec", "the 1024-bit key exchange group is allowed for older clients (VPN Server, IPsec)");
++    }
+ 
+ 	for(prof_count = PROF_CLI; prof_count < PROF_ALL; prof_count++){
+ 	    for(i = 0; i < MAX_PROF_NUM; i++){
+@@ -2451,7 +2572,7 @@ void rc_ipsec_topology_set()
+ 	            ipsec_conf_phase2_set(fp, i, prof_count);
+         	}
+ 			else	{
+-				fprintf(fp,"  ike=%s%s-%s-%s\n", rc_ipsec_pq_ike(prof[prof_count][i].ike), encryp[ENCRYPTION_TYPE_AES256], hash[HASH_TYPE_SHA1], dh_group[DH_GROUP_2]);
++				rc_ipsec_hostnet_ike(fp, prof[prof_count][i].ike, PROF_SVR == prof_count && VPN_TYPE_HOST_NET == prof[prof_count][i].vpn_type);	/* REAPER-IPSEC-DH */
+ 				fprintf(fp,"  dpdtimeout=30s\n");	
+ 			}
+ 			if(DPD_CLEAR == prof[prof_count][i].dead_peer_detection)
+@@ -2572,7 +2693,7 @@ void rc_ipsec_nvram_convert_check(void)
+ 				if(0 == strcmp(b, "4"))
+ 					nvram_set(&buf_ext[0], "0>0>0>0>0>0");	/* none */
+ 				else
+-					nvram_set(&buf_ext[0], "6>6>255>6>6>255");
++					nvram_set(&buf_ext[0], "6>6>248>6>6>248");	/* REAPER-IPSEC-DH: groups 14-18 (was every group, 768 bit first) */
+ 				free(nv);	/* REAPER-MERLIN-B1-IPSECLEAK a */
+ 				}
+ 				else	/* if there is ext nvram but format not match, replace them. */
+-- 
+2.25.1
+

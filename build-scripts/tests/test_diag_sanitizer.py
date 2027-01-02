@@ -361,8 +361,26 @@ check("7: a radio on in nvram whose driver has no adapter is a FINDING",
       'if [ "$(nvram get wl${u}_radio 2>/dev/null)" = 1 ] && [ -z "$(wl -i $IFN isup 2>/dev/null)" ]; then' in src
       and "is enabled but its driver has no adapter" in src and "dongle: NOT ANSWERING" in src)
 check("19b: dongle traps are counted on the kernel's own line and the crash dumps listed by name only",
-      "kernel: TRAP type 0x' \"$SNAP\"" in src and 'debug-*_DHD.tgz' in src and "dongle traps      :" in src
+      "kernel: TRAP type 0x' \"$SNAP\"" in src and 'debug-*_wl[0-9]_*.tgz' in src and "dongle traps      :" in src
       and "dongle trap(s) in the log" in src)
+# v1.3.67 (field report 2026-12-31): the names of a multi-link set do not end in _DHD; the report said 0 with three there
+m = re.search(r'^  echo "  dongle traps      : .*$', src, re.M)
+check("19b: the crash dump line can be cut out and run", m is not None)
+if m:
+    PLAIN = ["debug-2026_12_22_08_01_02_1a2b_wl3_DHD.tgz"]
+    MLO = ["debug-2025_06_21_01_06_05_2c02_wl0_MLO_DHD_AAP2.tgz", "debug-2025_06_21_01_06_08_2c02_wl2_MLO_DHD_MAP.tgz",
+           "debug-2025_06_21_01_06_10_2c02_wl1_MLO_DHD_AAP1.tgz"]
+    for what, names, want in (("no dump", [], 0), ("one plain dump", PLAIN, 1), ("three multi-link dumps", MLO, 3),
+                              ("both kinds", PLAIN + MLO, 4),
+                              ("a dump of the other driver mode", ["debug-2026_12_22_08_01_02_1a2b_wl1_MLO_NIC_MAP.tgz"], 1)):
+        with tempfile.TemporaryDirectory() as td:
+            for n in names + ["config.tgz", "boot_state_0", "debug-notes.txt"]:
+                open(os.path.join(td, n), "w").close()
+            r = subprocess.run(["sh", "-c", '_dt=0; _cd="$1"\n' + m.group(0), "sh", td], capture_output=True, text=True)
+            got = re.search(r"crash dumps in \S+: (\d+)(.*)", r.stdout)
+            check("19b: %s counted as %d, the names of at most three listed" % (what, want),
+                  got is not None and int(got.group(1)) == want and got.group(2).count(".tgz") == min(want, 3)
+                  and "config.tgz" not in r.stdout, r.stdout + r.stderr)
 m = re.search(r"grep -iE 'error\|fail\|warn\|oops\|BUG\|timeout\|leak\|denied' \| awk '(.*?)' \| sort", src)
 check("19b: the dmesg summary masks through an awk program the test can cut out", m is not None)
 if m:

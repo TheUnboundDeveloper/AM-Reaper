@@ -257,7 +257,7 @@ console.log(JSON.stringify(c.map(function(x){ return pctTxt(rxPct(x[2], x[3])) +
           "received = '-' (owner's node rows: - / 26% on 2.4 GHz, 1.1% / 7.9% on 5 GHz); equal counts = 100%",
           got == ["21% / 51%", "2.2% / 11%", "- / -", "- / -", "- / 0.0%", "- / 26%", "1.1% / 7.9%", "100% / 0.0%"], got or r.stderr[-200:])
 check("page: the Rx '-' legend line between the retry and dropped lines, key in every pack on the line after RLOG_112",
-      "hx(`<#RLOG_109#>`) + '</div><div class=\"legend\">' + hx(`<#RLOG_113#>`) + '</div><div class=\"legend\">' + hx(`<#RLOG_111#>`)" in W
+      "[`<#RLOG_85#>`, `<#RLOG_109#>`, `<#RLOG_113#>`, `<#RLOG_111#>`].concat(" in W   # 2026-12-31: one section (test_ui_three_items_20261231.py)
       and "|| got <= 0 || retr > got ? NaN : 100 * retr / got; }" in W
       and all((lambda L: any(L[i].startswith("RLOG_112=") and L[i + 1].startswith("RLOG_113=") and len(L[i + 1]) > 60
                              for i in range(len(L) - 1)))(open(os.path.join(www, p), encoding="utf-8").read().split("\n"))
@@ -265,7 +265,7 @@ check("page: the Rx '-' legend line between the retry and dropped lines, key in 
 check("page: the dropped share under the retry shares (from 0.1%), its legend line, both keys in every pack",
       "rtx: txPct(r[15], r[16]), rrx: rxPct(r[17], r[18]), drop: dropPct(r[15], r[19])};" in W
       and "(r.drop >= 0.1 ? '<span class=\"sub2 drop\">' + hx(`<#RLOG_110#>` + ' ' + pctTxt(r.drop)) + '</span>' : '') +" in W
-      and "<div class=\"legend\">' + hx(`<#RLOG_111#>`) + '</div>';" in W and ".rtab td .sub2.drop{color:var(--amber)}" in W
+      and "`<#RLOG_111#>`].concat(" in W and ".rtab td .sub2.drop{color:var(--amber)}" in W
       and all(re.search(r"^RLOG_110=.+$", open(os.path.join(www, p), encoding="utf-8").read(), re.M)
               and re.search(r"^RLOG_111=.+$", open(os.path.join(www, p), encoding="utf-8").read(), re.M)
               for p in os.listdir(www) if p.endswith(".dict") and p != "temp.dict"))
@@ -296,7 +296,7 @@ check("nodes: cards after the radios, none before the first live list; a device 
       and "if (NODECL) nodes = NODE_ORDER.concat(" in W
       and "var l = (NODECL[m] || []).filter(function(c){ return !seen[c.mac]; });" in W
       and "q('count').textContent = (total + nn) + ' ' + `<#RLOG_86#>`;" in W
-      and "if (nodes.length) h += '<div class=\"legend\">' + hx(`<#RLOG_112#>`) + '</div>';" in W)
+      and ".concat(nodes.length ? [`<#RLOG_112#>`] : [])" in W)
 nh = re.search(r"\nfunction nodeHtml\(m, list\)\{.*?\n\}\n", W, re.S)
 check("nodeHtml() found", nh is not None)
 if nh:

@@ -783,9 +783,9 @@ ok("set(`<#btn_Disabled#>`,'warn'" in pr and "set(`<#RDSH_109#>`,'warn',`<#RDSH_
 # disk keeps the Baseline word in amber instead of claiming "No baseline"; httpd says which
 ok("if(j&&j.armed){ set(`<#RDSH_108#>`,'warn',`<#RDSH_116#>`); } else { set(`<#RDSH_109#>`,'warn',`<#RDSH_114#>`); }" in pr,
    "posture: no report yet shows amber Baseline when a baseline is on disk, No baseline otherwise")
-ok('"armed":%d,"error":"no report yet"' in c_unescape(cgi) and "lstat(RVIEW_BASE, &bs) == 0 && S_ISREG(bs.st_mode) && bs.st_size > 0" in cgi,
+ok('"armed":%d,"clock":%d,"error":"no report yet"' in c_unescape(cgi) and "lstat(RVIEW_BASE, &bs) == 0 && S_ISREG(bs.st_mode) && bs.st_size > 0" in cgi,
    "web.c: the no-report answer carries armed from the baseline file (regular, non-empty, never a symlink)")
-ok("if(!j||!j.ok){ack.classList.add('hidden');st.textContent=(j&&j.rwatch===0)?`<#RFW_338#>`:((j&&j.armed)?`<#RFW_365#>`:`<#RFW_339#>`);return;}" in page,
+ok("if(!j||!j.ok){ack.classList.add('hidden');st.textContent=(j&&j.rwatch===0)?`<#RFW_338#>`:((j&&j.clock===0)?`<#RFW_445#>`:((j&&j.armed)?`<#RFW_365#>`:`<#RFW_339#>`));return;}" in page,
    "page: no report yet hides Accept and names the pending state (baseline or not)")
 ok("innerHTML" not in pr and "'rwatch_review'" in dash and "review:'rwatch_review'" in dash, "posture: textContent only; the switch rides refreshPosture's key list")
 ok("window.RVJ=j; if(typeof paintReview==='function')paintReview();" in dash and "paintReview();" in between(dash, "function paintPosture(){", "\n}\n", "paintPosture"),
@@ -847,7 +847,7 @@ ok("if (!rview_seal_holds(base)) {" in seg(cgi, 'if (!strcmp(action, "ack_one"))
    and "if (!rview_seal_holds(base)) {" in seg(cgi, 'if (!strcmp(action, "ack_many")) {', "\n\t}\n")
    and "sealed = rview_seal_state() == RVS_OK && rview_seal_calc(NULL, r, hex) == 0;" in cgi,
    "web.c: a partial Accept and a rules save never seal a baseline whose seal did not hold just before")
-ok('\\"enabled\\":%d,\\"seal\\":\\"%s\\",\\"rwatch\\":%d,\\"armed\\":%d,\\"error\\":\\"no report yet\\"' in cgi and "rview_seal_word[en ? rview_seal_state() : RVS_NONE]" in cgi,
+ok('\\"enabled\\":%d,\\"seal\\":\\"%s\\",\\"rwatch\\":%d,\\"armed\\":%d,\\"clock\\":%d,\\"error\\":\\"no report yet\\"' in cgi and "rview_seal_word[en ? rview_seal_state() : RVS_NONE]" in cgi,
    "web.c: the no-report answer carries the seal state, so the pages can paint it before the first run after a boot")
 ok('"rwatch_review_seal"' not in seg(web, "rcfg_flags[] = {", "\n};") and web.count("RVIEW_SEAL_NV") >= 6
    and "nvram_unset(RVIEW_SEAL_NV);\n\t\trbk_jffs_wipe();" in web,

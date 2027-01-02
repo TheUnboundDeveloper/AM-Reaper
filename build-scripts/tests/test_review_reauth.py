@@ -79,6 +79,9 @@ NAMES = OLD + SEAL + ["do_reaper_watch_cgi"] + AUTH + ["rbk_reauth"]
 FN = {n: cfun(web, n) for n in NAMES}
 missing = [n for n in NAMES if not FN[n]]
 unesc = cfun(cgic, "unescape")
+# 2026-12-31 REAPER-REVIEW-CLOCK: the handler asks whether the clock is set ('' on a tree without the helper)
+CLK = cfun(web, "rview_clock_ok")
+check("httpd has the clock test the status answer needs", CLK != "")   # 2027-01-01: the helper is there on every tree this test reads
 m_def = re.search(r"#define RVIEW_SEAL_NV\b.*?static const char \*const rview_seal_word\[\][^\n]*\n", web, re.S)
 m_lock = re.search(r"#define RBK_PW_LOCK_AFTER\t\d+\n#define RBK_PW_LOCK_SECS\t\d+\n", web)
 m_cnt = re.search(r"static int rbk_pwfail = 0;\nstatic time_t rbk_pwlock = 0;\n", web)
@@ -239,10 +242,10 @@ int main(void)
 }
 '''
 if HAVE:
-    csrc = (HEAD + FWD + unesc + m_def.group(0) + m_lock.group(0) + "".join(FN[n] for n in OLD + SEAL + ["do_reaper_watch_cgi", "reaper_priv_secret_ok"])
+    csrc = (HEAD + FWD + unesc + m_def.group(0) + m_lock.group(0) + CLK + "".join(FN[n] for n in OLD + SEAL + ["do_reaper_watch_cgi", "reaper_priv_secret_ok"])
             + m_cnt.group(0) + FN["reaper_reauth"] + FN["rbk_reauth"] + MAIN)
 else:   # a tree without the feature: the old handler and the old export re-auth, as they are
-    csrc = HEAD + unesc + m_lock.group(0) + "".join(FN[n] for n in OLD + ["do_reaper_watch_cgi"]) + m_cnt.group(0) + FN["rbk_reauth"] + MAIN
+    csrc = HEAD + unesc + m_lock.group(0) + CLK + "".join(FN[n] for n in OLD + ["do_reaper_watch_cgi"]) + m_cnt.group(0) + FN["rbk_reauth"] + MAIN
 
 work = tempfile.mkdtemp(prefix="rvauth_")
 try:
@@ -379,7 +382,7 @@ try:
     cmds += [("mark", "prep"), ("rm", RULESF), ("nv", "rwatch_review", "0")] + look("disabled")
     S, allout = play(cmds)
     check("state none: no baseline, no seal - and the no-report status answer says so",
-          "STATE none" in S.get("none", []) and any('"seal":"none","rwatch":1,"armed":0,"error":"no report yet"' in o for o in outs(S.get("none", []))), S.get("none"))
+          "STATE none" in S.get("none", []) and any(re.search(r'"seal":"none","rwatch":1,"armed":0,"clock":1,"error":"no report yet"', o) for o in outs(S.get("none", []))), S.get("none"))
     ok_ = S.get("ok", [])
     check("state ok after an Accept; the C fingerprint of the files on disk is the reference recipe; status says ok and armed",
           "STATE ok" in ok_ and fpl(ok_) == ["0 " + fingerprint(INV0.encode(), b"")] and any('"seal":"ok","rwatch":1,"armed":1' in o for o in outs(ok_)), ok_)

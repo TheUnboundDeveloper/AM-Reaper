@@ -32,7 +32,15 @@ check("table has at least the four VPN-wave pages", len(rows) >= 4 and {r[0] for
       "advanced_vpnclientfusion_content.asp"}, rows)
 check("the AiMesh wizard's feedback link (failed node join) bounces to the diagnostics page (2026-10-25)",
       ("advanced_feedback.asp", "Reaper_Diag.asp") in rows)
-check("every gone name is lower-case and a .asp", all(r[0] == r[0].lower() and r[0].endswith(".asp") for r in rows))
+# 2026-12-31 (REAPER-AURA-ANCHOR): one gone name is an .html, the stock light-effect page. The .asp block below never sees
+# it, so reaper_output() has an .html branch that asks the gone table first and tests the file only for a row it finds
+HTML_GONE = ["light_effect.html"]
+check("every gone name is lower-case and a .asp, but the one .html the .html branch answers",
+      all(r[0] == r[0].lower() and (r[0].endswith(".asp") or r[0] in HTML_GONE) for r in rows)
+      and sorted(r[0] for r in rows if not r[0].endswith(".asp")) == HTML_GONE
+      and re.search(r'else if \(ext && !strcasecmp\(ext, "\.html"\)\) \{\n\t\t\tconst char \*to = reaper_gone_target\(file, 0\);\n\t\t\tif \(to\) \{\n'
+                    r'\t\t\t\tif \(reaper_is_node\(\) && access\(file, R_OK\) == 0\)', inj) is not None,
+      [r[0] for r in rows if not r[0].endswith(".asp")])
 def _ships(page):   # www/ itself, or the SDN overlay that www/Makefile copies in at install (SDN.asp, MLO.asp)
     return os.path.exists(os.path.join(SRC, "www", page)) or os.path.exists(os.path.join(SRC, "www", "sysdep", "FUNCTION", "SDN", page))
 missing = [r[1] for r in rows if not _ships(r[1].split("?")[0])]

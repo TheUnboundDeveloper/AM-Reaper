@@ -62,7 +62,9 @@ g = read("rc/gatekeeper.c")
 pair(g, "while iptables -t nat -D PREROUTING -i $I -j REAPER_GKN", "while ip6tables -t nat -D PREROUTING -i $I -j REAPER_GKN", "gatekeeper: nat PREROUTING jump teardown (apply.sh + C)")
 pair(g, "iptables -t nat -F REAPER_GKN", "ip6tables -t nat -F REAPER_GKN", "gatekeeper: REAPER_GKN flush/delete")
 pair(g, '"iptables -t nat -N REAPER_GKN', '"ip6tables -t nat -N REAPER_GKN', "gatekeeper: REAPER_GKN creation")
-pair(g, "iptables -t nat -I PREROUTING 1 -i $I -j REAPER_GKN", "ip6tables -t nat -I PREROUTING 1 -i $I -j REAPER_GKN", "gatekeeper: per-bridge nat hook")
+# 2027-01-01 (REAPER-GK-NOTEAR): the per-bridge jumps ride in the nat commit of each family, and the look afterwards is per family too
+pair(g, '"_gk_commit 4 iptables nat\\n"', '"_gk_commit 6 ip6tables nat\\n"', "gatekeeper: per-bridge nat hook (inside the nat commit)")
+pair(g, '|| _gk_jn iptables\\n"', '|| _gk_jn ip6tables\\n"', "gatekeeper: per-bridge nat hook (the look after the commit)")
 has(g, "ip6tables -t nat -A REAPER_GKN -p tcp --dport 80 -j REDIRECT --to-ports 80", "gatekeeper: IPv6 captive REDIRECT present")
 # 2026-12-11: two sites, two texts - the device rule as before, the AiMesh node rule on the main bridge only
 if (g.count("for T in iptables ip6tables; do $T -t nat -A REAPER_GKN -m mac --mac-source %s -j RETURN; done") < 1

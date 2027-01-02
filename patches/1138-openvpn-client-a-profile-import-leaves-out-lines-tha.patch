@@ -1,0 +1,252 @@
+From f94c7a5243f1375cbc7321d0ad306e84ec66a400 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:08 -0500
+Subject: [PATCH] openvpn client: a profile import leaves out lines that act on
+ the router (CVE-2024-0401)
+
+A line of an imported profile that would run a program, load code, write a file, or send a file of
+the router to a host the profile names is not stored. The same holds for a line that would not read
+back the way it was read. The VPN Client page and the log name what was left out. Settings typed by
+hand under Custom Configuration are not filtered.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/libovpn/openvpn_options.c | 183 ++++++++++++++++++-
+ 1 file changed, 178 insertions(+), 5 deletions(-)
+
+diff --git a/release/src/router/libovpn/openvpn_options.c b/release/src/router/libovpn/openvpn_options.c
+index f442910af7b..3ae649e25d2 100644
+--- a/release/src/router/libovpn/openvpn_options.c
++++ b/release/src/router/libovpn/openvpn_options.c
+@@ -13,6 +13,7 @@
+ #include <bcmnvram.h>
+ #include <openvpn_options.h>
+ #include <openvpn_config.h>
++#include <reaper_log.h>	/* REAPER-OVPN-IMPORT */
+ 
+ struct buffer
+ alloc_buf (size_t size)
+@@ -333,6 +334,142 @@ check_inline_file_via_fp (FILE *fp, char *p[])
+ 	return check_inline_file (&is, p);
+ }
+ 
++/* REAPER-OVPN-IMPORT begin (CVE-2024-0401)
++ * An imported file is someone else's text, and every line of it that has no field of its own ends up in the
++ * client's custom settings, which OpenVPN reads with script-security 2. Left out of the import:
++ *  - a line that would run a program, load code, change how the client's own scripts are found or run, write a
++ *    file at a path the file names, or open the control port. The list follows the option table of OpenVPN 2.7;
++ *    test_ovpn_import_filter.py compares the two.
++ *  - a line that OpenVPN would not read back the way it was read here: the custom settings are written out again
++ *    and parsed a second time. That covers a word with a quote, an apostrophe, a backslash or a control character
++ *    (a block between tags has line ends), a first word that is not an option name, and a line that would grow
++ *    past OpenVPN's line length.
++ * The admin is shown the names and can still type any line by hand under Custom Configuration. */
++static const char *const reaper_ovpn_deny[] = {
++	/* runs a program */
++	"up", "down", "ipchange", "route-up", "route-pre-down", "tls-verify", "auth-user-pass-verify",
++	"client-connect", "client-disconnect", "client-crresponse", "learn-address", "dns-updown",
++	"tls-crypt-v2-verify", "iproute",
++	/* loads code */
++	"plugin", "engine", "providers", "pkcs11-providers",
++	/* changes how programs are found or run */
++	"script-security", "cd", "chroot", "config",
++	/* writes a file at a path the file names */
++	"log", "log-append", "status", "writepid", "replay-persist", "ifconfig-pool-persist", "tmp-dir",
++	"tls-export-cert", "genkey",
++	/* one job, then the client exits (2027-01-01, B-2): an imported line must not leave a client that never connects */
++	"mktun", "rmtun", "test-crypto", "show-ciphers", "show-digests", "show-engines", "show-tls", "show-curves",
++	"show-groups", "show-gateway", "show-pkcs11-ids", "help", "version",
++	NULL
++};
++
++/* "setenv NAME value" reaches the environment of every script the client starts: only names OpenVPN itself gives
++ * a meaning, and the UV_ ones (sent to the server), pass. "setenv-safe" is not listed: OpenVPN prefixes its name. */
++static const char *const reaper_ovpn_setenv_ok[] = {
++	"FORWARD_COMPATIBLE", "GENERIC_CONFIG", "PUSH_PEER_INFO", "SERVER_POLL_TIMEOUT", "REMOTE_RANDOM_HOSTNAME",
++	"CLIENT_CERT", "FRIENDLY_NAME", "USERNAME", "PROFILE", "ALLOW_PASSWORD_SAVE",
++	NULL
++};
++
++#define REAPER_OVPN_LINE_MAX 254	/* OpenVPN reads a line into 256 bytes: text, line end, NUL */
++
++static char reaper_ovpn_skipped[200];	/* names left out of this import, space separated */
++static int reaper_ovpn_nskip;
++
++static bool
++reaper_ovpn_word_plain(const char *s)
++{
++	for (; *s; s++)
++		if ((unsigned char)*s < 0x20 || *s == 0x7f || *s == '"' || *s == '\'' || *s == '\\')
++			return false;
++	return true;
++}
++
++/* NULL: the line may go into the custom settings. Otherwise the name to show for it (letters, digits, '-' only). */
++const char *
++reaper_ovpn_import_refused(char *p[])
++{
++	static char shown[32];
++	const char *o, *c;
++	int i, k = 0, n = 0;
++	size_t len = 0;
++
++	if (!p[0])
++		return NULL;
++	if (streq(p[0], "setenv") && p[1] && streq(p[1], "opt"))
++		k = 2;	/* OpenVPN reads the words after "setenv opt" as an option */
++	o = p[k] ? p[k] : "";
++	for (c = o; *c && n < (int)sizeof(shown) - 1; c++)
++		if (isalnum((unsigned char)*c) || *c == '-')
++			shown[n++] = *c;
++	shown[n] = 0;
++	if (!n)
++		strlcpy(shown, "?", sizeof(shown));
++
++	/* 2027-01-01 (pre-release review B-1): OpenVPN strips "--" from a name again when it reads the client's file, so a
++	 * name that still starts with a dash here ("----up" in the file) is that option there; an empty name is written
++	 * out as nothing and the next word becomes the name */
++	if (!o[0] || o[0] == '-' || (p[k] && strlen(o) != (size_t)n))
++		return shown;	/* not an option name */
++	for (i = 0; p[i]; i++) {
++		/* an empty word is written out as nothing; a word that starts with # or ; is written without quotes and
++		 * cuts the rest of the line off as a comment (B-1, B-9) */
++		if (!p[i][0] || p[i][0] == '#' || p[i][0] == ';' || !reaper_ovpn_word_plain(p[i]))
++			return shown;
++		len += strlen(p[i]) + 1 + (strchr(p[i], ' ') ? 2 : 0);
++	}
++	if (len > REAPER_OVPN_LINE_MAX + 1)
++		return shown;
++	if (!strncmp(o, "management", 10))
++		return shown;
++	for (i = 0; reaper_ovpn_deny[i]; i++)
++		if (streq(o, reaper_ovpn_deny[i]))
++			return shown;
++	/* 2027-01-01 (third review B3-1): four lines make OpenVPN READ a file the profile names and SEND its first two
++	 * lines - it expects a user name and a password there - to a host the profile names: the router's own password
++	 * file, or the saved sign-in of another client. Refused: the forms that name a file. A proxy line without one,
++	 * or with "auto" / "auto-nct" in its place, stays. "auth-user-pass" gets here only behind "setenv opt" (alone it
++	 * is a field of the page and its path is dropped). */
++	if (streq(o, "http-proxy-user-pass") || (streq(o, "auth-user-pass") && p[k + 1]))
++		return shown;
++	if (streq(o, "http-proxy") && p[k + 1] && p[k + 2] && p[k + 3] && !streq(p[k + 3], "auto") && !streq(p[k + 3], "auto-nct"))
++		return shown;
++	if (streq(o, "socks-proxy") && p[k + 1] && p[k + 2] && p[k + 3])
++		return shown;
++	if (streq(o, "setenv") && p[k + 1]) {
++		if (!strncmp(p[k + 1], "UV_", 3))
++			return NULL;
++		for (i = 0; reaper_ovpn_setenv_ok[i]; i++)
++			if (streq(p[k + 1], reaper_ovpn_setenv_ok[i]))
++				return NULL;
++		return shown;
++	}
++	return NULL;
++}
++
++static void
++reaper_ovpn_note_skip(const char *name)
++{
++	size_t l = strlen(reaper_ovpn_skipped), n = strlen(name);
++	const char *s = reaper_ovpn_skipped, *e;
++
++	reaper_ovpn_nskip++;
++	while (*s) {
++		e = strchr(s, ' ');
++		if ((e ? (size_t)(e - s) : strlen(s)) == n && !strncmp(s, name, n))
++			return;	/* named already */
++		if (!e)
++			break;
++		s = e + 1;
++	}
++	if (l + n + 2 > sizeof(reaper_ovpn_skipped))
++		return;	/* the list is full; the count still says how many */
++	if (l)
++		reaper_ovpn_skipped[l++] = ' ';
++	memcpy(reaper_ovpn_skipped + l, name, n + 1);
++}
++/* REAPER-OVPN-IMPORT end */
++
+ void
+ add_custom(int unit, char *p[])
+ {
+@@ -340,10 +477,17 @@ add_custom(int unit, char *p[])
+ 	char *param = NULL;
+ 	char *final_custom = NULL;
+ 	int i = 0, size = 0, sizeParam = 0;
++	const char *refused;	/* REAPER-OVPN-IMPORT */
+ 
+ 	if(!p[0])
+ 		return;
+ 
++	/* REAPER-OVPN-IMPORT: add_custom() is called for imported lines only */
++	if ((refused = reaper_ovpn_import_refused(p)) != NULL) {
++		reaper_ovpn_note_skip(refused);
++		return;
++	}
++
+ 	while(p[i]) {
+ 		size += strlen(p[i]) + 1;
+ 		if(strchr(p[i], ' ')) {
+@@ -668,6 +812,10 @@ read_config_file (const char *file, int unit)
+ 	int ret = 0;
+ 	char prefix[32] = {0};
+ 
++	reaper_ovpn_skipped[0] = 0;	/* REAPER-OVPN-IMPORT */
++	reaper_ovpn_nskip = 0;
++	nvram_set("vpn_upload_skip", "");
++
+ 	fp = fopen (file, "r");
+ 	if (fp)
+ 	{
+@@ -680,11 +828,30 @@ read_config_file (const char *file, int unit)
+ 			/* Ignore UTF-8 BOM at start of stream */
+ 			if (line_num == 1 && strncmp (line, "\xEF\xBB\xBF", 3) == 0)
+ 				offset = 3;
+-			if (parse_line (line + offset, p, SIZE (p), line_num))
+-			{
+-				bypass_doubledash (&p[0]);
+-				check_inline_file_via_fp (fp, p);
+-				ret |= add_option (p, line_num, unit);
++			{	/* REAPER-OVPN-IMPORT: two older faults of this loop. The line reader was given all 16 places of the
++				 * word list, so a line of 16 words or more left no end mark and every reader of the list ran past
++				 * it (stock OpenVPN passes SIZE(p) - 1). And the words of a line were never freed. */
++				char *word[MAX_PARMS];
++				int w;
++				int nword = parse_line (line + offset, p, SIZE (p) - 1, line_num);
++
++				memcpy (word, p, sizeof (word));
++				if (nword)
++				{
++					bool block;
++
++					bypass_doubledash (&p[0]);
++					block = check_inline_file_via_fp (fp, p);	/* a block puts three new strings in p[0..2] */
++					ret |= add_option (p, line_num, unit);
++					if (block)
++					{
++						free (p[0]);
++						free (p[1]);
++						free (p[2]);
++					}
++				}
++				for (w = 0; w < MAX_PARMS; w++)
++					free (word[w]);
+ 			}
+ 		}
+ 		fclose (fp);
+@@ -695,6 +862,12 @@ read_config_file (const char *file, int unit)
+ 			snprintf(prefix, sizeof(prefix), "vpn_client%d_", unit);
+ 			nvram_pf_set(prefix, "useronly", "1");
+ 		}
++
++		/* REAPER-OVPN-IMPORT: the page shows the names (vpn_upload_skip); the log keeps them */
++		if (reaper_ovpn_nskip) {
++			nvram_set("vpn_upload_skip", reaper_ovpn_skipped);
++			reaper_log(LOG_WARNING, "OVPN", "Import for client %d: %d line(s) of the file were left out (they would run a program, load code or write a file on the router, or do not read back as written): %s", unit, reaper_ovpn_nskip, reaper_ovpn_skipped);
++		}
+ 	}
+ 	else
+ 	{
+-- 
+2.25.1
+

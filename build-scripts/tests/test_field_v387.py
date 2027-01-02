@@ -214,7 +214,7 @@ check("Devices page: an outside record's Unpin is disabled with the reason; Pin 
 check("Devices page: the attention list never offers to remove an outside record",
       "return d.orphan && !d.resv_ext;" in dv and "x.resv_ip===d.resv_ip && !x.resv_ext;" in dv)
 check("Devices page: the notice follows the colour-blind palette rule (no bare colour)",
-      ".resvext{margin:0 0 12px;padding:9px 12px;border:1px solid rgba(var(--cb-warn-rgb,217,164,65),.4);" in dv and ".resvext a{color:var(--amber)}" in dv)
+      ".resvext{margin:0 0 12px;padding:9px 12px;border:1px solid rgba(var(--cb-warn-rgb,217,164,65),var(--hc-edge,.4));" in dv and ".resvext a{color:var(--amber)}" in dv)
 packs = sorted(f for f in os.listdir(os.path.join(SRC, "www")) if f.endswith(".dict") and f != "temp.dict")
 bad = []
 for f in packs:

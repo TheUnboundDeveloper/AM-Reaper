@@ -1094,7 +1094,7 @@ sbin/rc|/jffs/reaper_meshchan/nop.txt|1
 sbin/rc|$RV_TMP/review.json.tmp|1
 sbin/rc|security review: $_rn change(s) since the accepted baseline|1
 usr/sbin/httpd|reaper_watch.cgi|1
-usr/sbin/httpd|"rwatch":%d,"armed":%d,"error":"no report yet"|1
+usr/sbin/httpd|"rwatch":%d,"armed":%d,"clock":%d,"error":"no report yet"|1
 usr/sbin/httpd|/jffs/reaper/review/baseline|1
 www/Reaper_Firewall.asp|/reaper_watch.cgi?|1
 www/Main_ReaperDash.asp|/reaper_watch.cgi?action=status|1
@@ -2219,7 +2219,7 @@ usr/sbin/httpd|reaper-review-seal-1|1
 # v3.8.4 (2026-11-23, owner, REAPER-REVIEW-NOPW) the review's actions ask no password: its check is not in httpd
 usr/sbin/httpd|!password-protected actions
 usr/sbin/httpd|!no admin password in the request body
-usr/sbin/httpd|"enabled":%d,"seal":"%s","rwatch":%d,"armed":%d,"error":"no report yet"|1
+usr/sbin/httpd|"enabled":%d,"seal":"%s","rwatch":%d,"armed":%d,"clock":%d,"error":"no report yet"|1
 usr/sbin/httpd|RFW_430|1
 www/Reaper_Firewall.asp|id="rv_seal"|1
 www/Reaper_Firewall.asp|!password:RV_PWL
@@ -2432,7 +2432,7 @@ sbin/rc|/.seed_listsrc_dns|1
 sbin/rc|the hosts Policy Routing's ASN and country lists are downloaded from|1
 # v3.8.4 (2026-11-22, _r6) the ASN / Country list buttons show they were pressed (REAPER-FW-LISTS-BUSY): busy until
 # the save or the update has finished, then Done / Failed; a held grey button looks held.
-www/Reaper_VPNRouting.asp|.btng[disabled]{opacity:.4;cursor:not-allowed}|1
+www/Reaper_VPNRouting.asp|.btng[disabled]{opacity:var(--hc-dim,.4);cursor:not-allowed}|1
 www/Reaper_VPNRouting.asp|ReaperBusy.startLast({maxMs:180000})|1
 # v3.8.4 (2026-11-23, _r7) Network page: the live main network is not deleted by accident (REAPER-MAINFH-GUARD): Delete
 # counts only the main networks that broadcast; the Smart Connect clean-up runs on a main network's Apply only, on its
@@ -2781,11 +2781,11 @@ usr/sbin/reaper_diag|in D 10/10 samples over 2 s|1
 # v4.1.0 -- Aura RGB tab (2026-12-08, REAPER-AURA-TAB; owner): Administration > System > Aura RGB on the three models the
 # stock firmware gives a lighting page (GT-BE98, GT-BE98 Pro, GT-BE19000); the stock page address goes to the tab.
 www/Reaper_System.asp|<div class="tab rframe" id="tab_aura">|1
-www/Reaper_System.asp|var AURA = sup('ledg');|1
+www/Reaper_System.asp|var AURA = !!RAURA.on;|1
 www/Reaper_System.asp|x.open('GET', '/set_ledg.cgi?' + LG, true);|1
 www/EN.dict|The Aura RGB lights on this router.|1
 usr/sbin/httpd|Reaper_System.asp?tab=aura|1||RTCONFIG_AURALED
-www/light_effect/light_effect.html|ledg_scheme|1||RTCONFIG_AURALED
+# 2026-12-31 (REAPER-AURA-ANCHOR): the light_effect.html marker left with the file - the stock page set no longer ships
 # v4.1.0 -- your own sources: a list type, Deny or Allow (2026-12-09, REAPER-SRC-LISTTYPE; owner): on Wallguard and
 # Dreadwatch a source saved as "allow <slot> ..." is an Allow list - downloaded like the others, its names never
 # blocked. The form opens on Deny. A keyword of its own, so firmware before this skips the line instead of blocking it.
@@ -2998,7 +2998,7 @@ www/Reaper_Firewall.asp|cap={sec:10000,min:600000,hour:1000000}|1
 www/Reaper_Network.asp|new DOMParser().parseFromString('<body>'|1
 www/Reaper_Network.asp|!d.innerHTML
 www/Reaper_Sysinfo.asp|hwqos_classful:|1
-www/Reaper_Sysinfo.asp|if(ui.ledg)|1
+www/Reaper_Sysinfo.asp|if(rau.on)|1
 www/Reaper_Sysinfo.asp|BUILTIN.forEach(|1
 # -- 2026-12-12 (field report on v4.0.0): REAPER-PIN-MAINLAN - Pin IP / Pin IPv6 offered only for main-subnet devices.
 www/Reaper_Devices.asp|function pinMainLan(ip)|1
@@ -3190,6 +3190,10 @@ sbin/rc|reverse-path filtering is off on:|1
 sbin/rc|reaper_realip|1
 usr/sbin/getrealip.sh|nvram get reaper_realip|1
 www/Reaper_DDNS.asp|t_realip|1
+# REAPER-DDNS-INNER (2026-12-31, field GT-BE98): behind another router with the lookup off DDNS says why once and the
+# watchdog stands down. Missing = a DDNS restart every 30 s without end.
+sbin/rc|Outside address lookup is off - switch it on under WAN > DDNS|1
+www/Reaper_DDNS.asp|class="hint warn off" id="h_realip"|1
 www/EN.dict|Outside address lookup|1
 # ---- review 2026-12-20 remediation, image 3 ----
 # G-1 (REAPER-AIMESH-PRESENCE): an AiMesh node is exempt while the mesh service reports it online (plus a grace), not
@@ -3389,3 +3393,138 @@ usr/sbin/reaper_diag|disconnected $_x1 times in the last 24 h|1
 usr/sbin/reaper_diag|!top DISCOVER sources
 # 2026-12-29 -- rwatch: the channel-fit watcher is not restarted on an AiMesh node (tests/test_mesh_chanfit.py)
 sbin/rc|[ "$(_nv re_mode)" != 1 ] && BF=1|1
+# 2026-12-29 -- OpenVPN client import leaves out lines that run a program (CVE-2024-0401; tests/test_ovpn_import_filter.py)
+usr/lib/libovpn.so|line(s) of the file were left out|1
+usr/lib/libovpn.so|vpn_upload_skip|1
+www/Reaper_VPNClient.asp|pollKey('vpn_upload_skip'|1
+www/EN.dict|RVCL_167=Not imported: these lines of the file would run a program|1
+# 2026-12-29 -- curl 8.24.0 (was 8.17.0); the ASUS call log stays out (tests/test_review_2026_12_20.py M-1)
+usr/lib/libcurl.so.4.8.0|libcurl/8.24.0|1
+usr/lib/libcurl.so.4.8.0|!libcurl/8.17.0
+usr/sbin/curl|!curllst
+# 2026-12-29 -- libxml2 2.13.9 (was 2.10.4), still under the name the closed programs load
+usr/lib/libxml2.so.2|21309|1
+# 2026-12-30 -- BQ16 / BQ16 Pro: the stock smarthaul helper refuses a node report with no MLO links instead of ending (tests/test_smarthaul_ipc_20261230.py)
+sbin/rc|no node address or no mlo_link_info in the message|1||RTCONFIG_SMARTHAUL
+# 2026-12-31 -- REAPER-HAGEZI-MIRROR: the HaGeZi lists come from the author's mirror, then GitLab (tests/test_hagezi_mirror_20261231.py)
+sbin/rc|https://hagezi-mirror.dnsbunker.org/adblock/multi.txt|1
+sbin/rc|!hagezi/dns-blocklists/main
+usr/sbin/httpd|https://hagezi-mirror.dnsbunker.org/adblock/multi.txt|1
+usr/sbin/httpd|!hagezi/dns-blocklists/main
+usr/sbin/wallguard.sh|https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/|1
+usr/sbin/encdns.sh|https://hagezi-mirror.dnsbunker.org/ips/doh.txt|1
+usr/sbin/encdns.sh|!raw.githubusercontent.com
+# 2026-12-31 -- seven backlog items (tests/test_ui_three_items_20261231.py, test_dash_node_not_client.py,
+# test_diag_wifi_day_20261228.py, test_aura_tab_20261208.py): the Dashboard's Internet switch fills jade when on; dark
+# buttons have a clearer edge (REAPER-BTN-LINE); the Wireless Log's explanations are one section; the ribbon's client
+# count leaves out AiMesh nodes; Diagnostics v1.3.68 counts a failed group key change from the Wi-Fi event line; the
+# Aura RGB tab shows on httpd's own switch and the stock light-effect page set no longer ships (REAPER-AURA-ANCHOR)
+www/Main_ReaperDash.asp|background:var(--jade);border:1px solid var(--jade)}|1
+www/reaper/rp.css|box-shadow:inset 0 0 0 1px var(--btn-line,rgba(255,255,255,.26))|1
+www/Reaper_WLog.asp|panel wlegend|1
+www/reaper_shell.asp|String(c.amesh_isRe)!=='1'|1
+usr/sbin/reaper_diag|reason: Group key update timeout|1
+usr/sbin/httpd|reaper_aura|1
+# 2026-12-31 -- field report RT-BE88U (tests/test_review_lock_clock_20261231.py, test_fwlog_find_20261231.py): the Security
+# Review runs one check at a time (REAPER-REVIEW-LOCK) and none before the clock is set (REAPER-REVIEW-CLOCK); Find on the
+# Firewall view searches the whole firewall log on the router (REAPER-FWLOG-FIND)
+sbin/rc|another check did not end in $_rvlt s - this one was not run|1
+sbin/rc|waiting for the router's clock to be set - no check runs until then|1
+usr/sbin/httpd|accept REFUSED: the clock of the router is not set yet|1
+www/Reaper_Firewall.asp|(j&&j.clock===0)|1
+www/Reaper_Log.asp|action=drops&find=|1
+www/EN.dict|Until then no check runs and nothing can be accepted.|1
+www/EN.dict|the newest 400 lines that match the search text|1
+# 2026-12-31 -- field request (tests/test_alert_wo_excl_20261222.py; REAPER-WARDEN-NOLOG): the devices left out of the
+# Warden alert can be kept out of the firewall log too
+sbin/rc|ipset create rw_nolog hash:mac|1
+usr/sbin/httpd|rnotify_wo_nolog|1
+usr/sbin/reaper_diag|excluded_unlogged=|1
+www/Reaper_Firewall.asp|al_xl|1
+www/EN.dict|Keep these devices out of the firewall log|1
+# 2026-12-31 -- high contrast mode (tests/test_hcmode.py; REAPER-HCMODE)
+www/reaper/reaper_hc.css|html.hc.cb{--cb-acc:|1
+www/Reaper_System.asp|s_reaper_hcmode|1
+www/Reaper_System.asp|!t_reaper_hcmode
+www/Main_ReaperDash.asp|reaper/reaper_hc.css|1
+www/reaper_shell.asp|reaper/reaper_hc.css|1
+www/Main_Login.asp|html.hc :focus-visible|1
+usr/sbin/httpd|reaper_hcmode|1
+www/EN.dict|High contrast mode|1
+# 2027-01-01 -- the level between, "Stronger borders" (reaper_hcmode 2, class edges; REAPER-EDGES), field request on v4.5.0
+www/reaper/reaper_hc.css|html.edges{--line:|1
+www/reaper/rp.css|--ctl-line|1
+www/Main_Login.asp|html.edges :focus-visible|1
+usr/sbin/httpd|classList.add("edges")|1
+www/EN.dict|RADM_112=Stronger borders|1
+# 2027-01-01 -- the Firewall On/Off pill is filled on every tab (REAPER-FW-PILL)
+www/Reaper_Firewall.asp|setPill(NV.fw_enable_x==='1');|1
+# 2027-01-01 -- IPsec key exchange (tests/test_ipsec_dh_20270101.py; REAPER-IPSEC-DH): the IPsec server led its
+# proposals with a 1024-bit group and strongSwan prefers the server's order. It now writes an exact list, strongest
+# first, with that group last and behind the setting ipsec_dh_legacy (a switch on the VPN Server page, with a count
+# of the key exchanges that used it). Missing = the weak group leads again, or the switch saves a setting nothing reads.
+sbin/rc|x25519-ecp384-ecp256-ecp521-modp3072-modp4096-modp2048|2
+sbin/rc|ipsec_dh_legacy|1
+sbin/rc|!ike=aes256-sha1-modp1024
+sbin/rc|6>6>248>6>6>248|1
+www/Reaper_VPNServer.asp|t_ipdh|1
+usr/sbin/httpd|reaper_ipsec_old|1
+www/EN.dict|1024-bit key exchange for older clients|1
+# 2027-01-01 -- Gatekeeper's rule script takes nothing down before it builds (tests/test_gk_no_teardown_20270101.py;
+# REAPER-GK-NOTEAR, review 2026-12-13 C1). Missing = the script begins with its teardown again: no Gatekeeper rule in
+# the filter table for seconds at every firewall restart and at every Approve / Block (measured: 4.4 s and 2 s).
+sbin/rc|REAPER-GK-NOTEAR: nothing is taken down first|1
+sbin/rc|ebtables -E REAPER_GK2 REAPER_GK|1
+sbin/rc|cmp -s /tmp/gk/sink.conf /tmp/gk/sink.run|1
+sbin/rc|!GKALL=
+# 2027-01-01 -- DNSSEC: the root zone is signed by KSK-2024 (key tag 38696) since 2026-10-11; the old key is revoked on
+# 2027-01-11 (tests/test_dnssec_root_anchors_20270101.py). Missing = every signed name fails with DNSSEC on.
+sbin/rc|trust-anchor=.,38696,8,2,683D2D0ACB8C9B712A1948B27F741219298D0A450D612C483AF444A4C0FB2B16|1
+# 2027-01-01 -- the changes that came out of the check of all v4.5.1 work before its cut (test image _r10). Missing =
+# the item it names is not in the image: the OpenVPN import filter lets an option through in another spelling; two
+# runs of Gatekeeper's rule script work on the same chains at once; Find on the Firewall log asks the router for a
+# text it refuses; a wrong field has no mark in the contrast levels; an IPsec profile loses proposals without a
+# word; a list download waits on a dead server for the whole time limit; the list servers are not on the
+# never-blocked list; the note of an import's left-out lines is not in a backup; the Reaper address-translation
+# chains are gone for a moment at every firewall restart (tests/test_nat_carry_20270101.py; REAPER-NAT-CARRY).
+usr/lib/libovpn.so|show-pkcs11-ids|1
+sbin/rc|apply.lock|1
+sbin/rc|another run of the rule script did not end in time|1
+bin/gkd|GKDEF=|1
+www/Reaper_Log.asp|w.length > 8|1
+www/Reaper_Log.asp|had !== null|1
+www/reaper/reaper_hc.css|html.hc .bad input:not(|1
+www/Main_Login.asp|html.hc .bad input:not(|1
+www/blocking.asp|html.hc .bad input:not(|1
+sbin/rc|selects more cipher combinations than one line holds|1
+www/Reaper_VPNServer.asp|? 10 : 15|1
+usr/sbin/wallguard.sh|--connect-timeout 20|2
+usr/sbin/encdns.sh|--connect-timeout 20|1
+sbin/rc|gitlab.com|1
+usr/lib/libshared.so|vpn_upload_skip|1
+sbin/rc|REAPER-NAT-CARRY|1
+sbin/rc|natcarry.sh|1
+sbin/rc|refused three times with the Reaper chains carried inside it|1
+# 2027-01-01 -- the second check of the v4.5.1 work, by reading alone (test image _r11): ten small findings. Missing = two
+# loads of the address-translation table at the same moment can read each other's work file; an emptied left-over
+# bridge chain of Gatekeeper is trusted; its teardown runs beside a rule script that is still at work; a wrong field
+# on RADIUS / Smart Connect has no mark in High contrast; a disabled switch that is on shows no dashed edge; with only
+# an Instant Guard profile in use a changed IPsec setting is saved and not applied.
+sbin/rc|natcarry.%s.%d|1
+sbin/rc|natcarry.sh.%d|1
+sbin/rc|${_e3:-0}|1
+sbin/rc|apply.lock|3
+www/reaper/reaper_hc.css|html.hc input.bad:not(|1
+www/Main_Login.asp|html.hc input.bad:not(|1
+www/blocking.asp|html.hc input.bad:not(|1
+www/reaper/reaper_hc.css|background-clip:padding-box|1
+www/Reaper_VPNServer.asp|var IGKEEP = |1
+# 2027-01-01 -- the third check of the v4.5.1 work, for ripple effects (test image _r12). Missing = an imported OpenVPN
+# profile can make the client send a file of the router (its first two lines) to a proxy or server the profile names;
+# the filter table's carry shares its work files between two processes; Gatekeeper's teardown prints the rule
+# script's warning.
+usr/lib/libovpn.so|http-proxy-user-pass|1
+usr/lib/libovpn.so|auto-nct|1
+sbin/rc|fwcarry.%s.%d|1
+sbin/rc|fwcarry.sh.%d|1
+sbin/rc|the rules are taken down beside it|1

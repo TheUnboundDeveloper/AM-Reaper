@@ -111,21 +111,22 @@ check("Warden: the apply at start and its teardown run under the firewall lock, 
           < sr.index("file_unlock(wlock);") < sr.index('reaper_log(LOG_INFO, "rwarden", "LAN not ready at boot'))
 
 gm = sl(gk, "#define GK_SH_WRAPPERS", "static void gk_gen_apply(void)")
-check("Gatekeeper: batch shim collects -N/-A per stack AND table, passes every other verb through",
+check("Gatekeeper: batch shim collects -N/-A per stack AND table, swallows -F (no teardown empties a chain: REAPER-GK-NOTEAR), passes every other verb through",
       "_gkb() { _s=$1; _b=$2; shift 2; _t=filter; if [ \\\"$1\\\" = -t ]; then _t=$2; shift 2; fi;" in gm
       and "-N) echo \\\":$2 - [0:0]\\\" >> \\\"$GKB.$_s.$_t.h\\\";;" in gm and "-A) _gkq \\\"$GKB.$_s.$_t.r\\\" \\\"$@\\\";;" in gm
-      and 'GKB=" GK_DIR "/batch' in gm)
+      and 'GKB=" GK_DIR "/batch' in gm and "-F) ;; -A) _gkq" in gm)
 check("Gatekeeper: one restore --noflush per stack and table; a refused payload is logged once and replayed via _rt_add",
       "/usr/sbin/$_b-restore --noflush <" in gm and "rebuild refused ($_e) - replaying rule by rule" in gm
       and 'eval \\"_rt_add /usr/sbin/$_b $_o $_r\\"' in gm
       and all(("\"_gk_commit %s\\n\"" % x) in gm for x in ("4 iptables filter", "4 iptables nat", "6 ip6tables filter", "6 ip6tables nat"))
-      and gm.index("_gk_commit() {") < gm.index("GK_SH_WRAPPERS \\\n  \"_gk_commit 4"))
+      and gm.index("_gk_commit() {") < gm.index("GK_SH_WRAPPERS \\\n  GK_SH_EBT_WRAPPER \\\n  \"_gk_commit 4"))
 gg = sl(gk, "static void gk_gen_apply(void)", "static void gk_teardown_rules(void)")
-check("Gatekeeper: shim after the teardown (and the sink reap), commit before the hooks (-I acts at once)",
-      gg.index('"# ---- teardown ----\\n"') < gg.index("GK_SINK_KILL, gkifs, gknets);") < gg.index("fputs(GK_SH_BATCH_BEGIN, f);")
+# 2027-01-01 (REAPER-GK-NOTEAR): apply.sh has no teardown any more - test_gk_no_teardown_20270101.py holds that change
+check("Gatekeeper: no teardown in apply.sh; the jump helpers, then the shim, the build, the commit, the hooks",
+      '"# ---- teardown ----\\n"' not in gg and gg.index("fputs(GK_SH_JUMPS, f);") < gg.index("fputs(GK_SH_BATCH_BEGIN, f);")
       < gg.index('fputs("# ---- build ----\\n"') < gg.index("fputs(GK_SH_BATCH_COMMIT, f);") < gg.index('"# ---- hooks ----\\n"'))
-check("Gatekeeper: the header wrappers are GK_SH_WRAPPERS (ebtables keeps its own, per rule)",
-      "\t  GK_SH_WRAPPERS\n\t  \"ebtables()  { case" in gg)
+check("Gatekeeper: the header wrappers are GK_SH_WRAPPERS and the bridge tool's GK_SH_EBT_WRAPPER",
+      "\t  GK_SH_WRAPPERS\n\t  GK_SH_EBT_WRAPPER\n" in gg)
 check("Gatekeeper: stop_gk() = gk_stop(1); start_gk() keeps the chains only when apply.sh runs at once",
       "void stop_gk(void)\n{\n\tgk_stop(1);\n}" in gk and "\tif (teardown)\n\t\tgk_teardown_rules();\n" in gk
       and 'int gk_arming = is_routing_enabled() && nvram_match("gk_enable", "1") && !f_exists("/jffs/reaper/restore_pending.json");' in gk
@@ -486,6 +487,9 @@ def ebt_cmd(conf, st, args):
             pos = 1
             if rest and rest[0].isdigit():
                 pos = int(rest[0]); rest = rest[1:]
+            for f, sub in conf.get("reject", []):       # 2027-01-01: a jump that cannot be placed ("ebi")
+                if f == "ebi" and sub in " ".join(rest):
+                    raise Err("rejected by model")
             ch_all[ch]["rules"].insert(pos - 1, rest)
         elif cmd == "-A":
             joined = " ".join(rest)
@@ -514,6 +518,18 @@ def ebt_cmd(conf, st, args):
                 if "-j" in r and r[r.index("-j") + 1] == ch:
                     raise Err("Chain is referenced")
         del ch_all[ch]
+    elif cmd == "-E":                                    # 2027-01-01 (REAPER-GK-NOTEAR): rename; the jumps follow the chain
+        old, new = a[1], a[2]
+        if old not in ch_all or ch_all[old]["builtin"]:
+            raise Err("Chain '%s' doesn't exist." % old)
+        if new in ch_all:
+            raise Err("Chain '%s' already exists." % new)
+        ch_all[new] = ch_all.pop(old)
+        for c in ch_all.values():
+            for r in c["rules"]:
+                for i, t in enumerate(r):
+                    if t == "-j" and i + 1 < len(r) and r[i + 1] == old:
+                        r[i + 1] = new
     elif cmd == "-L":
         names = a[1:2] or list(ch_all)
         for ch in names:
@@ -607,6 +623,12 @@ def main():
                 elif tool.endswith("-restore"):
                     if conf.get("restore_refuse", {}).get(fam):
                         raise Err("model: restore refused (forced)")
+                    if conf.get("restore_refuse_first"):        # 2027-01-01: refused the first N times (another writer), then taken
+                        rf = env("NF_STATE") + ".rf"
+                        seen = int(open(rf).read() or 0) if os.path.exists(rf) else 0
+                        open(rf, "w").write(str(seen + 1))
+                        if seen < int(conf["restore_refuse_first"]):
+                            raise Err("model: restore refused (the first time)")
                     ipt_restore(conf, L.st, fam, args, data)
                     out = []
                 elif tool == "ebtables":
@@ -1047,8 +1069,9 @@ def strip_shim(script, comp):
     while i < len(lines):
         ln = lines[i]
         if ln.startswith(begin):
-            # shim: this line + the quote fn, the collector and the two tool overrides
-            i += 5
+            # shim: this line + the quote fn, the collector and the two tool overrides; Gatekeeper's has two lines more
+            # since 2027-01-01 (REAPER-GK-NOTEAR): the bridge tool's collector and its empty list
+            i += 5 if comp == "rw" else 7
             continue
         if ln.startswith("_rw_commit() {") or ln.startswith("_gk_commit() {"):
             j = i
@@ -1248,8 +1271,9 @@ for gd in ("0", "1"):
           gki(son, "4", M[5], "tcp", 445) == ("DROP" if gd == "0" else "RETURN") and gki(son, "4", M[5], "udp", 53) == "RETURN")
 check("GKIO: the mark opens the router only, the device's LAN seal stays", "-d" in [t for r in sof["ipt"]["4"]["filter"]["REAPER_GKF"]["rules"] if M[2] in r and "DROP" in r for t in r])
 check("GKIO: the switches the chain was built from are kept", open(ROOT + "/tmp/gk/gkio.sw").read() == "0|0|0|0\n", open(ROOT + "/tmp/gk/gkio.sw").read())
-check("GKIO: both teardowns remove the chain after the one that jumps to it", all(
-      t.index("$T -X REAPER_GKI 2>/dev/null") < t.index("$T -X REAPER_GKIO 2>/dev/null") for t in (gg, sl(gk, "static void gk_teardown_rules(void)", "static void gk_stop(int teardown);"))))
+check("GKIO: the teardown (stop) removes the chain after the one that jumps to it; apply.sh declares both in one commit", all(
+      t.index("$T -X REAPER_GKI 2>/dev/null") < t.index("$T -X REAPER_GKIO 2>/dev/null") for t in (sl(gk, "static void gk_teardown_rules(void)", "static void gk_stop(int teardown);"),))
+      and "$T -N REAPER_GKIO; $T -F REAPER_GKIO" in gg)
 _sv = rd("rc/services.c")
 check("GKIO: the discovery and encrypted DNS services re-apply when a switch changed, and only then",
       "start_mdns();\n\t\tgk_io_refresh();" in _sv and "start_rednsd();\n\t\tgk_io_refresh();" in _sv

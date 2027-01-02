@@ -144,8 +144,9 @@ check("auto refresh: autoGet / autoSet guard the storage with try/catch, like re
       and "try{localStorage.setItem('reaper_fw_tab',t);}catch(e){}" in fw)
 check("auto refresh: each click handler stores its own key after the toggle (Status: reaper_fw_st_auto, Rule Status: reaper_fw_wt_auto)",
       fw.count(H_ST) == 1 and fw.count(H_WT) == 1 and fw.count(".onclick=function(){this.classList.toggle('on');stop") == 0)
+PILL = re.search(r"  setPill\(NV\.fw_enable_x==='1'\);[^\n]*\n", fw)	# REAPER-FW-PILL 2027-01-01: the one line allowed between them
 check("auto refresh: the stored choices are restored immediately before initTab(), the last step of boot()",
-      (R_ST + R_WT + "  initTab();\n}\nif(document.readyState!=='loading')boot();\n") in fw and fw.count("  initTab();\n") == 1
+      PILL is not None and (R_ST + R_WT + PILL.group(0) + "  initTab();\n}\nif(document.readyState!=='loading')boot();\n") in fw and fw.count("  initTab();\n") == 1
       and fw.count("reaper_fw_st_auto") == 5 and fw.count("reaper_fw_wt_auto") == 4)   # + the router's values and the request
 check("auto refresh: kept on the router through the page's own request; the timers and the tab switch are as they were",
       'var RFW_AUTO_NV={reaper_fw_st_auto:<% nvram_get_js("reaper_fw_st_auto"); %>,reaper_fw_wt_auto:<% nvram_get_js("reaper_fw_wt_auto"); %>};' in fw

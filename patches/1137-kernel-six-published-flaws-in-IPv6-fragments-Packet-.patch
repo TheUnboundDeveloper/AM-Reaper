@@ -1,0 +1,459 @@
+From 6153e18dab2308ff947f58be0180e948bebd1680 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:07 -0500
+Subject: [PATCH] kernel: six published flaws in IPv6 fragments, Packet Too
+ Big, conntrack, xfrm and path MTU
+
+Backports of the upstream fixes to 4.19:
+
+- CVE-2026-157642: an IPv6 fragment behind an extension header is matched on its real protocol, so
+  it cannot pass the router's own firewall. The identification hook that the reassembler calls reads
+  the Fragment header in front of the data as well.
+- CVE-2026-146023: Packet Too Big messages to the router itself.
+- CVE-2026-146101: the chain of connections a helper may expect has a depth limit.
+- CVE-2026-146117, CVE-2026-146029: an xfrm state clean-up race; the selector of an IPv6 fragment.
+- CVE-2026-157638: a locked path MTU is not used while forwarding.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../net/netfilter/nf_conntrack_ident_reuse.c  |  7 ++-
+ .../kernel/linux-4.19/include/net/ip.h        |  7 ++-
+ .../kernel/linux-4.19/include/net/ip6_fib.h   |  1 +
+ .../net/netfilter/nf_conntrack_helper.h       | 16 +++++++
+ .../kernel/linux-4.19/include/net/xfrm.h      | 10 ++--
+ .../kernel/linux-4.19/net/ipv6/ip6_fib.c      | 47 +++++++++++++++----
+ .../net/ipv6/netfilter/nf_conntrack_reasm.c   | 29 +++++++-----
+ .../kernel/linux-4.19/net/ipv6/route.c        |  7 ++-
+ .../kernel/linux-4.19/net/ipv6/xfrm6_policy.c | 14 +++++-
+ .../net/netfilter/nf_conntrack_expect.c       |  5 ++
+ .../net/netfilter/nf_conntrack_netlink.c      | 40 +++++++++++-----
+ .../kernel/linux-4.19/net/xfrm/xfrm_state.c   |  1 +
+ 12 files changed, 144 insertions(+), 40 deletions(-)
+
+diff --git a/release/src-rt-5.04behnd.4916/kernel/bcmkernel/net/netfilter/nf_conntrack_ident_reuse.c b/release/src-rt-5.04behnd.4916/kernel/bcmkernel/net/netfilter/nf_conntrack_ident_reuse.c
+index d98cc25dbed..774f718c56b 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/bcmkernel/net/netfilter/nf_conntrack_ident_reuse.c
++++ b/release/src-rt-5.04behnd.4916/kernel/bcmkernel/net/netfilter/nf_conntrack_ident_reuse.c
+@@ -52,7 +52,12 @@ void nf_ct_frag6_ident_reuse(struct frag_queue *fq, struct sk_buff *skb,
+ 		if (sig == NAT46_DEVICE_SIGNATURE && dev != rt->dst.dev) {
+ 			struct frag_hdr *fhdr;
+ 
+-			fhdr = (struct frag_hdr *)skb_transport_header(skb);
++			/* reaper 2027-01-01 (pre-release review A-1): the Fragment header stands right in front of
++			 * skb->data here, the expression nf_ct_frag6_reasm() itself uses after this call. The
++			 * transport header pointed at it only as a side effect of nf_ct_frag6_gather(), which
++			 * the fix for CVE-2026-157642 removed: with a Destination Options or Routing header in
++			 * front, bytes of THAT header were read as the identification. */
++			fhdr = (struct frag_hdr *)skb->data - 1;
+ 			skbuff_bcm_ext_map_get(skb, map_id) = fhdr->identification;
+ 		}
+ 	}
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/ip.h b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/ip.h
+index ce041dc440b..979ed134d33 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/ip.h
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/ip.h
+@@ -403,9 +403,14 @@ static inline unsigned int ip_dst_mtu_maybe_forward(const struct dst_entry *dst,
+ {
+ 	struct net *net = dev_net(dst->dev);
+ 	unsigned int mtu;
++	/* reaper: CVE-2026-157638 (upstream f3d14cc756d5) - while forwarding, trust only an administratively locked
++	 * route MTU. rt_mtu_locked is also set when an ICMP-learned PMTU is below min_pmtu, and such a message can be
++	 * forged from off the path: one made the router clamp what it forwards to that destination to 552 bytes. */
++	bool locked = forwarding ? dst_metric_locked(dst, RTAX_MTU) :
++				   ip_mtu_locked(dst);
+ 
+ 	if (READ_ONCE(net->ipv4.sysctl_ip_fwd_use_pmtu) ||
+-	    ip_mtu_locked(dst) ||
++	    locked ||
+ 	    !forwarding)
+ 		return dst_mtu(dst);
+ 
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/ip6_fib.h b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/ip6_fib.h
+index b4fea9dd589..60dd042acb1 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/ip6_fib.h
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/ip6_fib.h
+@@ -432,6 +432,7 @@ void inet6_rt_notify(int event, struct fib6_info *rt, struct nl_info *info,
+ 		     unsigned int flags);
+ 
+ void fib6_run_gc(unsigned long expires, struct net *net, bool force);
++bool fib6_try_run_gc(struct net *net, int min_interval);	/* reaper: CVE-2026-146023 */
+ 
+ void fib6_gc_cleanup(void);
+ 
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/netfilter/nf_conntrack_helper.h b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/netfilter/nf_conntrack_helper.h
+index 2492120b809..2e2280dfcaf 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/netfilter/nf_conntrack_helper.h
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/netfilter/nf_conntrack_helper.h
+@@ -24,6 +24,8 @@ enum nf_ct_helper_flags {
+ 
+ #define NF_CT_HELPER_NAME_LEN	16
+ 
++#define NF_CT_MAX_EXPECT_CHAIN_LEN	8	/* reaper: CVE-2026-146101 (upstream fe32ee624fcc) */
++
+ struct nf_conntrack_helper {
+ 	struct hlist_node hnode;	/* Internal use. */
+ 
+@@ -127,6 +129,20 @@ static inline void *nfct_help_data(const struct nf_conn *ct)
+ int nf_conntrack_helper_pernet_init(struct net *net);
+ void nf_conntrack_helper_pernet_fini(struct net *net);
+ 
++/* reaper: CVE-2026-146101 - false when m already has NF_CT_MAX_EXPECT_CHAIN_LEN masters above it */
++static inline bool nf_ct_master_acceptable(const struct nf_conn *m)
++{
++	unsigned int depth = 0;
++
++	while (m->master) {
++		if (++depth >= NF_CT_MAX_EXPECT_CHAIN_LEN)
++			return false;
++		m = m->master;
++	}
++
++	return true;
++}
++
+ int nf_conntrack_helper_init(void);
+ void nf_conntrack_helper_fini(void);
+ 
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/xfrm.h b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/xfrm.h
+index 22920bd1bbe..fb30ee44143 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/xfrm.h
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/include/net/xfrm.h
+@@ -135,10 +135,7 @@ struct xfrm_state_offload {
+ /* Full description of state of transformer. */
+ struct xfrm_state {
+ 	possible_net_t		xs_net;
+-	union {
+-		struct hlist_node	gclist;
+-		struct hlist_node	bydst;
+-	};
++	struct hlist_node	bydst;	/* reaper: CVE-2026-146117 - no longer shares storage with gclist (end of struct) */
+ 	struct hlist_node	bysrc;
+ 	struct hlist_node	byspi;
+ 
+@@ -246,6 +243,11 @@ struct xfrm_state {
+ 	/* Private data of this transformer, format is opaque,
+ 	 * interpreted by xfrm_type methods. */
+ 	void			*data;
++
++	/* reaper: CVE-2026-146117 (upstream ae12bd0175b2) - the GC list node. It shared storage with bydst, which a
++	 * reader under RCU may still follow after the state left the hash table; putting the state on the GC list then
++	 * overwrote that link. Upstream places it after bysrc; here it is last, so that no member changes its offset. */
++	struct hlist_node	gclist;
+ };
+ 
+ static inline struct net *xs_net(struct xfrm_state *x)
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/ip6_fib.c b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/ip6_fib.c
+index e9e96d5ee8c..f0a79800f82 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/ip6_fib.c
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/ip6_fib.c
+@@ -2113,24 +2113,22 @@ static int fib6_age(struct fib6_info *rt, void *arg)
+ 	return 0;
+ }
+ 
+-void fib6_run_gc(unsigned long expires, struct net *net, bool force)
++/* reaper: CVE-2026-146023 (upstream 5584a17feee0) - the run itself, with fib6_gc_lock held; fib6_run_gc() and
++ * fib6_try_run_gc() take the lock their own way */
++static void __fib6_run_gc(unsigned long expires, struct net *net)
+ {
+ 	struct fib6_gc_args gc_args;
+ 	unsigned long now;
+ 
+-	if (force) {
+-		spin_lock_bh(&net->ipv6.fib6_gc_lock);
+-	} else if (!spin_trylock_bh(&net->ipv6.fib6_gc_lock)) {
+-		mod_timer(&net->ipv6.ip6_fib_timer, jiffies + HZ);
+-		return;
+-	}
++	lockdep_assert_held(&net->ipv6.fib6_gc_lock);
++
+ 	gc_args.timeout = expires ? (int)expires :
+ 			  net->ipv6.sysctl.ip6_rt_gc_interval;
+ 	gc_args.more = 0;
+ 
+ 	fib6_clean_all(net, fib6_age, &gc_args);
+ 	now = jiffies;
+-	net->ipv6.ip6_rt_last_gc = now;
++	WRITE_ONCE(net->ipv6.ip6_rt_last_gc, now);
+ 
+ 	if (gc_args.more)
+ 		mod_timer(&net->ipv6.ip6_fib_timer,
+@@ -2138,7 +2136,40 @@ void fib6_run_gc(unsigned long expires, struct net *net, bool force)
+ 					+ net->ipv6.sysctl.ip6_rt_gc_interval));
+ 	else
+ 		del_timer(&net->ipv6.ip6_fib_timer);
++}
++
++void fib6_run_gc(unsigned long expires, struct net *net, bool force)
++{
++	if (force) {
++		spin_lock_bh(&net->ipv6.fib6_gc_lock);
++	} else if (!spin_trylock_bh(&net->ipv6.fib6_gc_lock)) {
++		mod_timer(&net->ipv6.ip6_fib_timer, jiffies + HZ);
++		return;
++	}
++
++	__fib6_run_gc(expires, net);
++	spin_unlock_bh(&net->ipv6.fib6_gc_lock);
++}
++
++/* For ip6_dst_gc(): neither wait for a run on another CPU, nor make a run
++ * before min_interval has passed since the last one. Only a run raises
++ * ip6_rt_gc_expire. Returns true after a run.
++ */
++bool fib6_try_run_gc(struct net *net, int min_interval)
++{
++	bool run;
++
++	if (!spin_trylock_bh(&net->ipv6.fib6_gc_lock))
++		return false;
++
++	run = !time_after(net->ipv6.ip6_rt_last_gc + min_interval, jiffies);
++	if (run) {
++		net->ipv6.ip6_rt_gc_expire++;
++		__fib6_run_gc(net->ipv6.ip6_rt_gc_expire, net);
++	}
+ 	spin_unlock_bh(&net->ipv6.fib6_gc_lock);
++
++	return run;
+ }
+ 
+ static void fib6_gc_timer_cb(struct timer_list *t)
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/netfilter/nf_conntrack_reasm.c b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/netfilter/nf_conntrack_reasm.c
+index 3f96d3dee55..5453dd8c085 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/netfilter/nf_conntrack_reasm.c
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/netfilter/nf_conntrack_reasm.c
+@@ -330,8 +330,12 @@ err:
+ static int nf_ct_frag6_reasm(struct frag_queue *fq, struct sk_buff *skb,
+ 			     struct sk_buff *prev_tail, struct net_device *dev)
+ {
++	/* reaper: CVE-2026-157642 (upstream e048a66805d8) - the transport header is no longer set to the fragment header
++	 * here or in nf_ct_frag6_gather(): with an extension header in front of the fragment header, local delivery
++	 * (ip6_input_finish) then started at another header than the one ip6tables had matched. */
++	int payload_len, unfrag_len;
++	struct frag_hdr *fhdr;
+ 	void *reasm_data;
+-	int payload_len;
+ 	u8 ecn;
+ 
+ 	inet_frag_kill(&fq->q);
+@@ -359,14 +363,20 @@ static int nf_ct_frag6_reasm(struct frag_queue *fq, struct sk_buff *skb,
+ 
+ 	/* We have to remove fragment header from datagram and to relocate
+ 	 * header in order to calculate ICV correctly. */
+-	skb_network_header(skb)[fq->nhoffset] = skb_transport_header(skb)[0];
++	fhdr = (struct frag_hdr *)skb->data - 1;
++	skb_network_header(skb)[fq->nhoffset] = fhdr->nexthdr;
+ 	memmove(skb->head + sizeof(struct frag_hdr), skb->head,
+ 		(skb->data - skb->head) - sizeof(struct frag_hdr));
+ 	if (skb_mac_header_was_set(skb))
+ 		skb->mac_header += sizeof(struct frag_hdr);
+ 	skb->network_header += sizeof(struct frag_hdr);
+ 
+-	skb_reset_transport_header(skb);
++	/* Adjust transport_header if it points to the memmove'd area. */
++	if (skb_transport_header_was_set(skb) &&
++	    skb_transport_header(skb) < skb->data)
++		skb->transport_header += sizeof(struct frag_hdr);
++
++	unfrag_len = -skb_network_offset(skb);
+ 
+ 	inet_frag_reasm_finish(&fq->q, skb, reasm_data);
+ 
+@@ -378,8 +388,7 @@ static int nf_ct_frag6_reasm(struct frag_queue *fq, struct sk_buff *skb,
+ 
+ 	/* Yes, and fold redundant checksum back. 8) */
+ 	if (skb->ip_summed == CHECKSUM_COMPLETE)
+-		skb->csum = csum_partial(skb_network_header(skb),
+-					 skb_network_header_len(skb),
++		skb->csum = csum_partial(skb_network_header(skb), unfrag_len,
+ 					 skb->csum);
+ 
+ 	fq->q.fragments = NULL;
+@@ -462,8 +471,7 @@ find_prev_fhdr(struct sk_buff *skb, u8 *prevhdrp, int *prevhoff, int *fhoff)
+ 
+ int nf_ct_frag6_gather(struct net *net, struct sk_buff *skb, u32 user)
+ {
+-	u16 savethdr = skb->transport_header;
+-	int fhoff, nhoff, ret;
++	int fhoff, nhoff, ret;	/* reaper: CVE-2026-157642 - no saved transport header: it is not touched any more */
+ 	struct frag_hdr *fhdr;
+ 	struct frag_queue *fq;
+ 	struct ipv6hdr *hdr;
+@@ -481,9 +489,8 @@ int nf_ct_frag6_gather(struct net *net, struct sk_buff *skb, u32 user)
+ 	if (!pskb_may_pull(skb, fhoff + sizeof(*fhdr)))
+ 		return -ENOMEM;
+ 
+-	skb_set_transport_header(skb, fhoff);
+ 	hdr = ipv6_hdr(skb);
+-	fhdr = (struct frag_hdr *)skb_transport_header(skb);
++	fhdr = (struct frag_hdr *)(skb->data + fhoff);
+ 
+ 	/* reaper: CVE-2024-26921 - skb_orphan() moved to nf_ct_frag6_queue (queued case only) */
+ 	fq = fq_find(net, fhdr->identification, user, hdr,
+@@ -496,10 +503,8 @@ int nf_ct_frag6_gather(struct net *net, struct sk_buff *skb, u32 user)
+ 	spin_lock_bh(&fq->q.lock);
+ 
+ 	ret = nf_ct_frag6_queue(fq, skb, fhdr, nhoff);
+-	if (ret == -EPROTO) {
+-		skb->transport_header = savethdr;
++	if (ret == -EPROTO)
+ 		ret = 0;
+-	}
+ 
+ 	spin_unlock_bh(&fq->q.lock);
+ 	inet_frag_put(&fq->q);
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/route.c b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/route.c
+index c12e5db8478..016327058d5 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/route.c
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/route.c
+@@ -2785,8 +2785,11 @@ static int ip6_dst_gc(struct dst_ops *ops)
+ 	    entries <= rt_max_size)
+ 		goto out;
+ 
+-	net->ipv6.ip6_rt_gc_expire++;
+-	fib6_run_gc(net->ipv6.ip6_rt_gc_expire, net, true);
++	/* reaper: CVE-2026-146023 (upstream 5584a17feee0) - every CPU that passed the test above while a run was going
++	 * waited for the lock with bottom halves off and then made a run of its own. Try the lock, and test the time of
++	 * the last run again under it. Over max_size the old code ran whatever the interval: interval 0 keeps that. */
++	if (!fib6_try_run_gc(net, entries > rt_max_size ? 0 : rt_min_interval))
++		goto out;
+ 	entries = dst_entries_get_slow(ops);
+ 	if (entries < ops->gc_thresh)
+ 		net->ipv6.ip6_rt_gc_expire = rt_gc_timeout>>1;
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/xfrm6_policy.c b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/xfrm6_policy.c
+index 2e305c456cb..3cf7141f9a4 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/xfrm6_policy.c
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/ipv6/xfrm6_policy.c
+@@ -159,7 +159,19 @@ _decode_session6(struct sk_buff *skb, struct flowi *fl, int reverse)
+ 
+ 		switch (nexthdr) {
+ 		case NEXTHDR_FRAGMENT:
+-			onlyproto = 1;
++			/* reaper: CVE-2026-146029 (upstream f0c21f107b22) - a Fragment header with offset 0 and no "more
++			 * fragments" bit (an atomic fragment) holds the whole packet: its ports and ICMPv6 type are
++			 * read like any other packet's, or a policy that names them is missed. Any other Fragment
++			 * header, or one that cannot be read, keeps the protocol-only match. */
++			if (nh + offset + sizeof(struct frag_hdr) < skb->data ||
++			    pskb_may_pull(skb, nh + offset + sizeof(struct frag_hdr) - skb->data)) {
++				nh = skb_network_header(skb);
++				exthdr = (struct ipv6_opt_hdr *)(nh + offset);
++				if (((const struct frag_hdr *)exthdr)->frag_off & htons(IP6_OFFSET | IP6_MF))
++					onlyproto = 1;
++			} else {
++				onlyproto = 1;
++			}
+ 			/* fall through */
+ 		case NEXTHDR_ROUTING:
+ 		case NEXTHDR_HOP:
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/netfilter/nf_conntrack_expect.c b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/netfilter/nf_conntrack_expect.c
+index 23c2da518a8..b4b9b1189cb 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/netfilter/nf_conntrack_expect.c
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/netfilter/nf_conntrack_expect.c
+@@ -282,6 +282,11 @@ struct nf_conntrack_expect *nf_ct_expect_alloc(struct nf_conn *me)
+ {
+ 	struct nf_conntrack_expect *new;
+ 
++	/* reaper: CVE-2026-146101 (upstream fe32ee624fcc) - no expectation under a master chain that is already 8 deep;
++	 * this also bounds the call forwards / redirects the SIP and H.323 helpers follow */
++	if (!nf_ct_master_acceptable(me))
++		return NULL;
++
+ 	new = kmem_cache_alloc(nf_ct_expect_cachep, GFP_ATOMIC);
+ 	if (!new)
+ 		return NULL;
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/netfilter/nf_conntrack_netlink.c b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/netfilter/nf_conntrack_netlink.c
+index 3dbea516e18..03af7be728e 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/netfilter/nf_conntrack_netlink.c
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/netfilter/nf_conntrack_netlink.c
+@@ -1933,6 +1933,28 @@ ctnetlink_change_conntrack(struct nf_conn *ct,
+ 	return 0;
+ }
+ 
++/* reaper: CVE-2026-146101 (upstream fe32ee624fcc) - the master of a new entry, refused with -EMLINK when its own
++ * chain of masters is already at the limit */
++static struct nf_conn *
++ctnetlink_find_get_master(struct net *net, const struct nf_conntrack_zone *zone,
++			  const struct nf_conntrack_tuple *tuple)
++{
++	struct nf_conntrack_tuple_hash *master_h;
++	struct nf_conn *master_ct;
++
++	master_h = nf_conntrack_find_get(net, zone, tuple);
++	if (!master_h)
++		return ERR_PTR(-ENOENT);
++
++	master_ct = nf_ct_tuplehash_to_ctrack(master_h);
++	if (!nf_ct_master_acceptable(master_ct)) {
++		nf_ct_put(master_ct);
++		return ERR_PTR(-EMLINK);
++	}
++
++	return master_ct;
++}
++
+ static struct nf_conn *
+ ctnetlink_create_conntrack(struct net *net,
+ 			   const struct nf_conntrack_zone *zone,
+@@ -2059,7 +2081,6 @@ ctnetlink_create_conntrack(struct net *net,
+ 	/* setup master conntrack: this is a confirmed expectation */
+ 	if (cda[CTA_TUPLE_MASTER]) {
+ 		struct nf_conntrack_tuple master;
+-		struct nf_conntrack_tuple_hash *master_h;
+ 		struct nf_conn *master_ct;
+ 
+ 		err = ctnetlink_parse_tuple(cda, &master, CTA_TUPLE_MASTER,
+@@ -2067,12 +2088,11 @@ ctnetlink_create_conntrack(struct net *net,
+ 		if (err < 0)
+ 			goto err2;
+ 
+-		master_h = nf_conntrack_find_get(net, zone, &master);
+-		if (master_h == NULL) {
+-			err = -ENOENT;
++		master_ct = ctnetlink_find_get_master(net, zone, &master);
++		if (IS_ERR(master_ct)) {
++			err = PTR_ERR(master_ct);
+ 			goto err2;
+ 		}
+-		master_ct = nf_ct_tuplehash_to_ctrack(master_h);
+ 		__set_bit(IPS_EXPECTED_BIT, &ct->status);
+ 		ct->master = master_ct;
+ 	}
+@@ -3320,8 +3340,7 @@ ctnetlink_create_expect(struct net *net,
+ 			const struct nlattr * const cda[],
+ 			u_int8_t u3, u32 portid, int report)
+ {
+-	struct nf_conntrack_tuple tuple, mask, master_tuple;
+-	struct nf_conntrack_tuple_hash *h = NULL;
++	struct nf_conntrack_tuple tuple, mask, master_tuple;	/* reaper: CVE-2026-146101 - no hash pointer any more */
+ 	struct nf_conntrack_helper *helper = NULL;
+ 	struct nf_conntrack_expect *exp;
+ 	struct nf_conn *ct;
+@@ -3342,10 +3361,9 @@ ctnetlink_create_expect(struct net *net,
+ 		return err;
+ 
+ 	/* Look for master conntrack of this expectation */
+-	h = nf_conntrack_find_get(net, zone, &master_tuple);
+-	if (!h)
+-		return -ENOENT;
+-	ct = nf_ct_tuplehash_to_ctrack(h);
++	ct = ctnetlink_find_get_master(net, zone, &master_tuple);
++	if (IS_ERR(ct))
++		return PTR_ERR(ct);
+ 
+ 	rcu_read_lock();
+ 	if (cda[CTA_EXPECT_HELP_NAME]) {
+diff --git a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/xfrm/xfrm_state.c b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/xfrm/xfrm_state.c
+index 6136cbb00c2..c1fd623e850 100644
+--- a/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/xfrm/xfrm_state.c
++++ b/release/src-rt-5.04behnd.4916/kernel/linux-4.19/net/xfrm/xfrm_state.c
+@@ -584,6 +584,7 @@ struct xfrm_state *xfrm_state_alloc(struct net *net)
+ 		INIT_LIST_HEAD(&x->km.all);
+ 		INIT_HLIST_NODE(&x->bydst);
+ 		INIT_HLIST_NODE(&x->bysrc);
++		INIT_HLIST_NODE(&x->gclist);	/* reaper: CVE-2026-146117 */
+ 		INIT_HLIST_NODE(&x->byspi);
+ 		tasklet_hrtimer_init(&x->mtimer, xfrm_timer_handler,
+ 					CLOCK_BOOTTIME, HRTIMER_MODE_ABS);
+-- 
+2.25.1
+

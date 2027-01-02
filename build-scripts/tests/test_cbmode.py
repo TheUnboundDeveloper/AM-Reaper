@@ -133,7 +133,7 @@ check("Accessibility tab last, right of Maintenance and the Aura RGB tab",
 check("the switch posts reaper_cbmode and the tab is in the tab list",
       'id="t_reaper_cbmode"' in sysp and "c.reaper_cbmode = chk('t_reaper_cbmode')" in sysp and "'maint', 'aura', 'a11y'];" in sysp
       and "reaper_cbmode: <% nvram_get_js(\"reaper_cbmode\"); %>" in sysp)
-check("Apply reloads the whole window (the chrome changes colour too)", "else if (has('reaper_cbmode')) top.location.reload();" in sysp)
+check("Apply reloads the whole window (the chrome changes colour too)", "else if (has('reaper_cbmode') || has('reaper_hcmode')) top.location.reload();" in sysp)
 # the before / after preview (owner 2026-11-26): the same samples twice, the left pane always today's colours, the right
 # pane always colour-blind mode, whatever the mode is
 pb = re.search(r"\.cbd\.before\{([^}]*)\}", sysp); pa = re.search(r"\.cbd\.after\{([^}]*)\}", sysp)

@@ -1,0 +1,102 @@
+From 70717285683026d34d28ecee9ca7636c1de0aa59 Mon Sep 17 00:00:00 2001
+From: reaper <theunbounddeveloper@outlook.com>
+Date: Fri, 1 Jan 2027 18:36:23 -0500
+Subject: [PATCH] warden: devices left out of its alert can be kept out of the
+ firewall log too
+
+The switch rnotify_wo_nolog, off by default. What Warden blocks and counts does not change.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ release/src/router/rc/rwarden.c | 30 ++++++++++++++++++++++--------
+ 1 file changed, 22 insertions(+), 8 deletions(-)
+
+diff --git a/release/src/router/rc/rwarden.c b/release/src/router/rc/rwarden.c
+index 04913c07b27..a7cc1542361 100644
+--- a/release/src/router/rc/rwarden.c
++++ b/release/src/router/rc/rwarden.c
+@@ -860,10 +860,14 @@ static void rw_emit_self_chain(FILE *f, const char *ipt, int v6)
+  * client) sent the "device tried to reach a blocked address" alert every hour, so nobody read it any more. The devices
+  * listed on the Alerts tab are in the set rw_noalert: in RW_ODROP they are logged and dropped like any other, by a DROP
+  * of their own whose count the alert's sum leaves out (RW_SH_CTR, OUTX). A set, so a change of the list touches no
+- * rule and no counter. */
++ * rule and no counter.
++ * REAPER-WARDEN-NOLOG (field request 2026-12-31): with rnotify_wo_nolog 1 the same devices are in rw_nolog too, whose DROP
++ * stands AHEAD of the log rule: blocked and counted, no line in the firewall log (one busy device rolled everybody's lines
++ * out of it within 15 minutes). Not a "not in this set" match inside the log rule: rflogd reads the log rule and the rule
++ * right after it as a pair, and would report the lines left out here as lines held back. */
+ #define RW_SH_NOALERT \
+-  "ipset flush rw_noalert 2>/dev/null\n" \
+-  "for _m in $(_nv rnotify_wo_excl | tr ',' ' ' | tr -cd '0-9A-Fa-f: '); do ipset add rw_noalert \"$_m\" -exist 2>/dev/null; done\n"
++  "ipset flush rw_noalert 2>/dev/null; ipset flush rw_nolog 2>/dev/null; _xl=$(_nv rnotify_wo_nolog)\n" \
++  "for _m in $(_nv rnotify_wo_excl | tr ',' ' ' | tr -cd '0-9A-Fa-f: '); do ipset add rw_noalert \"$_m\" -exist 2>/dev/null; [ \"$_xl\" = 1 ] && ipset add rw_nolog \"$_m\" -exist 2>/dev/null; done\n"
+ 
+ /* the Alerts tab was saved: the set follows. Nothing while Warden is off - apply.sh fills the set it creates */
+ void rw_noalert_sync(void)
+@@ -876,6 +880,12 @@ static void rw_noalert_rule(FILE *f, const char *ipt)
+ 	fprintf(f, "ipset list -n rw_noalert >/dev/null 2>&1 && %s -A RW_ODROP -m set --match-set rw_noalert src -j DROP\n", ipt);
+ }
+ 
++/* REAPER-WARDEN-NOLOG: goes in ahead of the log rule, and only where there is one */
++static void rw_nolog_rule(FILE *f, const char *ipt)
++{
++	fprintf(f, "ipset list -n rw_nolog >/dev/null 2>&1 && %s -A RW_ODROP -m set --match-set rw_nolog src -j DROP\n", ipt);
++}
++
+ static void rw_gen_apply(void)
+ {
+ 	FILE *f = fopen(RW_APPLY ".tmp", "w");
+@@ -995,7 +1005,7 @@ static void rw_gen_apply(void)
+ 	  "for s in rw_allow6 rw_ban6; do ipset create $s hash:net family inet6 -exist; done\n"
+ 	  "ipset create rw_threat hash:net maxelem " RW_THREAT_MAXELEM_S " -exist\n"
+ 	  "ipset create rw_threat6 hash:net family inet6 maxelem " RW_THREAT_MAXELEM_S " -exist\n");
+-	fputs("ipset create rw_noalert hash:mac -exist 2>/dev/null\n" RW_SH_NOALERT, f);	/* REAPER-ALERT-WOEXCL */
++	fputs("ipset create rw_noalert hash:mac -exist 2>/dev/null\nipset create rw_nolog hash:mac -exist 2>/dev/null\n" RW_SH_NOALERT, f);	/* REAPER-ALERT-WOEXCL, REAPER-WARDEN-NOLOG */
+ 	rw_emit_country_creates(f);
+ 	/* restore cached feed sets from jffs (boot without internet still protected).
+ 	 *
+@@ -1157,8 +1167,10 @@ static void rw_gen_apply(void)
+ 	 * that point, not the ones actually dropped. */
+ 	if (do_out) {
+ 		fprintf(f, "iptables -N RW_ODROP; iptables -F RW_ODROP\n");
+-		if (nvram_match("rwarden_log", "1"))
++		if (nvram_match("rwarden_log", "1")) {
++			rw_nolog_rule(f, "iptables");
+ 			rfl_sh_rule(f, "iptables -A RW_ODROP", RFL_G_WARDEN, "REAPER-WARDEN-OUT ", NULL);
++		}
+ 		rw_noalert_rule(f, "iptables");
+ 		fprintf(f, "iptables -A RW_ODROP -j DROP\n");
+ 		fprintf(f, "iptables -N RW_OUT; iptables -F RW_OUT\n");
+@@ -1200,8 +1212,10 @@ static void rw_gen_apply(void)
+ 	 * for - a rejected rule would silently leave the exemption out. */
+ 	if (do_out) {
+ 		fprintf(f, "ip6tables -N RW_ODROP; ip6tables -F RW_ODROP\n");
+-		if (nvram_match("rwarden_log", "1"))
++		if (nvram_match("rwarden_log", "1")) {
++			rw_nolog_rule(f, "ip6tables");
+ 			rfl_sh_rule(f, "ip6tables -A RW_ODROP", RFL_G_WARDEN, "REAPER-WARDEN-OUT ", NULL);
++		}
+ 		rw_noalert_rule(f, "ip6tables");
+ 		fprintf(f, "ip6tables -A RW_ODROP -j DROP\n");
+ 		fprintf(f, "ip6tables -N RW_OUT; ip6tables -F RW_OUT\n");
+@@ -2012,7 +2026,7 @@ domains:
+ 	  "SVT=$TMP.sets; : > $SVT\n"
+ 	  /* REAPER-ALERT-WOEXCL: rw_noalert is the Alerts tab's list and is filled from the setting; a copy would bring back a
+ 	   * device taken off the list */
+-	  "for s in $(ipset list -n 2>/dev/null | grep -E '^rw_' | grep -vE '_(t|tmp)$|^rw_noalert$'); do\n"
++	  "for s in $(ipset list -n 2>/dev/null | grep -E '^rw_' | grep -vE '_(t|tmp)$|^rw_no(alert|log)$'); do\n"
+ 	  "  [ \"$V6ON\" = 1 ] || case \"$s\" in rw_threat6|rw_g6_*) continue;; esac\n"	/* REAPER-WARDEN-V6OFF: no IPv6 rows in the copy (the keep-what-was-there rule below would hold them for ever) */
+ 	  /* 2026-08-21: an EMPTY live set must not overwrite a populated cache entry.
+ 	   * A failed fetch keeps the last-good LIVE set (swap-if-nonempty above), but
+@@ -2106,7 +2120,7 @@ tail:
+   "_rw_snap() { { echo '#FAM 4'; iptables -nvxL 2>/dev/null; echo '#FAM 6'; ip6tables -nvxL 2>/dev/null; } > \"$1\" 2>/dev/null; }\n" \
+   "# <snapshot> -> \"<stack> <key> <n>\" rows; a stack is listed (OK) only when its RW_DROP chain was read\n" \
+   "_rw_cur() { awk '/^#FAM /{f=$2; ch=\"\"; next} /^Chain /{ch=$2; if (ch==\"RW_DROP\") ok[f]=1; next}\n" \
+-  "  (ch==\"RW_DROP\"||ch==\"RW_SDROP\"||ch==\"RW_ODROP\") && / DROP /{v[f \" TOTAL\"]+=$1; if (ch==\"RW_ODROP\") { v[f \" OUT\"]+=$1; if (index($0,\"rw_noalert\")) v[f \" OUTX\"]+=$1 } if (ch==\"RW_SDROP\") v[f \" SELF\"]+=$1; next}\n" \
++  "  (ch==\"RW_DROP\"||ch==\"RW_SDROP\"||ch==\"RW_ODROP\") && / DROP /{v[f \" TOTAL\"]+=$1; if (ch==\"RW_ODROP\") { v[f \" OUT\"]+=$1; if ($0 ~ /rw_no(alert|log) /) v[f \" OUTX\"]+=$1 } if (ch==\"RW_SDROP\") v[f \" SELF\"]+=$1; next}\n" \
+   "  ch==\"REAPER_WARDEN\"||ch==\"RW_OUT\"||ch==\"RW_SELF\"{th=0; bn=0\n" \
+   "    for(i=1;i<=NF;i++){ if($i==\"rw_threat\"||$i==\"rw_threat6\") th=1; else if($i==\"rw_ban\"||$i==\"rw_ban6\") bn=1\n" \
+   "      else if($i ~ /^rw_g6?_[a-z][a-z]$/){ n=$i; sub(/^rw_g6?_/,\"\",n); v[f \" CC:\" toupper(n)]+=$1 } }\n" \
+-- 
+2.25.1
+

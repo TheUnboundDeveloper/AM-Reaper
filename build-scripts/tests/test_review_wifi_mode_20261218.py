@@ -58,7 +58,9 @@ check("every name is wlX[.Y]_bss_enabled / _auth_mode_x / _wep_x - nothing that 
       all(re.match(r"^wl[0-3](\.[1-7])?_(bss_enabled|auth_mode_x|wep_x)$", k) for k in keys))
 check("no profile string, key or network name is on any list of the review",
       not re.search(r"RV_(NV_S|NV_H|WIFI)=[^\n]*(_security|wpa_psk|_ssid|_key[1-4]|radius_key)", rw))
-check("the keys are read in the review's one guarded settings read", "_nvs $RV_NV_S $RV_WGP $_ak $RV_WIFI > $RV_TMP/review.nvs;" in rw)
+# 2026-12-31 REAPER-REVIEW-LOCK: the read is also checked for its line count before it is used
+check("the keys are read in the review's one guarded settings read",
+      rw.count("_nvs $RV_NV_S $RV_WGP $_ak $RV_WIFI > $RV_TMP/review.nvs") == 1 and rw.count("_nvs $RV_NV_S") == 1)
 check("the raw keys are not rows of their own",
       r"$1 !~ /^wl[0-9](\\.[0-9])?_(bss_enabled|auth_mode_x|wep_x)$/ && !($1 in h)" in rw)
 check("the row names are fixed in the program (wifi_wl0 .. wifi_wl3, always written)",

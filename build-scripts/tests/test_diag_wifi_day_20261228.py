@@ -170,6 +170,27 @@ try:
         check(t + "an empty log: the three headings, zeros, no finding",
               fnd4 == "" and "  group key change  : failed 0 time(s) in the log, 0 in the last 24 h, 0 station(s) - the router disconnects the station each time" in out4
               and len(out4.strip().split("\n")) == 3, (out4, fnd4))
+        # v1.3.68 (REAPER-DIAG-GKEY-WLC, field report 2026-12-30): a log that holds only the Wi-Fi event line read
+        # "failed 0 time(s)" beside 54 such disconnects. Lines as a BQ16 wrote them (the event twice in one second, or
+        # one second apart), the longer form of the same line, both programs for one failure, and what must not count.
+        P, Q, R, Z = ["AA:AA:AA:AA:BB:%02X" % n for n in (1, 2, 3, 4)]      # upper case, as the event line writes them
+        ev = lambda t, i, m, why="Group key update timeout (10)", what="Deauth_ind": "%s wlceventd: wlceventd_proc_event(645): %s: %s %s, status: 0, reason: %s, rssi:-77" % (t, i, what, m, why)
+        L6 = ["Dec 20 10:00:00 wlceventd: wlceventd_proc_event(0x0004): 1766000000: wlceventd_proc_event(645): wl2.1: Deauth_ind %s, status: 0, reason: Group key update timeout (10), rssi:-70" % R]
+        for n, h in enumerate((6, 7, 8)):
+            L6 += ["%s kernel: WLC_SCB_DEAUTHENTICATE_FOR_REASON err -30" % stamp(h * 3600), ev(stamp(h * 3600), "wl0.1", P), ev(stamp(h * 3600 + (1 if n == 2 else 0)), "wl0.1", P)]
+        L6 += ["%s hostapd: wl1.1: STA %s WPA: group key handshake failed (RSN) after 4 tries" % (stamp(9 * 3600), Q.lower()), ev(stamp(9 * 3600 + 1), "wl1.1", Q),
+               ev(stamp(9 * 3600 + 7), "wl1.1", Q),
+               ev(stamp(10 * 3600), "wl0.1", Z, why="Unspecified reason (1)"), ev(stamp(10 * 3600), "wl0.1", Z, what="Disassoc"),
+               "%s wlceventd: wlceventd_proc_event(645): wl0.1: Deauth_ind short, status: 0, reason: Group key update timeout (10), rssi:-77" % stamp(11 * 3600),
+               "Dec 23 04:23:30 kernel: the newest line"]
+        out6, fnd6 = run(k, "\n".join(L6) + "\n", ""); o6 = out6.split("\n"); f6 = [x for x in fnd6.split("\n") if x]
+        check(t + "v1.3.68: the Wi-Fi event line counts - written twice = once, both programs for one failure = once, 7 s later = again",
+              "  group key change  : failed 6 time(s) in the log, 5 in the last 24 h, 3 station(s) - the router disconnects the station each time" in o6
+              and "  failed=3     (24h: 3) wl0.1: " + P.lower() in o6 and "  failed=2     (24h: 2) wl1.1: " + Q.lower() in o6
+              and "  failed=1     (24h: 0) wl2.1: " + R.lower() in o6, [x for x in o6 if "failed" in x])
+        check(t + "v1.3.68: one finding, for the station with three in 24 h; another reason, a Disassoc line and a line with no address do not count",
+              len(f6) == 1 and f6[0].startswith("  [INFO] station %s on wl0.1 failed the group key change 3 times in the last 24 h - " % P.lower())
+              and Z.lower() not in out6 and "short" not in out6 and "awk:" not in out6, (f6, out6[-300:]))
     if len(kinds) == 2:
         s = lambda x: (sorted(x[0].split("\n")), sorted(x[1].split("\n")))
         check("busybox and the host's tools give the same lines and the same findings", s(res["busybox"]) == s(res["host"]))

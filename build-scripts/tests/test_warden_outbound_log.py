@@ -163,9 +163,11 @@ def s7(tmp):
 @scenario("the outbound LOG loses the rwarden_log gate", "not gated on rwarden_log")
 def s8(tmp):
     mutate(tmp, "rc/rwarden.c",
-           '\t\tif (nvram_match("rwarden_log", "1"))\n'
+           '\t\tif (nvram_match("rwarden_log", "1")) {\n'
+           '\t\t\trw_nolog_rule(f, "iptables");\n'
            '\t\t\trfl_sh_rule(f, "iptables -A RW_ODROP",',
-           '\t\tif (nvram_match("rwarden_verbose", "1"))\n'
+           '\t\tif (nvram_match("rwarden_verbose", "1")) {\n'
+           '\t\t\trw_nolog_rule(f, "iptables");\n'
            '\t\t\trfl_sh_rule(f, "iptables -A RW_ODROP",')
 
 

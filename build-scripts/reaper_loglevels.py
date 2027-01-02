@@ -16,6 +16,8 @@ The daemons (rednsd, rflogd, rpunctd, rtrafd, rmcpd) call syslog() with a level 
 TABLE (tab separated): file, level, tag, text, reason. A row is found by file, tag and text - never by line number, so
 moving code does not break it. A call that has no row, a row that has no call, and a level that differs are reported.
 In stock files only the calls named in the table's "stock" rows are Reaper's; --list marks every call there "stock?".
+Read: Reaper's own rc/ files, the stock rc/ files in STOCK_C, the scripts in SCRIPTS and the stock files in STOCK_ELSEWHERE
+(the OpenVPN import code in libovpn).
 """
 import os, re, sys
 
@@ -32,6 +34,8 @@ SCRIPTS = {"wallguard/wallguard.sh": "wallguard", "wallguard/rnotify.sh": "rnoti
 STOCK_C = ("rc/services.c", "rc/firewall.c", "rc/wan.c", "rc/qos.c", "rc/ntpd.c", "rc/ssh.c", "rc/sdn.c", "rc/lan.c",
            "rc/init.c", "rc/watchdog.c", "rc/openvpn.c", "rc/rc_ipsec.c", "rc/usb.c", "rc/jffs2.c", "rc/ubifs.c",
            "rc/common.c", "rc/rc.c", "rc/vpnc_fusion.c", "rc/wireguard.c")
+# stock files outside rc/ that hold a line of ours
+STOCK_ELSEWHERE = ("libovpn/openvpn_options.c",)
 
 STR = re.compile(r'"((?:[^"\\]|\\.)*)"', re.S)
 
@@ -199,6 +203,13 @@ def collect(src):
         with open(os.path.join(src, f), encoding="utf-8", errors="replace") as h:
             for line, lvl, tag, msg in c_calls(h.read()):
                 rows.append((f, line, lvl, norm(tag), norm(msg), own))
+    for f in STOCK_ELSEWHERE:
+        p = os.path.join(src, f)
+        if not os.path.isfile(p):
+            continue
+        with open(p, encoding="utf-8", errors="replace") as h:
+            for line, lvl, tag, msg in c_calls(h.read()):
+                rows.append((f, line, lvl, norm(tag), norm(msg), False))
     for f, tag in SCRIPTS.items():
         p = os.path.join(src, f)
         if not os.path.isfile(p):
